@@ -57,4 +57,24 @@ final class McpRedirectUri
     {
         return $requested !== '' && hash_equals($registered, $requested);
     }
+
+    /**
+     * redirect_uri にクエリパラメータを追加する。
+     *
+     * 登録済み URI に既存のクエリがあっても壊さない。空の値は出力しない
+     * （`state` 未指定時に `state=` を付けないため）。
+     *
+     * @param array<string, string> $params
+     */
+    public static function withQuery(string $uri, array $params): string
+    {
+        $params = array_filter($params, static fn (string $value): bool => $value !== '');
+        if ($params === []) {
+            return $uri;
+        }
+
+        $separator = str_contains($uri, '?') ? '&' : '?';
+
+        return $uri . $separator . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+    }
 }

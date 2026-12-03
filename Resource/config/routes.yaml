@@ -200,8 +200,8 @@ mcp_http:
     defaults:
         _controller: Plugin\AiChatAssistant42\Controller\McpHttpController::handle
 
-# MCP OAuth（トークンエンドポイント）。認可画面は会員ログイン前提のため別途。
-# パスは EC-CUBE 本体や他プラグインとの衝突を避けてプラグイン名前空間に置く。
+# MCP OAuth。パスは EC-CUBE 本体や他プラグインとの衝突を避けてプラグイン名前空間に置く。
+# （メタデータだけは RFC 9728 / RFC 8414 でパスが固定）
 mcp_oauth_token:
     path: /ai-chat-assistant/oauth/token
     methods: [POST]
@@ -213,3 +213,37 @@ mcp_oauth_revoke:
     methods: [POST]
     defaults:
         _controller: Plugin\AiChatAssistant42\Controller\McpOAuthController::revoke
+
+# 認可画面。GET は同意画面（未ログインなら会員ログインへ）、POST は同意結果の受け取り。
+mcp_oauth_authorize:
+    path: /ai-chat-assistant/oauth/authorize
+    methods: [GET]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController::authorize
+
+mcp_oauth_authorize_consent:
+    path: /ai-chat-assistant/oauth/authorize
+    methods: [POST]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController::consent
+
+# OAuth のメタデータ（RFC 9728 / RFC 8414）。パスは仕様で固定。
+mcp_oauth_protected_resource_metadata:
+    path: /.well-known/oauth-protected-resource
+    methods: [GET]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController::protectedResource
+
+# リソース識別子が /mcp のため、RFC 9728 3.1 のパス挿入形も同じ文書で応答する
+# （クライアントはこちらを先に試す）。
+mcp_oauth_protected_resource_metadata_mcp:
+    path: /.well-known/oauth-protected-resource/mcp
+    methods: [GET]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController::protectedResource
+
+mcp_oauth_authorization_server_metadata:
+    path: /.well-known/oauth-authorization-server
+    methods: [GET]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController::authorizationServer

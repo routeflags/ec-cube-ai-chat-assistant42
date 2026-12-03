@@ -1,0 +1,99 @@
+<?php
+
+/*
+ * This file is part of EC-CUBE
+ *
+ * Copyright(c) EC-CUBE CO.,LTD. All Rights Reserved.
+ *
+ * http://www.ec-cube.co.jp/
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+declare(strict_types=1);
+
+namespace Plugin\AiChatAssistant42\Tests\Unit\Controller;
+
+use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
+use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
+use Plugin\AiChatAssistant42\Service\ShopContextService;
+
+/**
+ * OAuth メタデータ（RFC 9728 / RFC 8414）の文書を固定する。
+ *
+ * 店舗オリジンは ShopContextService に委譲しているため、ここではその戻り値に対する
+ * 各エンドポイント URL の組み立てと、クライアントが必須とする項目の有無を確かめる。
+ */
+class McpOAuthMetadataControllerTest extends TestCase
+{
+    private function controller(string $baseUrl = 'https://shop.example.com'): McpOAuthMetadataController
+    {
+        $shopContext = $this->createMock(ShopContextService::class);
+        $shopContext->method('getBaseUrl')->willReturn($baseUrl);
+
+        return new McpOAuthMetadataController($shopContext);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function payload(McpOAuthMetadataController $controller, string $method): array
+    {
+        return json_decode((string) $controller->{$method}()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    public function testProtectedResourceDocument(): void
+    {
+        $response = $this->controller()->protectedResource();
+        $body = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('https://shop.example.com/mcp', $body['resource']);
+        $this->assertSame(['https://shop.example.com'], $body['authorization_servers']);
+        $this->assertSame(McpOAuthScopes::ALL, $body['scopes_supported']);
+        $this->assertNotSame('', $body['resource_documentation']);
+    }
+
+    public function testAuthorizationServerDocument(): void
+    {
+        $body = $this->payload($this->controller(), 'authorizationServer');
+
+        $this->assertSame('https://shop.example.com', $body['issuer']);
+        $this->assertSame('https://shop.example.com/ai-chat-assistant/oauth/authorize', $body['authorization_endpoint']);
+        $this->assertSame('https://shop.example.com/ai-chat-assistant/oauth/token', $body['token_endpoint']);
+        $this->assertSame('https://shop.example.com/ai-chat-assistant/oauth/revoke', $body['revocation_endpoint']);
+        $this->assertSame(['S256'], $body['code_challenge_methods_supported']);
+        $this->assertSame(['none'], $body['token_endpoint_auth_methods_supported']);
+        $this->assertSame(McpOAuthScopes::ALL, $body['scopes_supported']);
+    }
+
+    public function testAuthorizationServerDoesNotAdvertiseRegistrationEndpoint(): void
+    {
+        // DCR（/register）は未実装。存在しないエンドポイントを広告しない。
+        $body = $this->payload($this->controller(), 'authorizationServer');
+
+        $this->assertArrayNotHasKey('registration_endpoint', $body);
+    }
+
+    public function testMetadataIsPublicAndCacheable(): void
+    {
+        $response = $this->controller()->protectedResource();
+
+        $this->assertSame('*', $response->headers->get('Access-Control-Allow-Origin'));
+        $this->assertStringContainsString('public', (string) $response->headers->get('Cache-Control'));
+        $this->assertStringContainsString('max-age=300', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function testMetadataUsesShopOriginForSubdirectoryDeployments(): void
+    {
+        $body = $this->payload($this->controller('https://shop.example.com/eccube'), 'authorizationServer');
+
+        $this->assertSame('https://shop.example.com/eccube', $body['issuer']);
+        $this->assertSame(
+            'https://shop.example.com/eccube/ai-chat-assistant/oauth/token',
+            $body['token_endpoint']
+        );
+    }
+}

@@ -1,0 +1,73 @@
+{#
+  MCP OAuth 同意画面（フロント）。
+
+  変数:
+    authorize   — McpAuthorizeRequest（'clientName' などで参照）
+    params      — 同意後に再検証する hidden フィールド（authorize.toQuery）
+    scopes      — 要求 scope の表示用配列（McpOAuthScopes::describe）
+    shop_name   — 店舗名
+    form_action — POST 先（mcp_oauth_authorize_consent）
+
+  EC-CUBE 4.2 の Twig 2.15 制約によりアロー関数・|reduce・|filter は使わない。
+
+  `_token` は EC-CUBE の CSRF トークン ID（Eccube\Common\Constant::TOKEN_NAME）。
+  コントローラは AbstractController::isTokenValid() で同じ ID を検証する。
+#}
+{% extends 'default_frame.twig' %}
+
+{% set body_class = 'mypage' %}
+
+{% block main %}
+    <div class="ec-role">
+        <div class="ec-pageHeader">
+            <h1>外部アプリの接続</h1>
+        </div>
+        <div class="ec-off2Grid">
+            <div class="ec-off2Grid__cell">
+
+                <div class="ec-login">
+                    <p>
+                        「{{ authorize.clientName }}」が {{ shop_name }} の会員情報にアクセスしようとしています。
+                        内容を確認して、許可するかどうかを選んでください。
+                    </p>
+
+                    {% if app.user %}
+                        <p>{{ app.user.email }} として接続します。</p>
+                    {% endif %}
+
+                    <h2>要求されている権限</h2>
+                    <ul>
+                        {% for scope in scopes %}
+                            <li>
+                                <strong>{{ scope.label }}</strong>
+                                {% if scope.description %}
+                                    <span>{{ scope.description }}</span>
+                                {% endif %}
+                                <span>({{ scope.scope }})</span>
+                            </li>
+                        {% endfor %}
+                    </ul>
+
+                    <form method="post" action="{{ form_action }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('_token') }}">
+                        {% for name, value in params %}
+                            <input type="hidden" name="{{ name }}" value="{{ value }}">
+                        {% endfor %}
+
+                        <button type="submit" name="decision" value="approve" class="ec-blockBtn--action">
+                            許可する
+                        </button>
+                        <button type="submit" name="decision" value="deny" class="ec-blockBtn--cancel">
+                            拒否する
+                        </button>
+                    </form>
+
+                    <p>
+                        許可した後でも、いつでも接続を解除できます。許可しない場合はこの画面を閉じてください。
+                    </p>
+                </div>
+
+            </div>
+        </div>
+    </div>
+{% endblock %}

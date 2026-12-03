@@ -109,6 +109,11 @@ curl -s -X POST https://<店舗ドメイン>/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
+### OAuth のエンドポイントは公開済みだが、`/mcp` はまだ受け付けない
+
+認可サーバー（`/ai-chat-assistant/oauth/authorize`・`/token`・`/revoke`）とメタデータ 2本は実装済みで、401 の `WWW-Authenticate` からも発見できる。ただし **`/mcp` が受け付けるのは管理画面の接続トークンだけで、OAuth で発行したアクセストークンはまだ検証しない**。
+そのため、接続トークンを設定した状態で ChatGPT を繋ぐと、ChatGPT は 401 を受けて OAuth を試み、同意までは進めるが最後に `/mcp` で拒否される。現時点で ChatGPT と併用するなら接続トークンは未設定のままにし、OAuth は注文機能（アクセストークン検証）と同じ PR で有効化する。
+
 ---
 
 ## 6. 解除方法

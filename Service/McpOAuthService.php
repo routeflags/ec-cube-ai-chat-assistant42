@@ -64,7 +64,8 @@ class McpOAuthService
             throw new McpOAuthException('invalid_request', 'Invalid redirect_uri');
         }
 
-        if (strtoupper((string) $codeChallengeMethod) !== McpPkce::METHOD || $codeChallenge === '') {
+        $method = strtoupper((string) $codeChallengeMethod);
+        if ($method !== McpPkce::METHOD || !McpPkce::isValidChallenge($codeChallenge)) {
             throw new McpOAuthException('invalid_request', 'PKCE S256 is required');
         }
 

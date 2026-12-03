@@ -29,6 +29,26 @@ final class McpOAuthScopes
     public const ALL = [self::CATALOG_READ, self::ORDERS_READ, self::ORDERS_WRITE];
 
     /**
+     * 同意画面に出す表示名と説明。
+     *
+     * 文言は仮（設計書 10 章の未決事項: 法務確認）。
+     */
+    public const LABELS = [
+        self::CATALOG_READ => [
+            'label' => '商品情報の参照',
+            'description' => '商品名・価格・在庫などの商品情報を参照します。',
+        ],
+        self::ORDERS_READ => [
+            'label' => '注文履歴の参照',
+            'description' => '会員の注文履歴と注文内容を参照します。',
+        ],
+        self::ORDERS_WRITE => [
+            'label' => 'カート・注文の操作',
+            'description' => 'カートへの追加や注文手続きを行います。',
+        ],
+    ];
+
+    /**
      * 空白区切りの scope 文字列を配列にし、未知の scope を拒否する。
      *
      * @return array<int, string>
@@ -75,5 +95,30 @@ final class McpOAuthScopes
     public static function covers(array $granted, string $required): bool
     {
         return in_array($required, $granted, true);
+    }
+
+    /**
+     * 同意画面用に scope を表示用の配列にする。
+     *
+     * ラベル未定義の scope は値そのものを表示する（`parse()` が未知 scope を拒否するため
+     * 通常は起こらないが、将来 scope を増やした際に画面が壊れないようにする）。
+     *
+     * @param array<int, string> $scopes
+     *
+     * @return array<int, array{scope: string, label: string, description: string}>
+     */
+    public static function describe(array $scopes): array
+    {
+        $described = [];
+        foreach ($scopes as $scope) {
+            $labels = self::LABELS[$scope] ?? ['label' => $scope, 'description' => ''];
+            $described[] = [
+                'scope' => $scope,
+                'label' => $labels['label'],
+                'description' => $labels['description'],
+            ];
+        }
+
+        return $described;
     }
 }

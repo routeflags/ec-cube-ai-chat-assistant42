@@ -1,0 +1,136 @@
+<?php
+
+/*
+ * This file is part of EC-CUBE
+ *
+ * Copyright(c) EC-CUBE CO.,LTD. All Rights Reserved.
+ *
+ * http://www.ec-cube.co.jp/
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+declare(strict_types=1);
+
+namespace Plugin\AiChatAssistant42\Service;
+
+/**
+ * 検証済みの認可リクエスト（GET /authorize のクエリ相当）。
+ *
+ * 同意画面の表示、同意後のコード発行、ログイン後の戻り先に使う。
+ * 検証を通った値しか持たないため、ここから組み立てるリダイレクトは
+ * 登録済み redirect_uri にしか向かない。
+ */
+final class McpAuthorizeRequest
+{
+    /**
+     * @param array<int, string> $scopes
+     */
+    public function __construct(
+        private string $clientId,
+        private string $clientName,
+        private string $redirectUri,
+        private array $scopes,
+        private string $codeChallenge,
+        private string $state,
+        private string $resource,
+    ) {
+    }
+
+    public function getClientId(): string
+    {
+        return $this->clientId;
+    }
+
+    /**
+     * 同意画面に出す接続元の表示名（例: ChatGPT）。
+     */
+    public function getClientName(): string
+    {
+        return $this->clientName;
+    }
+
+    public function getRedirectUri(): string
+    {
+        return $this->redirectUri;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function getScopes(): array
+    {
+        return $this->scopes;
+    }
+
+    /**
+     * DB に保存する scope 文字列（空白区切り）。
+     */
+    public function getScopeParameter(): string
+    {
+        return implode(' ', $this->scopes);
+    }
+
+    public function getCodeChallenge(): string
+    {
+        return $this->codeChallenge;
+    }
+
+    public function getState(): string
+    {
+        return $this->state;
+    }
+
+    public function getResource(): string
+    {
+        return $this->resource;
+    }
+
+    /**
+     * 同意画面の hidden フィールドとログイン戻り先に使うクエリ。
+     *
+     * @return array<string, string>
+     */
+    public function toQuery(): array
+    {
+        $query = [
+            'response_type' => 'code',
+            'client_id' => $this->clientId,
+            'redirect_uri' => $this->redirectUri,
+            'code_challenge' => $this->codeChallenge,
+            'code_challenge_method' => McpPkce::METHOD,
+            'scope' => $this->getScopeParameter(),
+            'resource' => $this->resource,
+        ];
+
+        if ($this->state !== '') {
+            $query['state'] = $this->state;
+        }
+
+        return $query;
+    }
+
+    /**
+     * 同意後の遷移先（code + state）。
+     */
+    public function codeRedirect(string $code): string
+    {
+        return McpRedirectUri::withQuery($this->redirectUri, [
+            'code' => $code,
+            'state' => $this->state,
+        ]);
+    }
+
+    /**
+     * 拒否時の遷移先（RFC 6749 4.1.2.1）。
+     */
+    public function errorRedirect(string $error, string $description = ''): string
+    {
+        return McpRedirectUri::withQuery($this->redirectUri, [
+            'error' => $error,
+            'error_description' => $description,
+            'state' => $this->state,
+        ]);
+    }
+}

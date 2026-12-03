@@ -159,7 +159,7 @@ class McpHttpController
 
         // 管理画面でトークンを設定している場合のみ認証を要求する（未設定は従来どおり公開）
         if (!$this->isAuthorized($request)) {
-            return $this->unauthorizedResponse($id, $origin);
+            return $this->unauthorizedResponse($id, $origin, $request);
         }
 
         // notifications/initialized は通知（id 無し）→ 204 で応答不要
@@ -326,13 +326,19 @@ class McpHttpController
      * アクセストークン未提示・不一致時の 401。
      *
      * WWW-Authenticate は MCP の認可仕様が期待する入口。
-     * 将来 OAuth を入れる際は resource_metadata を指すよう拡張する。
+     * `resource_metadata`（RFC 9728 5.1）で保護リソースメタデータを指し、
+     * クライアントが認可サーバーを見つけられるようにする。
      */
-    private function unauthorizedResponse(mixed $id, ?string $origin): JsonResponse
+    private function unauthorizedResponse(mixed $id, ?string $origin, Request $request): JsonResponse
     {
         $error = $this->mcpHttpService->writeErrorResponse($id, -32001, 'Unauthorized: MCP access token required');
         $response = $this->jsonResponseWithCors($error, 401, $origin);
-        $response->headers->set('WWW-Authenticate', 'Bearer realm="mcp"');
+
+        $resourceMetadata = $this->resolveBaseUrl($request) . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
+        $response->headers->set(
+            'WWW-Authenticate',
+            sprintf('Bearer realm="mcp", resource_metadata="%s"', $resourceMetadata)
+        );
 
         return $response;
     }
@@ -350,12 +356,8 @@ class McpHttpController
         if ($this->shopContextService !== null) {
             $baseUrl = $this->shopContextService->getBaseUrl();
             if ($baseUrl !== '') {
-                // ShopContextService も trusted_proxies 未設定時は http を返す可能性があるため
-                // https 強制: X-Forwarded-Proto が https なら http:// を https:// に置換
-                if (str_starts_with($baseUrl, 'http://') && $request->headers->get('X-Forwarded-Proto') === 'https') {
-                    $baseUrl = 'https://' . substr($baseUrl, 7);
-                }
-
+                // TLS 終端プロキシ配下の https 補正は ShopContextService 側で済ませる
+                // （OAuth のメタデータとリダイレクトでも同じ規則を使うため一箇所に集約）。
                 return $baseUrl;
             }
         }

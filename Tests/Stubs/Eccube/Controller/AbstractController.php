@@ -7,6 +7,11 @@ class AbstractController {
     public function setTranslator($v) { $this->translator = $v; }
     public function setSession($v) { $this->session = $v; }
     protected function render($view, array $parameters = [], $response = null) { return null; }
+    protected function redirect($url, int $status = 302): \Symfony\Component\HttpFoundation\RedirectResponse
+    {
+        return new \Symfony\Component\HttpFoundation\RedirectResponse((string) $url, $status);
+    }
+    public function setLoginTargetPath($targetPath, $namespace = null) {}
     protected function json(mixed $data, int $status = 200, array $headers = [], array $context = []): \Symfony\Component\HttpFoundation\JsonResponse
     {
         return new \Symfony\Component\HttpFoundation\JsonResponse($data, $status, $headers);

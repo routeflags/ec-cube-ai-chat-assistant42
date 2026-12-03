@@ -105,11 +105,17 @@ class ContainerSmokeTest extends TestCase
                     try {
                         $args[] = $this->createMock($typeName);
                     } catch (\Throwable $e) {
-                        // モック生成できない場合（finalなど）は null 許容でなければスキップ
-                        if ($param->allowsNull()) {
-                            $args[] = null;
-                        } else {
-                            $this->markTestSkipped("Mock 生成に失敗: {$typeName} — " . $e->getMessage());
+                        // final クラスはモックできないため、コンストラクタを飛ばして実体を作る。
+                        // コンストラクタが代入だけの場合は配線検証として十分。
+                        try {
+                            $args[] = (new \ReflectionClass($typeName))->newInstanceWithoutConstructor();
+                        } catch (\Throwable) {
+                            // インタフェース・抽象クラスなどインスタンス化できない型
+                            if ($param->allowsNull()) {
+                                $args[] = null;
+                            } else {
+                                $this->markTestSkipped("Mock 生成に失敗: {$typeName} — " . $e->getMessage());
+                            }
                         }
                     }
                 }
@@ -134,7 +140,7 @@ class ContainerSmokeTest extends TestCase
     public function testAllControllersAreCovered(): void
     {
         $cases = $this->provideAllControllers();
-        $expectedCount = 12;
+        $expectedCount = 14;
         self::assertCount($expectedCount, $cases, "Controller 数が {$expectedCount} と異なります — 新規 Controller 追加時に dataProvider を更新し、漏れなくテストしてください");
     }
 

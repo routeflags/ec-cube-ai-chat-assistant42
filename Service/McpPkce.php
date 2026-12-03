@@ -42,6 +42,17 @@ final class McpPkce
     }
 
     /**
+     * code_challenge の形式が S256 の取りうる値か。
+     *
+     * SHA-256 の base64url は 43 文字。認可画面では形式不正を早期に弾き、
+     * 交換できないコードを発行しない。
+     */
+    public static function isValidChallenge(string $challenge): bool
+    {
+        return preg_match('/^[A-Za-z0-9\-._~]{43,128}$/', $challenge) === 1;
+    }
+
+    /**
      * verifier から S256 challenge を作る（テストと将来のクライアント実装用）。
      */
     public static function challenge(string $codeVerifier): string

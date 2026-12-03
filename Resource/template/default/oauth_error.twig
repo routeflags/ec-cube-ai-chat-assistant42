@@ -1,0 +1,41 @@
+{#
+  MCP OAuth のエラー／案内画面（フロント）。
+
+  変数:
+    message    — 利用者向けの文言（内部情報を含めない）
+    error      — OAuth のエラーコード（任意）
+    login_url  — ログイン画面の URL（任意）
+    return_url — 開き直す認可画面の URL（任意）
+#}
+{% extends 'default_frame.twig' %}
+
+{% set body_class = 'mypage' %}
+
+{% block main %}
+    <div class="ec-role">
+        <div class="ec-pageHeader">
+            <h1>接続できませんでした</h1>
+        </div>
+        <div class="ec-off2Grid">
+            <div class="ec-off2Grid__cell">
+
+                <div class="ec-login">
+                    <p>{{ message }}</p>
+
+                    {% if login_url is defined and login_url %}
+                        <p><a class="ec-link" href="{{ login_url }}">ログインする</a></p>
+                    {% endif %}
+
+                    {% if return_url is defined and return_url %}
+                        <p><a class="ec-link" href="{{ return_url }}">このページを開き直す</a></p>
+                    {% endif %}
+
+                    {% if error is defined and error %}
+                        <p class="ec-errorMessage">{{ error }}</p>
+                    {% endif %}
+                </div>
+
+            </div>
+        </div>
+    </div>
+{% endblock %}

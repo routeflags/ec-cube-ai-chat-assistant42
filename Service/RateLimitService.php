@@ -21,7 +21,7 @@ use Psr\Cache\CacheItemPoolInterface;
  * MCP レート制限サービス。
  *
  * CacheItemPoolInterface (cache.app) に mcp:ratelimit:{ip}:{tool}:{minute} キーでカウントを保存する。
- * get_stock は 60/min、他は 120/min。
+ * get_stock と authorize は 60/min、他は 120/min。
  */
 class RateLimitService
 {
@@ -29,6 +29,8 @@ class RateLimitService
     public const LIMITS = [
         'get_stock' => 60,
         'well_known' => 120,
+        // 認可画面は人間がブラウザで開くもの。連打や列挙を抑える。
+        'authorize' => 60,
         'default' => 120,
     ];
 

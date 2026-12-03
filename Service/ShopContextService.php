@@ -105,12 +105,22 @@ class ShopContextService
      * 正しく設定されている前提で X-Forwarded-Proto を信頼し https を返す。
      * Cloudflare 環境では framework.yaml で trusted_proxies: ['127.0.0.1', 'REMOTE_ADDR']
      * と trusted_headers: ['x-forwarded-for','x-forwarded-proto'] を設定すること。
+     *
+     * 未設定のまま TLS 終端プロキシの背後に置かれると http が返り、OAuth のメタデータや
+     * リダイレクトが http になって接続できない。そのため X-Forwarded-Proto: https を
+     * 検出した場合は https へ補正する（McpHttpController の Discovery と同じ規則）。
      */
     public function getBaseUrl(): string
     {
         $request = $this->requestStack->getCurrentRequest();
         if ($request !== null) {
-            return rtrim($request->getSchemeAndHttpHost() . $request->getBaseUrl(), '/');
+            $baseUrl = rtrim($request->getSchemeAndHttpHost() . $request->getBaseUrl(), '/');
+
+            if (str_starts_with($baseUrl, 'http://') && $request->headers->get('X-Forwarded-Proto') === 'https') {
+                $baseUrl = 'https://' . substr($baseUrl, 7);
+            }
+
+            return $baseUrl;
         }
 
         $context = $this->urlGenerator->getContext();

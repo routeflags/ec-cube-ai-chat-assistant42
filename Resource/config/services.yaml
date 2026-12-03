@@ -49,6 +49,25 @@ services:
         arguments:
             - '@Plugin\AiChatAssistant42\Service\McpOAuthService'
 
+    Plugin\AiChatAssistant42\Service\McpAuthorizeValidator:
+        arguments:
+            - '@Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry'
+
+    Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController:
+        public: true
+        tags: ['controller.service_arguments']
+        arguments:
+            - '@Plugin\AiChatAssistant42\Service\McpOAuthService'
+            - '@Plugin\AiChatAssistant42\Service\McpAuthorizeValidator'
+            - '@Plugin\AiChatAssistant42\Service\ShopContextService'
+            - '@Plugin\AiChatAssistant42\Service\RateLimitService'
+
+    Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController:
+        public: true
+        tags: ['controller.service_arguments']
+        arguments:
+            - '@Plugin\AiChatAssistant42\Service\ShopContextService'
+
     Plugin\AiChatAssistant42\Controller\McpHttpController:
         public: true
         tags: ['controller.service_arguments']
