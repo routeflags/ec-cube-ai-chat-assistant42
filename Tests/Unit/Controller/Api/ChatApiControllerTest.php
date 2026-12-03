@@ -1,0 +1,719 @@
+<?php
+
+/*
+ * This file is part of EC-CUBE
+ *
+ * Copyright(c) EC-CUBE CO.,LTD. All Rights Reserved.
+ *
+ * http://www.ec-cube.co.jp/
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+declare(strict_types=1);
+
+namespace Plugin\AiChatAssistant42\Tests\Unit\Controller\Api;
+
+use Doctrine\ORM\EntityManagerInterface;
+use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Controller\Api\ChatApiController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ChatLogRepository;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
+use Plugin\AiChatAssistant42\Repository\ProductRepository;
+use Plugin\AiChatAssistant42\Service\AiAgentFactory;
+use Plugin\AiChatAssistant42\Service\AiAgentInterface;
+use Plugin\AiChatAssistant42\Service\AiModelRegistry;
+use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
+use Plugin\AiChatAssistant42\Service\ChatFlowService;
+use Plugin\AiChatAssistant42\Service\ChatLogger;
+use Plugin\AiChatAssistant42\Service\EmailHashService;
+use Plugin\AiChatAssistant42\Service\EmailReplyService;
+use Plugin\AiChatAssistant42\Service\NotificationService;
+use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
+use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Mailer\Exception\TransportException;
+
+/**
+ * ChatApiController の HTTP 振る舞いを検証する。
+ *
+ * 判定順（無効 403 → レート制限 429 → アクセス制限 → シナリオ即答 →
+ * キー/モデル 400 → プロバイダ 500）を、ステータスコードとエラー種別で固定する。
+ * 外部 HTTP は呼ばない（AiAgentFactory はモックで AiAgentInterface を返す）。
+ * 併せてメール返信依頼の保存・通知・Mailer 障害時の 200 維持と、
+ * 不正 session_id の UUID v4 再発行を確認する。
+ */
+class ChatApiControllerTest extends TestCase
+{
+    private const VALID_SESSION_ID = '11111111-1111-4111-8111-111111111111';
+    private const VALID_EMAIL = 'user@example.com';
+    private const UUID_V4_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
+
+    private AiAgentFactory $aiAgentFactory;
+    private ProductRepository $productRepository;
+    private ConfigRepository $configRepository;
+    private ChatLogger $chatLogger;
+    private AiModelRegistry $aiModelRegistry;
+    private ChatLogRepository $chatLogRepository;
+    private ChatFlowService $chatFlowService;
+    private EmailReplyService $emailReplyService;
+    private NotificationService $notificationService;
+    private ApiKeyEncryptor $apiKeyEncryptor;
+    private EmailHashService $emailHashService;
+    private Config $config;
+
+    /** モデルの有効性（テストごとに差し替える） */
+    private bool $modelValid = true;
+
+    /** @var array{matched: bool, response?: string, response_type?: string} */
+    private array $scenarioResult = ['matched' => false];
+
+    /** 直近1分のセッション別リクエスト数（レート制限用） */
+    private int $sessionRecentCount = 0;
+
+    /** 直近1分の IP 別リクエスト数（レート制限用） */
+    private int $ipRecentCount = 0;
+
+    /** 1時間あたりのメール返信依頼件数（レート制限用） */
+    private int $emailReplyRecentCount = 0;
+
+    /** @var array{allowed: bool, reason?: string} checkAccessRules の戻り値 */
+    private array $accessResult = ['allowed' => true];
+
+    /** @var array<int, array{0: string, 1: string}> checkAccessRules の呼び出し記録 */
+    private array $accessRuleCalls = [];
+
+    /** @var array<int, string> matchScenario の呼び出し記録 */
+    private array $scenarioCalls = [];
+
+    /** @var array<int, array{0: string, 1: string}> isValidModel の呼び出し記録 */
+    private array $modelValidCalls = [];
+
+    /** @var array<int, array{0: string, 1: \DateTimeImmutable}> countRecentBySession の呼び出し記録 */
+    private array $sessionCountCalls = [];
+
+    /** @var array<int, array{0: string, 1: string, 2: string, 3: int, 4: string}> create の呼び出し記録 */
+    private array $factoryCalls = [];
+
+    /** @var array<int, string> EmailHashService::hash の呼び出し記録 */
+    private array $hashCalls = [];
+
+    /** @var array<int, string> EmailHashService::encrypt の呼び出し記録 */
+    private array $encryptCalls = [];
+
+    protected function setUp(): void
+    {
+        $this->aiAgentFactory = $this->createMock(AiAgentFactory::class);
+
+        $this->productRepository = $this->createMock(ProductRepository::class);
+        $this->productRepository->method('getToolDefinitions')->willReturn(ProductToolDefinition::all());
+
+        $this->chatLogger = $this->createMock(ChatLogger::class);
+        $this->chatLogger->method('fetchSessionHistory')->willReturn([]);
+
+        $this->aiModelRegistry = $this->createMock(AiModelRegistry::class);
+        $this->aiModelRegistry->method('isValidModel')
+            ->willReturnCallback(function (string $provider, string $model): bool {
+                $this->modelValidCalls[] = [$provider, $model];
+
+                return $this->modelValid;
+            });
+
+        $this->chatLogRepository = $this->createMock(ChatLogRepository::class);
+        $this->chatLogRepository->method('countRecentBySession')
+            ->willReturnCallback(function (string $sessionId, \DateTimeImmutable $since): int {
+                $this->sessionCountCalls[] = [$sessionId, $since];
+
+                return $this->sessionRecentCount;
+            });
+        $this->chatLogRepository->method('countRecentByIp')
+            ->willReturnCallback(fn (string $ip, \DateTimeImmutable $since): int => $this->ipRecentCount);
+        $this->chatLogRepository->method('countEmailReplyBySession')
+            ->willReturnCallback(
+                fn (string $sessionId, \DateTimeImmutable $since): int => $this->emailReplyRecentCount
+            );
+        $this->chatLogRepository->method('countEmailReplyByIp')->willReturn(0);
+
+        $this->chatFlowService = $this->createMock(ChatFlowService::class);
+        $this->chatFlowService->method('checkAccessRules')
+            ->willReturnCallback(function (string $sessionId, string $message = ''): array {
+                $this->accessRuleCalls[] = [$sessionId, $message];
+
+                return $this->accessResult;
+            });
+        $this->chatFlowService->method('matchScenario')
+            ->willReturnCallback(function (string $message): array {
+                $this->scenarioCalls[] = $message;
+
+                return $this->scenarioResult;
+            });
+        $this->chatFlowService->method('buildSystemPrompt')->willReturn('システムプロンプト');
+
+        $this->emailReplyService = $this->createMock(EmailReplyService::class);
+        $this->notificationService = $this->createMock(NotificationService::class);
+
+        $this->apiKeyEncryptor = $this->createMock(ApiKeyEncryptor::class);
+        $this->apiKeyEncryptor->method('decrypt')->willReturn('sk-test-dummy');
+        $this->apiKeyEncryptor->method('isEncrypted')->willReturn(false);
+
+        $this->emailHashService = $this->createMock(EmailHashService::class);
+        $this->emailHashService->method('hash')->willReturnCallback(function (string $email): string {
+            $this->hashCalls[] = $email;
+
+            return 'hashed-email';
+        });
+        $this->emailHashService->method('encrypt')->willReturnCallback(function (string $email): string {
+            $this->encryptCalls[] = $email;
+
+            return 'encrypted-email';
+        });
+
+        $this->config = new Config();
+        $this->config->setIsEnabled(1);
+        $this->config->setProvider('openai');
+        $this->config->setModel('gpt-4o');
+        $this->config->setApiKeyOpenai('sk-test-encrypted');
+        $this->config->setRateLimitPerMinute(30);
+
+        $this->configRepository = $this->createMock(ConfigRepository::class);
+        $this->configRepository->method('get')->willReturnCallback(fn (): ?Config => $this->config);
+    }
+
+    // ================================================================
+    //  Helper
+    // ================================================================
+
+    private function createController(): ChatApiController
+    {
+        return new ChatApiController(
+            $this->aiAgentFactory,
+            $this->productRepository,
+            $this->configRepository,
+            $this->chatLogger,
+            $this->aiModelRegistry,
+            $this->createMock(EntityManagerInterface::class),
+            $this->chatFlowService,
+            $this->emailReplyService,
+            $this->notificationService,
+            $this->apiKeyEncryptor,
+            $this->createMock(LoggerInterface::class),
+            $this->chatLogRepository,
+            $this->emailHashService
+        );
+    }
+
+    /**
+     * JSON ボディ付きの POST リクエストを組み立てる。
+     *
+     * @param array<string, mixed> $body
+     */
+    private function jsonRequest(string $path, array $body): Request
+    {
+        return Request::create(
+            $path,
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            json_encode($body, JSON_UNESCAPED_UNICODE)
+        );
+    }
+
+    /** チャット API を呼ぶ。 */
+    private function chat(Request $request): JsonResponse
+    {
+        return $this->createController()->chat($request);
+    }
+
+    /** メール返信依頼 API を呼ぶ。 */
+    private function emailReply(Request $request): JsonResponse
+    {
+        return $this->createController()->emailReplyRequest($request);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decode(JsonResponse $response): array
+    {
+        $body = json_decode((string) $response->getContent(), true);
+        self::assertIsArray($body);
+
+        return $body;
+    }
+
+    /**
+     * AI エージェントが正常な結果を返すよう仕組む。
+     *
+     * create() の引数は $this->factoryCalls に記録し、呼び出し内容をテストで検証できるようにする。
+     *
+     * @param array{reply: string, tools_used: array<int, string>} $result
+     */
+    private function stubAgentReply(array $result): void
+    {
+        $agent = $this->createMock(AiAgentInterface::class);
+        $agent->method('chat')->willReturn($result);
+        $this->aiAgentFactory->method('create')->willReturnCallback(
+            function (
+                string $provider,
+                string $apiKey,
+                string $model,
+                int $maxTokens = 4096,
+                string $systemPrompt = ''
+            ) use ($agent): AiAgentInterface {
+                $this->factoryCalls[] = [$provider, $apiKey, $model, $maxTokens, $systemPrompt];
+
+                return $agent;
+            }
+        );
+    }
+
+    /**
+     * AI エージェントの呼び出しが例外になるよう仕組む。
+     */
+    private function stubAgentFailure(\Throwable $error): void
+    {
+        $agent = $this->createMock(AiAgentInterface::class);
+        $agent->method('chat')->willThrowException($error);
+        $this->aiAgentFactory->method('create')->willReturnCallback(
+            function (
+                string $provider,
+                string $apiKey,
+                string $model,
+                int $maxTokens = 4096,
+                string $systemPrompt = ''
+            ) use ($agent): AiAgentInterface {
+                $this->factoryCalls[] = [$provider, $apiKey, $model, $maxTokens, $systemPrompt];
+
+                return $agent;
+            }
+        );
+    }
+
+    // ================================================================
+    //  S13 無効設定・API キー未設定・無効モデル
+    // ================================================================
+
+    public function testDisabledConfigReturns403(): void
+    {
+        $this->config->setIsEnabled(0);
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertStringContainsString('無効', $this->decode($response)['error']);
+    }
+
+    public function testMissingApiKeyReturns400(): void
+    {
+        $this->config->setApiKeyOpenai(null);
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('API キー', $this->decode($response)['error']);
+    }
+
+    public function testInvalidModelReturns400(): void
+    {
+        $this->modelValid = false;
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('利用できません', $this->decode($response)['error']);
+    }
+
+    public function testAccessRuleBlockReturns403(): void
+    {
+        $this->accessResult = ['allowed' => false, 'reason' => 'IP アドレスがブロックされています。'];
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('IP アドレスがブロックされています。', $this->decode($response)['error']);
+        self::assertSame(
+            [[self::VALID_SESSION_ID, 'こんにちは']],
+            $this->accessRuleCalls,
+            'アクセス判定には正規化済み session_id と本文が渡る'
+        );
+    }
+
+    // ================================================================
+    //  S13 レート制限（session / IP）
+    // ================================================================
+
+    public function testSessionRateLimitReturns429(): void
+    {
+        $this->sessionRecentCount = 30;
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('リクエスト数が多すぎます', $this->decode($response)['error']);
+    }
+
+    public function testSessionRateLimitMessageIsTagged(): void
+    {
+        $this->sessionRecentCount = 30;
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('（session）', $this->decode($response)['error'], 'session 超過は session と分かるようにする');
+    }
+
+    public function testIpRateLimitReturns429(): void
+    {
+        $this->sessionRecentCount = 0;
+        $this->ipRecentCount = 60;
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('（ip）', $this->decode($response)['error']);
+    }
+
+    /**
+     * IP 上限が session 上限の 2 倍であることを境界で固定する。
+     *
+     * rate_limit_per_minute=30 のとき、session 29 + IP 59 は通過し、IP 60 で拒否。
+     */
+    public function testIpRateLimitIsTwiceSessionLimit(): void
+    {
+        $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
+        $this->sessionRecentCount = 29;
+        $this->ipRecentCount = 59;
+
+        $allowed = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+        self::assertSame(200, $allowed->getStatusCode(), 'session 29 / IP 59 は上限未満');
+
+        $this->sessionRecentCount = 0;
+        $this->ipRecentCount = 60;
+
+        $blocked = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+        self::assertSame(429, $blocked->getStatusCode(), 'IP 上限は session の 2 倍（60 で拒否）');
+    }
+
+    // ================================================================
+    //  S13 プロバイダ障害
+    // ================================================================
+
+    public function testProviderFailureReturns500AndLogsError(): void
+    {
+        $this->stubAgentFailure(new \RuntimeException('OpenAI API request failed: 500'));
+
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->with($this->callback(static function (array $data): bool {
+                return isset($data['error_message'])
+                    && str_contains((string) $data['error_message'], 'OpenAI API request failed: 500');
+            }));
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(500, $response->getStatusCode());
+        self::assertStringContainsString('AI 応答の生成中にエラーが発生しました', $this->decode($response)['error']);
+    }
+
+    // ================================================================
+    //  入力検証
+    // ================================================================
+
+    public function testMissingMessageReturns400(): void
+    {
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', []));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('message', $this->decode($response)['error']);
+    }
+
+    public function testTooLongMessageReturns400(): void
+    {
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => str_repeat('あ', 2001),
+        ]));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('message は 2000 文字以内', $this->decode($response)['error']);
+    }
+
+    // ================================================================
+    //  S10 シナリオ即答（プロバイダを呼ばない）
+    // ================================================================
+
+    public function testScenarioMatchShortCircuitsProvider(): void
+    {
+        $this->scenarioResult = ['matched' => true, 'response' => '定型応答', 'response_type' => 'text'];
+        $this->aiAgentFactory->expects(self::never())->method('create');
+        $this->chatLogger->expects(self::once())->method('log');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => '返品について',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        $body = $this->decode($response);
+        self::assertSame('定型応答', $body['reply']);
+        self::assertSame([], $body['tools_used']);
+    }
+
+    // ================================================================
+    //  S1 正常系
+    // ================================================================
+
+    public function testSuccessfulChatReturnsReplyAndToolsUsed(): void
+    {
+        $this->stubAgentReply([
+            'reply' => '候補は A です',
+            'tools_used' => ['search_products'],
+            'token_input' => 10,
+            'token_output' => 5,
+        ]);
+
+        $logged = null;
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->willReturnCallback(static function (array $data) use (&$logged): void {
+                $logged = $data;
+            });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'おすすめは？',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        $body = $this->decode($response);
+        self::assertSame('候補は A です', $body['reply']);
+        self::assertSame(['search_products'], $body['tools_used']);
+
+        // 共同作業者への引数（正規化済み session_id と本文）
+        self::assertSame([[self::VALID_SESSION_ID, 'おすすめは？']], $this->accessRuleCalls);
+        self::assertSame(['おすすめは？'], $this->scenarioCalls);
+        self::assertSame([['openai', 'gpt-4o']], $this->modelValidCalls);
+        self::assertCount(1, $this->sessionCountCalls);
+        self::assertSame(self::VALID_SESSION_ID, $this->sessionCountCalls[0][0]);
+        self::assertInstanceOf(\DateTimeImmutable::class, $this->sessionCountCalls[0][1]);
+        self::assertSame(
+            [['openai', 'sk-test-dummy', 'gpt-4o', 4096, 'システムプロンプト']],
+            $this->factoryCalls,
+            'エージェント生成には復号済みキー・設定モデル・max_tokens・システムプロンプトが渡る'
+        );
+
+        // ログ（結果の受け渡し）
+        self::assertIsArray($logged);
+        self::assertSame(self::VALID_SESSION_ID, $logged['session_id']);
+        self::assertSame('候補は A です', $logged['assistant_reply']);
+        self::assertSame(['search_products'], $logged['tools_used']);
+        self::assertSame(10, $logged['token_input']);
+        self::assertSame(5, $logged['token_output']);
+    }
+
+    // ================================================================
+    //  S12 メール返信依頼
+    // ================================================================
+
+    public function testEmailReplyRequestStoresHashedAddressAndNotifies(): void
+    {
+        $this->chatLogRepository->expects(self::once())
+            ->method('updateEmailReplyAddressHashed')
+            ->with(self::VALID_SESSION_ID, 'hashed-email', 'encrypted-email')
+            ->willReturn(1);
+
+        $this->emailReplyService->expects(self::once())
+            ->method('sendBoth')
+            ->with(self::VALID_SESSION_ID, self::VALID_EMAIL);
+
+        $this->notificationService->expects(self::once())
+            ->method('checkAndSend')
+            ->with('email_reply_request', $this->callback(static function (array $context): bool {
+                return ($context['session_id'] ?? null) === self::VALID_SESSION_ID
+                    && ($context['email'] ?? null) === self::VALID_EMAIL;
+            }));
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => self::VALID_EMAIL,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertStringContainsString('メールアドレスを記録しました', $this->decode($response)['message']);
+        self::assertSame([self::VALID_EMAIL], $this->hashCalls, '平文メールではなく検証用にハッシュ化する対象が渡る');
+        self::assertSame([self::VALID_EMAIL], $this->encryptCalls);
+    }
+
+    public function testEmailReplyRequestReturns404WhenNoLogMatches(): void
+    {
+        $this->chatLogRepository->method('updateEmailReplyAddressHashed')->willReturn(0);
+        $this->emailReplyService->expects(self::never())->method('sendBoth');
+        $this->notificationService->expects(self::never())->method('checkAndSend');
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => self::VALID_EMAIL,
+        ]));
+
+        self::assertSame(404, $response->getStatusCode());
+    }
+
+    public function testEmailReplyRequestReturns400ForInvalidEmail(): void
+    {
+        $this->chatLogRepository->expects(self::never())->method('updateEmailReplyAddressHashed');
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => 'not-an-email',
+        ]));
+
+        self::assertSame(400, $response->getStatusCode());
+    }
+
+    public function testEmailReplyRateLimitReturns429(): void
+    {
+        // MAX_EMAIL_REPLY_PER_HOUR = 10
+        $this->emailReplyRecentCount = 10;
+        $this->chatLogRepository->expects(self::never())->method('updateEmailReplyAddressHashed');
+        // 上限超過時は通知も送らない（レート制限より前に通知が走る退行を検知）
+        $this->emailReplyService->expects(self::never())->method('sendBoth');
+        $this->notificationService->expects(self::never())->method('checkAndSend');
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => self::VALID_EMAIL,
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('リクエスト数が多すぎます', $this->decode($response)['error']);
+    }
+
+    public function testEmailReplySucceedsEvenWhenMailerFails(): void
+    {
+        $this->chatLogRepository->method('updateEmailReplyAddressHashed')->willReturn(1);
+        $this->emailReplyService->expects(self::once())
+            ->method('sendBoth')
+            ->willThrowException(new TransportException('SMTP is not available'));
+        $this->notificationService->expects(self::once())
+            ->method('checkAndSend')
+            ->with('email_reply_request', $this->isType('array'));
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => self::VALID_EMAIL,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode(), 'Mailer が落ちても依頼自体は成功させる');
+    }
+
+    // ================================================================
+    //  エッジ: 不正 session_id は UUID v4 に再発行される
+    // ================================================================
+
+    public function testInvalidSessionIdIsRegenerated(): void
+    {
+        $this->stubAgentReply(['reply' => '了解しました', 'tools_used' => []]);
+
+        $logged = null;
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->willReturnCallback(static function (array $data) use (&$logged): void {
+                $logged = $data;
+            });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => 'abc',
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertIsArray($logged);
+        self::assertMatchesRegularExpression(self::UUID_V4_PATTERN, $logged['session_id']);
+    }
+
+    /**
+     * ハイフンなし 32 hex はハイフン付き UUID に正規化される（後方互換）。
+     */
+    public function testSessionIdWithoutHyphensIsNormalized(): void
+    {
+        $this->stubAgentReply(['reply' => '了解しました', 'tools_used' => []]);
+
+        $logged = null;
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->willReturnCallback(static function (array $data) use (&$logged): void {
+                $logged = $data;
+            });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => '11111111111141118111111111111111',
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('11111111-1111-4111-8111-111111111111', $logged['session_id']);
+    }
+
+    /**
+     * version 1 の汎用 UUID は再発行されず送信値がそのまま使われる。
+     *
+     * レビュー指摘の期待は「v4 以外は新規 v4 に再発行」だったが、現行の
+     * normalizeSessionId() の汎用 UUID フォールバック（ChatApiController.php:256-262）は
+     * version/variant を見ないため実際は素通しになる（不具合 E として報告）。
+     * 本テストは現行挙動を固定し、v4 強制に修正されたら失敗する（=修正検知）。
+     *
+     * @group known-bug
+     *
+     * @see 不具合 E: normalizeSessionId の汎用 UUID フォールバックが version/variant を見ない
+     */
+    public function testGenericUuidWithWrongVersionIsAcceptedByLegacyFallback(): void
+    {
+        $this->stubAgentReply(['reply' => '了解しました', 'tools_used' => []]);
+
+        $sent = '11111111-1111-1111-8111-111111111111';
+        $logged = null;
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->willReturnCallback(static function (array $data) use (&$logged): void {
+                $logged = $data;
+            });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => $sent,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame($sent, $logged['session_id'], '現行実装は汎用 UUID を素通しする');
+        self::assertDoesNotMatchRegularExpression(self::UUID_V4_PATTERN, $logged['session_id']);
+    }
+}

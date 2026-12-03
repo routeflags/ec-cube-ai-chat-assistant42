@@ -7,6 +7,10 @@ class AbstractController {
     public function setTranslator($v) { $this->translator = $v; }
     public function setSession($v) { $this->session = $v; }
     protected function render($view, array $parameters = [], $response = null) { return null; }
+    protected function json(mixed $data, int $status = 200, array $headers = [], array $context = []): \Symfony\Component\HttpFoundation\JsonResponse
+    {
+        return new \Symfony\Component\HttpFoundation\JsonResponse($data, $status, $headers);
+    }
     protected function redirectToRoute($route, $parameters = [], $status = 302) { return null; }
     protected function addFlash($type, $message) {}
     protected function isGranted($attribute, $subject = null) { return true; }
