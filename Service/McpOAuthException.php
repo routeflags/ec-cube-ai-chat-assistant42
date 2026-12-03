@@ -34,6 +34,7 @@ final class McpOAuthException extends RuntimeException
         string $description = '',
         private ?string $redirectUri = null,
         private ?string $state = null,
+        private string $issuer = '',
     ) {
         parent::__construct($description !== '' ? $description : $error);
     }
@@ -60,6 +61,8 @@ final class McpOAuthException extends RuntimeException
      * エラーを返す遷移先。リダイレクト不可なら null。
      *
      * `state` は要求に含まれていた場合のみ引き回す（RFC 6749 4.1.2）。
+     * `iss` は RFC 9207 の認可サーバー識別子。クライアントが「どの店舗の
+     * 認可サーバーに返ってきたか」を検証するために使う。
      */
     public function buildRedirectUrl(): ?string
     {
@@ -67,10 +70,16 @@ final class McpOAuthException extends RuntimeException
             return null;
         }
 
-        return McpRedirectUri::withQuery($this->redirectUri, [
+        $params = [
             'error' => $this->error,
             'error_description' => $this->getMessage(),
             'state' => (string) $this->state,
-        ]);
+        ];
+
+        if ($this->issuer !== '') {
+            $params['iss'] = $this->issuer;
+        }
+
+        return McpRedirectUri::withQuery($this->redirectUri, $params);
     }
 }

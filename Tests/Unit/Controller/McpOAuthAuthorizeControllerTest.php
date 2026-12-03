@@ -20,6 +20,7 @@ use Doctrine\DBAL\DriverManager;
 use Eccube\Entity\Customer;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController;
+use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry;
@@ -85,7 +86,7 @@ SQL;
         );
     }
 
-    private function controller(bool $loggedIn, ?RateLimitService $rateLimit = null): HarnessAuthorizeController
+    private function controller(bool $loggedIn, ?RateLimitService $rateLimit = null, ?McpAuditRepository $audit = null): HarnessAuthorizeController
     {
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getShopName')->willReturn('テストストア');
@@ -98,6 +99,7 @@ SQL;
             $shopContext,
             $rateLimit ?? new RateLimitService(new ArrayAdapter()),
             $loggedIn ? (new Customer()) : null,
+            $audit,
         );
     }
 
@@ -220,6 +222,8 @@ SQL;
         $query = $this->queryOf($response);
         $this->assertSame('state-abc', $query['state']);
         $this->assertArrayHasKey('code', $query);
+        // RFC 9207: どの認可サーバーに返ってきたかをクライアントが検証できる
+        $this->assertSame('https://shop.example.com', $query['iss']);
 
         // 発行されたコードが /token と噛み合っていること（サービス層まで通す）
         $tokens = $this->oauthService->exchangeCode(
@@ -262,6 +266,7 @@ SQL;
         $this->assertSame('access_denied', $query['error']);
         $this->assertSame('state-abc', $query['state']);
         $this->assertArrayNotHasKey('code', $query);
+        $this->assertSame('https://shop.example.com', $query['iss']);
     }
 
     public function testConsentRevalidatesTamperedParameters(): void
@@ -277,6 +282,7 @@ SQL;
         $query = $this->queryOf($response);
         $this->assertSame('invalid_scope', $query['error']);
         $this->assertArrayNotHasKey('code', $query);
+        $this->assertSame('https://shop.example.com', $query['iss']);
     }
 
     public function testConsentAfterSessionLossRestartsLogin(): void
@@ -304,6 +310,39 @@ SQL;
         $this->assertSame(429, $response->getStatusCode());
         $this->assertSame('temporarily_unavailable', $controller->renderedParameters()['error'] ?? null);
     }
+
+    public function testApproveAndDenyAreAudited(): void
+    {
+        $approve = $this->createMock(McpAuditRepository::class);
+        $approve->expects($this->once())
+            ->method('record')
+            ->with('oauth.authorize.approve', 'ok', null, null, $this->isType('string'))
+            ->willReturn(true);
+        $this->controller(true, null, $approve)
+            ->consent($this->postRequest($this->params(['decision' => 'approve'])));
+
+        $deny = $this->createMock(McpAuditRepository::class);
+        $deny->expects($this->once())
+            ->method('record')
+            ->with('oauth.authorize.deny', 'ok', null, null, $this->isType('string'))
+            ->willReturn(true);
+        $this->controller(true, null, $deny)
+            ->consent($this->postRequest($this->params(['decision' => 'deny'])));
+    }
+
+    public function testRejectedConsentIsAuditedWithTheErrorCode(): void
+    {
+        $audit = $this->createMock(McpAuditRepository::class);
+        $audit->expects($this->once())
+            ->method('record')
+            ->with('oauth.authorize', 'error', 'invalid_scope')
+            ->willReturn(true);
+
+        $this->controller(true, null, $audit)->consent($this->postRequest($this->params([
+            'decision' => 'approve',
+            'scope' => 'orders.admin',
+        ])));
+    }
 }
 
 /**
@@ -325,8 +364,9 @@ class HarnessAuthorizeController extends McpOAuthAuthorizeController
         ShopContextService $shopContextService,
         RateLimitService $rateLimitService,
         private ?Customer $customer,
+        ?McpAuditRepository $auditRepository = null,
     ) {
-        parent::__construct($oauthService, $validator, $shopContextService, $rateLimitService);
+        parent::__construct($oauthService, $validator, $shopContextService, $rateLimitService, $auditRepository);
     }
 
     protected function render($view, array $parameters = [], $response = null): Response

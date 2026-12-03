@@ -3,8 +3,8 @@
 注文系ツール（会員固有の読み書き）を追加するための認可基盤。ChatGPT / Claude は「独自 API キー」を送れないため、会員の識別は OAuth 2.1 でしか実現できない。
 
 - 前提: [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md) 第 7 章、[接続手順](CHATGPT_CONNECT.md)
-- ステータス: **PR 2 完了、PR 3 の `/authorize`（GET/POST）・同意画面・ログイン誘導・`/token`・`/revoke` まで実装済み**。メタデータ 2 本も `/authorize` が揃ったため公開した。残りは CIMD/DCR（PR 4）と実クライアント接続の確認
-- 検証: Unit 381（うち OAuth 関連 66）/ Integration 34 / MySQL 8 での実 DB スモーク 8 ケース。**実カーネルが要る項目（ログイン誘導・同意画面の描画・CSRF・実 ChatGPT 接続）は未検証** — 11.3 のチェックリストで Docker 検証する
+- ステータス: **認可サーバー一式を実装済み**。`/authorize`（GET/POST）・同意画面・会員ログイン誘導・`/token`・`/revoke`・`/register`（DCR）・CIMD・メタデータ 2 本・`/mcp` の Bearer 受理・管理画面の接続一覧と解除まで入っている。残りは注文系ツール（PR 5）と実機 ChatGPT での接続確認。
+- 検証: Unit 492 / Integration 39 / `make verify` 緑。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
 
 ---
 
@@ -165,8 +165,8 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | 1 | メタデータ 2 本 + `securitySchemes` 宣言 | `securitySchemes` は宣言済み。メタデータ 2 本も公開済み（`/authorize` が揃ったため） |
 | 2 | テーブル + リポジトリ + トークン発行 / 検証（純粋ロジック + Unit） | **完了**。SQLite の Unit 12 ケース（単回使用、PKCE、期限、リフレッシュローテーション、resource 不一致） |
 | 3 | `/authorize`（GET/POST）+ 同意画面 + 会員ログイン誘導 | **コード完了**。検証ロジック Unit 20 + コントローラ分岐 Unit 10 ケース。ログイン誘導・Twig 描画・CSRF は Docker で検証する（11.3） |
-| 4 | `/token`（code 交換・refresh・revoke）+ CIMD/DCR | `/token`・`/revoke` は完了。CIMD / DCR は未実装で、登録済みクライアントは暫定のコード内定義（11.3） |
-| 5 | ツール実装（履歴→カート→注文）と `securitySchemes` 更新 | 実機 ChatGPT で履歴照会、次にカート投入 |
+| 4 | `/token`（code 交換・refresh・revoke）+ CIMD/DCR | **完了**。`/token`・`/revoke` に加え、`/register`（RFC 7591）と CIMD 取得（キャッシュ 1 時間）を実装。クライアントの正本は `McpOAuthClientRegistry::resolve()`（既定 → DCR → CIMD） |
+| 5 | `/mcp` の Bearer 受理 + ツール単位の scope + ツール実装（履歴→カート→注文） | **認可までは完了**。`/mcp` は静的トークンと OAuth アクセストークンの両方を受け付け、scope と `resource` を強制する。注文系ツール本体は未実装 |
 
 各 PR は **Docker の実機確認を必須**とする。認可コード・PKCE・単回使用は Unit だけでは不十分。
 
@@ -190,7 +190,8 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 1. ~~**ログイン誘導の戻り先**: EC-CUBE の `mypage_login` に `return_url` を渡せるか~~
    → **確認済み（EC-CUBE 4.2 ソース）**。`MypageController::login`（`/mypage/login`）に `return_url` の取り扱いは無い。代わりにコアの `AbstractController::setLoginTargetPath()` が flash `eccube.login.target.path` を設定し、`Mypage/login.twig` がそれを hidden `_target_path` として描画、ログイン成功後に Symfony の `DefaultAuthenticationSuccessHandler` がその URL へ遷移する。→ この仕組みを使う（11.2）。セッションが使えない場合のみ「ログイン後にこのページを開き直してください」の案内画面にする。
 2. **同意画面の表示項目**: 店舗名・要求スコープ・接続元（ChatGPT / Claude）・ログイン中の会員メールを出す。文言は仮置きで法務確認待ち（`McpOAuthScopes::LABELS` と `oauth_authorize.twig`）。
-3. **失効 UI**: 管理画面に「接続中のアプリ」一覧を出すか（推奨: 出す）。未実装。
+3. ~~**失効 UI**: 管理画面に「接続中のアプリ」一覧を出すか~~
+   → **実装済み**。設定画面に有効な接続（接続元・会員メール・scope・接続日時・有効期限）を並べ、POST で失効できる（`admin_ai_chat_assistant_oauth_revoke`）。
 4. **複数店舗での共通化**: 各店舗が独自 AS を持つため、CIMD の取得先（chatgpt.com）への外向き通信が必要。WAF で塞がれる店舗向けに DCR フォールバックを残す。
 
 ---
@@ -201,7 +202,7 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 
 | 論点 | 決定 | 理由 |
 | --- | --- | --- |
-| 登録済みクライアントの正本 | コード内定義（`McpOAuthClientRegistry`）。ChatGPT の CIMD `client_id` と `redirect_uri` のみ | CIMD/DCR（PR 4）までの暫定。未登録の `client_id` は `invalid_request` で**リダイレクトしない**。コンストラクタで差し替え可能。**この 2 つの値は実機の ChatGPT で未確認**（11.3 A）で、違っていれば接続は 400 で止まる。差分が出たらこの定数を直す |
+| 登録済みクライアントの正本 | `McpOAuthClientRegistry::resolve()` の 1 か所。優先順位は「コード内既定 → DCR → CIMD」 | 同一 `client_id` の解決結果はインスタンス内で 1 回だけ保持する（`/authorize` が `find()` と `isRedirectUriRegistered()` で 2 回引くため）。未登録と CIMD 失敗は `invalid_request` で**リダイレクトしない**。既定値（ChatGPT の `client_id` / `redirect_uri`）は実機未確認（12.3） |
 | エラーの返し方 | `client_id` / `redirect_uri` が確定するまでは 400 の画面、それ以降は `error` + `state` を付けてリダイレクト | RFC 6749 4.1.2.1。未検証の `redirect_uri` へは絶対に遷移しない |
 | PKCE の方式 | `S256` のみ（大文字小文字は既存 `McpPkce` に合わせて許容）。`code_challenge` の形式（43〜128 の unreserved）も発行前に検査 | 交換できないコードを発行しない |
 | scope | 空白区切りの既知 scope のみ。空は `invalid_scope`（既定 scope を勝手に付けない） | 要求と発行の積のみ許可（5 章 10） |
@@ -209,12 +210,19 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | `state` | 要求値をそのまま引き回す。512 文字超は反射せず `state` なしでエラー | URL への無制限の反射を避ける |
 | CSRF | `_token`（`Eccube\Common\Constant::TOKEN_NAME`）を `AbstractController::isTokenValid()` で検証 | 既存の管理画面・会員画面と同じ方式 |
 | 同意 POST の再検証 | hidden フィールドを信用せず GET と同じ検証を再実行 | 画面の値を改竄されても検証を通った値しか使わない |
-| レート制限 | `RateLimitService` に `authorize`（60/min/IP）を追加 | 設計 5 章 8 |
+| レート制限 | `RateLimitService` に `authorize`（60/min）、`token`・`revoke`（60/min）、`register`（10/h）。バケット幅は `WINDOW_SECONDS` で上書き | 設計 5 章 8。DCR は書き込みを伴うので長い窓にする |
 | https 強制 | `ShopContextService::getBaseUrl()` で `X-Forwarded-Proto: https` を検出したら https に補正。`McpHttpController::resolveBaseUrl` の重複を削除 | `/.well-known` が http を広告するとクライアントが接続できない |
 | メタデータ | `Cache-Control: public, max-age=300`、`Access-Control-Allow-Origin: *` | 公開情報。ブラウザベースのクライアント（MCP Inspector）が取得できるようにする |
 | メタデータの発見経路 | ルート形とパス挿入形（`/mcp`）の両方で同じ文書を返し、401 の `WWW-Authenticate` に `resource_metadata` を付ける | MCP の認可仕様は 401 通知 / パス挿入形を起点にする。どちらか一方しか無いと実クライアントが認可サーバーを見つけられない |
+| `/mcp` の受け付ける資格情報 | 静的トークン（`Authorization: Bearer` / `X-MCP-Token`）**または** OAuth アクセストークン（`Authorization: Bearer` のみ）。どちらも未設定・未提示なら公開 | 既存の管理用トークンを残しつつ、ChatGPT は OAuth で通す。`X-MCP-Token` は OAuth の運搬形式ではないので OAuth 検証の対象外 |
+| scope の割り当て | `Service/McpToolScopeMap.php` が唯一の正本。現行 7 ツールは `catalog.read`、`initialize` / `tools/list` / `notifications/*` / `ping` は有効なトークンで可、不足は 403（JSON-RPC `-32003` + `insufficient_scope`）。静的トークンは制限なし | ツールを追加したときの漏れは `McpToolScopeMapTest` が検出する |
+| OAuth トークンの `resource` 束縛 | 発行時の `resource` が `<店舗>/mcp` と一致しないトークンは 401（末尾 `/` の差のみ許容、比較は `hash_equals`） | 他店の URL を持つトークンを通さない |
+| `iss`（RFC 9207） | 認可応答（成功・エラーとも）に `iss=<店舗のベース URL>` を付ける | 複数の認可サーバーを扱うクライアントの mix-up 対策 |
+| 監査ログ | `plg_ai_chat_assistant_mcp_audit` に `oauth.authorize.approve` / `.deny` / `oauth.authorize`（失敗）/ `oauth.token.<grant>` / `oauth.revoke` を記録。IP は SHA-256 でハッシュ化 | 既存のツール監査と同じテーブル・同じ扱いに揃える。記録失敗は応答に影響させない |
+| 失効 UI | 設定画面に「接続中のアプリ」（接続元・会員メール・scope・接続日時・有効期限）を出し、POST で `revokeById()` | 会員が同意を撤回できないと運用できない。代理店・店舗側からの解除も同じ画面で行える |
+| プラグインマイグレーションの実行 | `PluginManager::install` / `update` / `enable` から `AbstractPluginManager::migration()` を呼ぶ | EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を**呼ばない**。エンティティを持たないテーブル（今回の `mcp_oauth` など）は schema-update でも作られない |
 
-未対応（今回のスコープ外）: `iss` パラメータの付与、CIMD/DCR、監査ログ（`McpAudit`）、`/mcp` 側での `resource` 照合、`/token` のレート制限。
+未対応（今回のスコープ外）: 注文系ツール本体（PR 5）、CIMD の DNS 解決後の IP 検証（SSRF。ホスト名ベースの拒否とリダイレクト不追従までは実装）、レート制限カウンタのアトミック化。
 
 ### 11.2 ログイン誘導の実装（EC-CUBE 4.2 の実装に合わせた方式）
 
@@ -231,49 +239,93 @@ GET /authorize（未ログイン）
 
 `?return_url=` は EC-CUBE 4.2 のコアでは解釈されないため使っていない。セッションに戻り先を保存できない環境では、同意画面ではなく「ログイン後にこのページを開き直してください」とログイン／再開リンクを出す案内画面（`oauth_error.twig`）にフォールバックする。
 
-### 11.3 未検証（Docker 実機でのみ確認できる項目）
+### 11.3 実機チェックリスト
 
-Unit / Integration で見ているのは検証ロジックと静的配線まで。以下は**未検証**で、Docker での確認が必須。
+2026-12-04 に EC-CUBE 4.2（Docker、SQLite）でブラウザ（Playwright）と curl を通した。結果は下のチェックに反映している。実測のログは 12 章。
 
 #### A. ルートと DI
 
-- [ ] `php bin/console debug:router | grep -E "mcp_oauth|well-known"` に 6 ルート（authorize GET/POST、metadata 2、token、revoke）が出る
-- [ ] プラグイン有効化後も既存ルート（管理画面・API・`/mcp`）が変わらない
-- [ ] `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/mcp`、`/.well-known/oauth-authorization-server` が 200 で JSON を返し、`issuer` / `resource` が `https://<店舗>` になる（TLS 終端プロキシ配下でも http にならない）
-- [ ] トークン設定時の `/mcp` の 401 に `WWW-Authenticate: Bearer realm="mcp", resource_metadata="https://<店舗>/.well-known/oauth-protected-resource/mcp"` が付き、その URL が実際に 200 を返す
-- [ ] **実機 ChatGPT の `/authorize` に来る `client_id` と `redirect_uri` を記録し、`McpOAuthClientRegistry::DEFAULT_CLIENTS` と一致するか確認する**（値が違うと 400 の画面で止まる）
+- [x] `php bin/console debug:router` に OAuth の 7 ルート（authorize GET/POST、register、token、revoke、metadata 2）が出る（全体で 40 ルート、プラグイン有効化後も既存ルートは不変）
+- [x] `/.well-known/oauth-protected-resource`・`.../mcp`・`/.well-known/oauth-authorization-server` が 200 で JSON を返し、`resource` / `issuer` が店舗オリジンになる
+- [x] 不正トークンでの `/mcp` の 401 に `WWW-Authenticate: Bearer realm="mcp", error="invalid_token", resource_metadata="<店舗>/.well-known/oauth-protected-resource/mcp"` が付き、その URL も 200
+- [ ] **実機 ChatGPT の `/authorize` に来る `client_id` / `redirect_uri` が `McpOAuthClientRegistry` の既定値と一致するか**（未確認。違えば 400 の画面で止まる）
 
 #### B. ログイン誘導（11.2）
 
-- [ ] 未ログインで `/ai-chat-assistant/oauth/authorize?...`（正しい `client_id` / `redirect_uri` / PKCE）を開くと `/mypage/login` に遷移する
-- [ ] ログイン画面の HTML に `name="_target_path"` があり、値が元の `/authorize?...` になっている
-- [ ] ログイン成功後に同意画面へ**自動で戻る**（戻らない場合はセッション設定を確認し、11.2 のフォールバック画面が出ることを確認）
-- [ ] ログイン済みで開くと同意画面がそのまま表示される
+- [x] 未ログインで `/authorize?...` を開くと `/mypage/login` に 302
+- [x] ログイン画面の HTML に `name="_target_path"` があり、値が元の `/authorize?...`（クエリ含む）
+- [x] ログイン成功後に同意画面へ自動で戻る
+- [x] ログイン済みで開くと同意画面がそのまま表示される
 
 #### C. 同意画面（Twig）
 
-- [ ] 店舗名・接続元（ChatGPT）・要求 scope（`orders.read` など）が表示される
-- [ ] Twig 2.15 で描画エラーが出ない（アロー関数・`|reduce` を使っていないことの実機確認）
-- [ ] ページ管理（`dtb_page`）に未登録のルートなので `Layout` が空になり、テーマのヘッダー・フッターは出ない（TwigInitializeListener の仕様）。本文は `ec-role` 等の標準クラスで表示されることを確認し、必要ならページ管理への追加を別途検討する
-- [ ] テーマ（`default_frame.twig`）を継承して崩れがない。別テーマでも致命的に崩れない
-- [ ] ブラウザの戻る／再読み込みで二重送信しても、コードが 2 回発行されない（同意画面の再表示）
+- [x] 店舗名・接続元（ChatGPT）・要求 scope（表示ラベル + 説明 + `catalog.read`）・ログイン中の会員メールが表示される
+- [x] EC-CUBE 4.2 の実テーマで描画エラーが出ない
+- [x] `dtb_page` 未登録のためテーマのヘッダー・フッターは出ない（本文だけのページになる）。仕様どおりで、導線として問題ないことを目視確認
+- [ ] ブラウザの戻る／再読み込みで二重送信してもコードが 2 回発行されない（未確認。コードは単回使用なので 2 本目は交換できないが、発行自体は防いでいない）
+- [ ] 別テーマでの見た目（未確認）
 
 #### D. CSRF と拒否
 
-- [ ] `_token` を書き換えて POST → EC-CUBE のエラー画面（403 相当）になり、コードが発行されない
-- [ ] 拒否ボタン → `redirect_uri?error=access_denied&state=...` に遷移する
-- [ ] 許可ボタン → `redirect_uri?code=...&state=...` に遷移し、`state` が GET で渡した値と一致する
+- [x] 拒否ボタン → `redirect_uri?error=access_denied&state=...&iss=...`
+- [x] 許可ボタン → `redirect_uri?code=...&state=...&iss=...` で、`state` が GET で渡した値と一致
+- [ ] `_token` 改竄でコードが発行されないこと（未確認。コアの `isTokenValid()` に委譲しており分岐テストのみ）
 
 #### E. コード交換と `/mcp`
 
-- [ ] 取得した `code` を `POST /ai-chat-assistant/oauth/token`（`code_verifier` 付き）で交換でき、`access_token` が返る
-- [ ] 同じ `code` の再交換が `invalid_grant` になり、発行済みトークンも失効する
-- [ ] `GET /.well-known/oauth-protected-resource` の `resource` を使って MCP Inspector から接続できる
-- [ ] 実機 ChatGPT（Pro）でコネクター登録 → 同意 → 接続まで通る
+- [x] `code` を `POST /token`（`code_verifier` 付き）で交換でき、`access_token` / `refresh_token` / `scope` が返る
+- [x] 同じ `code` の再交換が `invalid_grant` になり、発行済みトークンも失効する（DB の `revoked_at` を確認）
+- [x] 交換した Bearer で `/mcp` の `initialize` / `tools/list` / `tools/call` が 200
+- [x] scope 不足（`orders.read` のみ同意）での `tools/call` が 403（JSON-RPC `-32003` + `insufficient_scope`）、同じトークンの `tools/list` は 200
+- [ ] MCP Inspector からの接続（未確認）
+- [ ] 実機 ChatGPT（Pro）のコネクター登録 → 同意 → 接続（未確認）
 
 #### F. 異常系
 
-- [ ] 未登録 `client_id` / 未登録 `redirect_uri` → 400 の画面（リダイレクトしない）
-- [ ] `response_type=token`、`code_challenge_method=plain`、未知 scope → それぞれの `error` 付きで `redirect_uri` に戻る
-- [ ] 他店の `resource` → `invalid_target` で戻る
-- [ ] `/authorize` を 61 回/分 超で開くと 429 の画面
+- [x] 不正な Bearer → 401 `invalid_token`
+- [x] 未登録 `client_id` / 未登録 `redirect_uri` → 400 の画面（リダイレクトしない。Unit で固定）
+- [x] `response_type=token` / `code_challenge_method=plain` / 未知 scope → `error` 付きで `redirect_uri` へ（Unit で固定）
+- [x] 他店の `resource` → `invalid_target`（Unit で固定）
+- [ ] `/authorize` を 61 回/分 超で 429（未確認。`RateLimitService` の単体は緑）
+
+#### G. 管理画面
+
+- [x] 設定画面に「接続中のアプリ」が表示され、接続元・会員メール・scope・接続日時・有効期限が出る
+- [x] 解除ボタンで失効し、「接続を解除しました。」のフラッシュと空の一覧になる
+
+---
+
+## 12. 実機確認の記録（2026-12-04）
+
+EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
+
+### 12.1 通しで確認できたこと
+
+| 手順 | 結果 |
+| --- | --- |
+| `/authorize`（未ログイン） | 302 → `/mypage/login`、`_target_path` に authorize の URL |
+| 会員ログイン | 同意画面へ自動復帰 |
+| 同意画面 | 店舗名・ChatGPT・「商品情報の参照（catalog.read）」・会員メールを表示。テーマのヘッダー／フッターなし |
+| 許可 | `code` + 一致する `state` + `iss` で `redirect_uri` へ |
+| 拒否 | `error=access_denied` + `state` + `iss` |
+| `/token` | 200・`Bearer`・`scope=catalog.read` |
+| `/mcp` | `initialize`（protocolVersion 2025-06-18）/ `tools/list`（7 ツール）/ `tools/call get_tags` が 200 |
+| コード再利用 | `invalid_grant`。発行済みトークンも失効 |
+| scope 不足 | 403、`WWW-Authenticate: ... error="insufficient_scope", scope="catalog.read"` |
+| 不正トークン | 401、`error="invalid_token"` + `resource_metadata` |
+| 管理画面 | 一覧表示と解除が動作 |
+
+監査ログ（`plg_ai_chat_assistant_mcp_audit`）に `oauth.authorize.approve` / `oauth.token.authorization_code`（ok / error）が記録されることを確認。
+
+### 12.2 途中で見つけて直したこと
+
+- **EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を実行しない**（`AbstractPluginManager::migration()` を用意するだけで呼び出し側が無い）。エンティティを持たない `plg_ai_chat_assistant_mcp_oauth` は `eccube:plugin:schema-update` でも作られず、**本番でも OAuth が動かない状態**だった。`PluginManager::install/update/enable` から `migration()` を呼ぶよう修正し、MySQL で 2 テーブル（`mcp_oauth` / `mcp_oauth_client`）が作成されることを確認した。
+- マイグレーションの DDL は既存分と同じく **MySQL 専用構文**。SQLite / PostgreSQL では実行できないため、SQLite での動作確認ではテーブルを手動で作った（PostgreSQL の可搬性は引き続き未対応）。
+
+### 12.3 未確認として残したこと
+
+- 実機 ChatGPT（Pro）からの接続と、その際の `client_id` / `redirect_uri` の実値
+- MCP Inspector からの接続
+- CSRF 改竄時・`/authorize` のレート制限（いずれも Unit で分岐のみ固定）
+- PostgreSQL でのマイグレーション適用
+- MySQL コンテナの Web 経由の動作確認（コンテナ起動時の deprecation 出力でセッション開始が壊れ、`/` が 500。プラグインを無効化しても同じため環境要因。MySQL では `bin/console` 経由で DI・ルート・マイグレーションを確認した）

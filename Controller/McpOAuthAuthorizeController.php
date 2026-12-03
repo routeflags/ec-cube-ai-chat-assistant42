@@ -17,6 +17,7 @@ namespace Plugin\AiChatAssistant42\Controller;
 
 use Eccube\Controller\AbstractController;
 use Eccube\Entity\Customer;
+use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeRequest;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
 use Plugin\AiChatAssistant42\Service\McpOAuthException;
@@ -52,6 +53,7 @@ class McpOAuthAuthorizeController extends AbstractController
         private McpAuthorizeValidator $validator,
         private ShopContextService $shopContextService,
         private RateLimitService $rateLimitService,
+        private ?McpAuditRepository $auditRepository = null,
     ) {
     }
 
@@ -66,7 +68,7 @@ class McpOAuthAuthorizeController extends AbstractController
         }
 
         try {
-            $authorize = $this->validator->validate($request->query->all(), $this->resourceUrl());
+            $authorize = $this->validator->validate($request->query->all(), $this->resourceUrl(), $this->shopContextService->getBaseUrl());
         } catch (McpOAuthException $e) {
             return $this->errorResponse($e);
         }
@@ -108,8 +110,10 @@ class McpOAuthAuthorizeController extends AbstractController
         }
 
         try {
-            $authorize = $this->validator->validate($request->request->all(), $this->resourceUrl());
+            $authorize = $this->validator->validate($request->request->all(), $this->resourceUrl(), $this->shopContextService->getBaseUrl());
         } catch (McpOAuthException $e) {
+            $this->audit('oauth.authorize', 'error', $e->getError(), $request);
+
             return $this->errorResponse($e);
         }
 
@@ -120,6 +124,8 @@ class McpOAuthAuthorizeController extends AbstractController
         }
 
         if ($request->request->get('decision') !== 'approve') {
+            $this->audit('oauth.authorize.deny', 'ok', null, $request);
+
             return $this->redirect($authorize->errorRedirect('access_denied', 'The resource owner denied the request'));
         }
 
@@ -132,6 +138,8 @@ class McpOAuthAuthorizeController extends AbstractController
             $authorize->getResource(),
             (int) $customer->getId()
         );
+
+        $this->audit('oauth.authorize.approve', 'ok', null, $request);
 
         return $this->redirect($authorize->codeRedirect($code));
     }
@@ -211,5 +219,24 @@ class McpOAuthAuthorizeController extends AbstractController
     private function resourceUrl(): string
     {
         return $this->shopContextService->buildAbsolutePath('/mcp');
+    }
+
+    /**
+     * 同意の結果を監査ログに残す。記録失敗は応答に影響させない。
+     */
+    private function audit(string $event, string $result, ?string $errorCode, Request $request): void
+    {
+        if ($this->auditRepository === null) {
+            return;
+        }
+
+        $ip = $request->getClientIp();
+        $this->auditRepository->record(
+            $event,
+            $result,
+            $errorCode,
+            null,
+            $ip !== null ? hash('sha256', $ip) : null
+        );
     }
 }

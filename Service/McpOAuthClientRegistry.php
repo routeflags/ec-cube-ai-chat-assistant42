@@ -15,15 +15,23 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
+
 /**
  * 登録済みの MCP クライアント。
  *
  * `/authorize` は「登録された redirect_uri にしかコードを返さない」ことが前提なので、
- * クライアントの正本が要る。設計書 PR4 の CIMD（client_id の HTTPS 文書を取得）/ DCR を
- * 実装するまでの暫定として、コード内の定義を正本にする。
+ * クライアントの正本が要る。優先順位はこのクラスの `resolve()` 1 箇所だけで決める。
  *
- * ここに無い client_id は `invalid_request` として拒否し、redirect_uri も検証しない
- * （未登録クライアントの URI へは絶対に遷移しない）。
+ * 1. コード内の既定クライアント（実機確認済みのもの。CIMD より優先する）
+ * 2. 動的登録（DCR / POST /register）で DB に保存されたクライアント
+ * 3. CIMD — `client_id` が https URL ならその文書を取得して redirect_uris を取り出す
+ *
+ * どれにも当たらない client_id は `invalid_request` として拒否し、redirect_uri も検証しない
+ * （未登録クライアントの URI へは絶対に遷移しない）。CIMD の取得失敗も同じ扱いにする。
+ *
+ * 同じ client_id の解決結果はインスタンス内で 1 回だけ求め、保持する。
+ * `/authorize` は `find()` と `isRedirectUriRegistered()` で同じ client_id を 2 回引くため。
  */
 final class McpOAuthClientRegistry
 {
@@ -41,16 +49,31 @@ final class McpOAuthClientRegistry
     ];
 
     /**
+     * DCR で登録されたクライアントの表示名。同意画面に出す。
+     */
+    private const FALLBACK_NAME = 'OAuth クライアント';
+
+    /**
      * @var array<string, array{name: string, redirect_uris: array<int, string>}>
      */
     private array $clients;
 
     /**
+     * 解決済みの client_id（未登録の null も含む）。
+     *
+     * @var array<string, array{name: string, redirect_uris: array<int, string>}|null>
+     */
+    private array $resolved = [];
+
+    /**
      * @param array<string, array{name: string, redirect_uris: array<int, string>}>|null $clients
      *        テストや店舗側の差し替え用。null なら既定の登録済みクライアントを使う。
      */
-    public function __construct(?array $clients = null)
-    {
+    public function __construct(
+        ?array $clients = null,
+        private ?McpOAuthClientRepository $clientRepository = null,
+        private ?McpClientMetadataFetcherInterface $cimdFetcher = null,
+    ) {
         $this->clients = $clients ?? self::DEFAULT_CLIENTS;
     }
 
@@ -59,7 +82,38 @@ final class McpOAuthClientRegistry
      */
     public function find(string $clientId): ?array
     {
-        return $this->clients[$clientId] ?? null;
+        if ($clientId === '') {
+            return null;
+        }
+
+        if (array_key_exists($clientId, $this->resolved)) {
+            return $this->resolved[$clientId];
+        }
+
+        return $this->resolved[$clientId] = $this->resolve($clientId);
+    }
+
+    /**
+     * 正本の優先順位（コード内既定 → DCR → CIMD）。判定はここだけ。
+     *
+     * @return array{name: string, redirect_uris: array<int, string>}|null
+     */
+    private function resolve(string $clientId): ?array
+    {
+        if (isset($this->clients[$clientId])) {
+            return $this->clients[$clientId];
+        }
+
+        $registered = $this->clientRepository?->find($clientId);
+        if ($registered !== null) {
+            return [
+                'name' => $registered['client_name'] ?? self::FALLBACK_NAME,
+                'redirect_uris' => $registered['redirect_uris'],
+            ];
+        }
+
+        // CIMD。https URL 以外や取得失敗は null が返るため、未登録と同じ扱いになる。
+        return $this->cimdFetcher?->fetch($clientId);
     }
 
     /**

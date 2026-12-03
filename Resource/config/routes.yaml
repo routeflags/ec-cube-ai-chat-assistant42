@@ -182,6 +182,13 @@ admin_ai_chat_assistant_settings:
     defaults:
         _controller: Plugin\AiChatAssistant42\Controller\Admin\DashboardController::settings
 
+# 接続中のアプリ（OAuth）を失効させる。管理画面の一覧から POST する。
+admin_ai_chat_assistant_oauth_revoke:
+    path: /%eccube_admin_route%/ai-chat-assistant/oauth/revoke
+    methods: [POST]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\Admin\DashboardController::revokeOAuthConnection
+
 mcp_well_known:
     path: /.well-known/mcp.json
     methods: [GET]
@@ -213,6 +220,14 @@ mcp_oauth_revoke:
     methods: [POST]
     defaults:
         _controller: Plugin\AiChatAssistant42\Controller\McpOAuthController::revoke
+
+# 動的クライアント登録（DCR / RFC 7591）。公開クライアント（token_endpoint_auth_method: none）のみ。
+# パスは他の OAuth エンドポイントと同じく /ai-chat-assistant/oauth 下に置く。
+mcp_oauth_register:
+    path: /ai-chat-assistant/oauth/register
+    methods: [POST]
+    defaults:
+        _controller: Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController::register
 
 # 認可画面。GET は同意画面（未ログインなら会員ログインへ）、POST は同意結果の受け取り。
 mcp_oauth_authorize:

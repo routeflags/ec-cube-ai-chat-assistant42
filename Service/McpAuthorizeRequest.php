@@ -35,6 +35,7 @@ final class McpAuthorizeRequest
         private string $codeChallenge,
         private string $state,
         private string $resource,
+        private string $issuer = '',
     ) {
     }
 
@@ -112,14 +113,17 @@ final class McpAuthorizeRequest
     }
 
     /**
-     * 同意後の遷移先（code + state）。
+     * 同意後の遷移先（code + state + iss）。
+     *
+     * `iss`（RFC 9207）は、複数の認可サーバーを扱うクライアントが
+     * 「返ってきたのがこの店舗のサーバーか」を検証するために使う。
      */
     public function codeRedirect(string $code): string
     {
-        return McpRedirectUri::withQuery($this->redirectUri, [
+        return McpRedirectUri::withQuery($this->redirectUri, $this->withIssuer([
             'code' => $code,
             'state' => $this->state,
-        ]);
+        ]));
     }
 
     /**
@@ -127,10 +131,24 @@ final class McpAuthorizeRequest
      */
     public function errorRedirect(string $error, string $description = ''): string
     {
-        return McpRedirectUri::withQuery($this->redirectUri, [
+        return McpRedirectUri::withQuery($this->redirectUri, $this->withIssuer([
             'error' => $error,
             'error_description' => $description,
             'state' => $this->state,
-        ]);
+        ]));
+    }
+
+    /**
+     * @param array<string, string> $params
+     *
+     * @return array<string, string>
+     */
+    private function withIssuer(array $params): array
+    {
+        if ($this->issuer !== '') {
+            $params['iss'] = $this->issuer;
+        }
+
+        return $params;
     }
 }

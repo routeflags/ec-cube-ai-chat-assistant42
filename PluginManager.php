@@ -29,9 +29,24 @@ use Symfony\Component\Filesystem\Filesystem;
  */
 class PluginManager extends AbstractPluginManager
 {
+    /**
+     * プラグイン有効化時。
+     *
+     * EC-CUBE 4.2 のコアはプラグインの DoctrineMigrations を実行しない
+     * （`AbstractPluginManager::migration()` を用意するだけで、呼び出し側が無い）。
+     * マイグレーションを置きっぱなしにすると、エンティティを持たないテーブルは
+     * スキーマ同期でも作られず、存在しないままになる。
+     * そのため install / update / enable の各タイミングでここから実行する。
+     */
+    public function install(array $meta, ContainerInterface $container)
+    {
+        $this->migrate($meta, $container);
+    }
+
     public function enable(array $meta, ContainerInterface $container)
     {
         $pluginCode = $this->resolvePluginCode($meta);
+        $this->migrate($meta, $container);
         $this->logPluginAction('enable', $pluginCode, $container);
         $this->copyAssets($container);
     }
@@ -39,8 +54,51 @@ class PluginManager extends AbstractPluginManager
     public function update(array $meta, ContainerInterface $container)
     {
         $pluginCode = $this->resolvePluginCode($meta);
+        $this->migrate($meta, $container);
         $this->logPluginAction('update', $pluginCode, $container);
         $this->copyAssets($container);
+    }
+
+    /**
+     * プラグインのマイグレーションを実行する。
+     *
+     * 失敗しても install/enable 自体は止めない（既存の画面が使えなくなる方が
+     * 影響が大きい）。ただし黙って進めないよう critical でログを残す。
+     * 失敗した場合は `eccube:plugin:schema-update`（エンティティ基準）では
+     * 追いつかないテーブルがある点に注意する。
+     */
+    private function migrate(array $meta, ContainerInterface $container): void
+    {
+        if (!$container instanceof SymfonyContainerInterface) {
+            return;
+        }
+
+        try {
+            if (!$container->has('doctrine')) {
+                return;
+            }
+
+            /** @var object $doctrine */
+            $doctrine = $container->get('doctrine');
+            if (!method_exists($doctrine, 'getConnection')) {
+                return;
+            }
+
+            $this->migration($doctrine->getConnection(), $this->resolvePluginCode($meta));
+        } catch (\Throwable $e) {
+            if ($container->has('logger')) {
+                $logger = $container->get('logger');
+                if ($logger instanceof \Psr\Log\LoggerInterface) {
+                    $logger->critical('AiChatAssistant42 plugin migration failed', [
+                        'error' => $e->getMessage(),
+                    ]);
+
+                    return;
+                }
+            }
+
+            error_log('[AiChatAssistant42] plugin migration failed: ' . $e->getMessage());
+        }
     }
 
     public function disable(array $meta, ContainerInterface $container)

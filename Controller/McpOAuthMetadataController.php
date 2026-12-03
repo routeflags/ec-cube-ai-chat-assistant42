@@ -67,7 +67,8 @@ class McpOAuthMetadataController
     /**
      * GET /.well-known/oauth-authorization-server
      *
-     * DCR（registration_endpoint）は未実装のため広告しない。
+     * DCR（`registration_endpoint`）と CIMD（`client_id_metadata_document_supported`）は
+     * 実装済みのため広告する。未実装の項目は広告しない方針は変えない。
      */
     public function authorizationServer(): JsonResponse
     {
@@ -79,6 +80,10 @@ class McpOAuthMetadataController
             'authorization_endpoint' => $oauthBase . '/authorize',
             'token_endpoint' => $oauthBase . '/token',
             'revocation_endpoint' => $oauthBase . '/revoke',
+            // 動的クライアント登録（RFC 7591）。公開クライアントのみ受け付ける。
+            'registration_endpoint' => $oauthBase . '/register',
+            // client_id に HTTPS のメタデータ文書 URL を使える（CIMD）。
+            'client_id_metadata_document_supported' => true,
             'response_types_supported' => ['code'],
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'code_challenge_methods_supported' => ['S256'],

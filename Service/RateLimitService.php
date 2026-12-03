@@ -20,19 +20,36 @@ use Psr\Cache\CacheItemPoolInterface;
 /**
  * MCP レート制限サービス。
  *
- * CacheItemPoolInterface (cache.app) に mcp:ratelimit:{ip}:{tool}:{minute} キーでカウントを保存する。
- * get_stock と authorize は 60/min、他は 120/min。
+ * CacheItemPoolInterface (cache.app) に mcp.ratelimit.{ip}.{tool}.{slot} キーでカウントを保存する。
+ * バケットの幅は既定 60 秒（分単位）。WINDOW_SECONDS に載っているツールだけその秒数になる。
+ * get_stock と authorize は 60/min、register（DCR）は 10/hour、他は 120/min。
  */
 class RateLimitService
 {
-    /** ツール別レート制限（req/min） */
+    /** ツール別レート制限（バケットあたりの回数） */
     public const LIMITS = [
         'get_stock' => 60,
         'well_known' => 120,
         // 認可画面は人間がブラウザで開くもの。連打や列挙を抑える。
         'authorize' => 60,
+        // トークン操作は機械だが、コード・トークンの総当たりを抑える。
+        'token' => 60,
+        'revoke' => 60,
+        // クライアント登録（DCR）は書き込みを伴う。1 IP あたり 10 回/時。
+        'register' => 10,
         'default' => 120,
     ];
+
+    /**
+     * バケットの幅（秒）。載っていないツールは 60 秒（分単位）。
+     *
+     * @var array<string, int>
+     */
+    private const WINDOW_SECONDS = [
+        'register' => 3600,
+    ];
+
+    private const DEFAULT_WINDOW_SECONDS = 60;
 
     public function __construct(
         private CacheItemPoolInterface $cache,
@@ -60,19 +77,21 @@ class RateLimitService
      * 閾値超過を許容する旨をコメントし、必要に応じて limit * 0.9 等の緩和を検討する。
      *
      * @param string $ip       クライアント IP（null の場合は 'unknown' を渡すこと）
-     * @param string $toolName ツール名（get_stock で 60、他は 120）
+     * @param string $toolName ツール名（get_stock / authorize は 60、register は 10、他は 120）
      *
      * @throws RateLimitExceededException
      */
     public function enforce(string $ip, string $toolName): void
     {
         $limit = self::LIMITS[$toolName] ?? self::LIMITS['default'];
-        $minute = date('YmdHi');
+        $window = self::WINDOW_SECONDS[$toolName] ?? self::DEFAULT_WINDOW_SECONDS;
         // ツール名はレート制限キーで分離（get_stock は厳格に別カウント）
         $normalizedTool = isset(self::LIMITS[$toolName]) ? $toolName : 'default';
+        // バケットはバケット幅で区切る（60 秒なら分単位、3600 秒なら時単位に相当）。
+        $slot = intdiv(time(), $window);
         // PSR-6 キーは ":" を含められないため "." に置換。IP の ":" "." "/" は "_" にサニタイズ。
         $sanitizedIp = str_replace([':', '.', '/'], '_', $ip);
-        $raw = sprintf('mcp.ratelimit.%s.%s.%s', $sanitizedIp, $normalizedTool, $minute);
+        $raw = sprintf('mcp.ratelimit.%s.%s.%d', $sanitizedIp, $normalizedTool, $slot);
         $key = preg_replace('/[^A-Za-z0-9_.]/', '_', $raw);
 
         $item = $this->cache->getItem($key);
@@ -80,12 +99,12 @@ class RateLimitService
         $count++;
 
         $item->set($count);
-        // 分単位のキーなので 60 秒で失効
-        $item->expiresAfter(60);
+        // バケット幅で失効させる（分単位なら 60 秒、時単位なら 3600 秒）
+        $item->expiresAfter($window);
         $this->cache->save($item);
 
         if ($count > $limit) {
-            throw new RateLimitExceededException($limit, 60);
+            throw new RateLimitExceededException($limit, $window);
         }
     }
 }

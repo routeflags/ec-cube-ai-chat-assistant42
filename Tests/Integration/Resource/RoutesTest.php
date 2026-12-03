@@ -104,4 +104,17 @@ class RoutesTest extends TestCase
         $this->assertSame('/ai-chat-assistant/oauth/token', $routes['mcp_oauth_token']['path']);
         $this->assertSame('/ai-chat-assistant/oauth/revoke', $routes['mcp_oauth_revoke']['path']);
     }
+
+    public function testOAuthRegisterRoute(): void
+    {
+        // RFC 7591 の動的クライアント登録。GET は受けない（POST のみ）。
+        $routes = $this->routes();
+
+        $this->assertSame('/ai-chat-assistant/oauth/register', $routes['mcp_oauth_register']['path']);
+        $this->assertSame(['POST'], $routes['mcp_oauth_register']['methods']);
+        $this->assertSame(
+            'Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController::register',
+            $routes['mcp_oauth_register']['defaults']['_controller']
+        );
+    }
 }

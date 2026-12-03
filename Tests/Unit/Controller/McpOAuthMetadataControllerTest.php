@@ -69,12 +69,17 @@ class McpOAuthMetadataControllerTest extends TestCase
         $this->assertSame(McpOAuthScopes::ALL, $body['scopes_supported']);
     }
 
-    public function testAuthorizationServerDoesNotAdvertiseRegistrationEndpoint(): void
+    public function testAuthorizationServerAdvertisesRegistrationEndpointAndCimd(): void
     {
-        // DCR（/register）は未実装。存在しないエンドポイントを広告しない。
+        // DCR（/register）と CIMD は実装済み。実装していない機能は広告しない方針は変えない。
         $body = $this->payload($this->controller(), 'authorizationServer');
 
-        $this->assertArrayNotHasKey('registration_endpoint', $body);
+        $this->assertSame(
+            'https://shop.example.com/ai-chat-assistant/oauth/register',
+            $body['registration_endpoint']
+        );
+        $this->assertTrue($body['client_id_metadata_document_supported']);
+        $this->assertSame(['none'], $body['token_endpoint_auth_methods_supported']);
     }
 
     public function testMetadataIsPublicAndCacheable(): void

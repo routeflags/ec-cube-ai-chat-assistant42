@@ -19,9 +19,12 @@ use DateTimeImmutable;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthController;
+use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\McpPkce;
+use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
+use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
@@ -184,5 +187,84 @@ SQL;
         ]));
 
         $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testTokenEndpointReturns429WhenRateLimited(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->expects($this->once())
+            ->method('enforce')
+            ->with('127.0.0.1', 'token')
+            ->willThrowException(new RateLimitExceededException(60));
+
+        $controller = new McpOAuthController($this->service, $rateLimit);
+        $response = $controller->token($this->tokenRequest([
+            'grant_type' => 'authorization_code',
+            'client_id' => self::CLIENT_ID,
+        ]));
+
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertSame('temporarily_unavailable', json_decode((string) $response->getContent(), true)['error']);
+        // RFC 6749 5.2: エラー応答もキャッシュさせない
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function testRevokeReturns429WhenRateLimited(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->method('enforce')->willThrowException(new RateLimitExceededException(60));
+
+        $controller = new McpOAuthController($this->service, $rateLimit);
+        $response = $controller->revoke(Request::create('/ai-chat-assistant/oauth/revoke', 'POST', [
+            'token' => 'x',
+        ]));
+
+        $this->assertSame(429, $response->getStatusCode());
+    }
+
+    public function testSuccessfulExchangeIsAudited(): void
+    {
+        $audit = $this->createMock(McpAuditRepository::class);
+        $audit->expects($this->once())
+            ->method('record')
+            ->with(
+                'oauth.token.authorization_code',
+                'ok',
+                null,
+                null,
+                $this->isType('string')
+            )
+            ->willReturn(true);
+
+        $controller = new McpOAuthController($this->service, null, $audit);
+        $response = $controller->token($this->tokenRequest([
+            'grant_type' => 'authorization_code',
+            'client_id' => self::CLIENT_ID,
+            'code' => $this->issueCode(),
+            'code_verifier' => $this->verifier(),
+            'redirect_uri' => self::REDIRECT_URI,
+        ]));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testFailedExchangeIsAuditedWithTheErrorCode(): void
+    {
+        $audit = $this->createMock(McpAuditRepository::class);
+        $audit->expects($this->once())
+            ->method('record')
+            ->with('oauth.token.authorization_code', 'error', 'invalid_grant')
+            ->willReturn(true);
+
+        $controller = new McpOAuthController($this->service, null, $audit);
+        $response = $controller->token($this->tokenRequest([
+            'grant_type' => 'authorization_code',
+            'client_id' => self::CLIENT_ID,
+            'code' => 'unknown-code',
+            'code_verifier' => $this->verifier(),
+            'redirect_uri' => self::REDIRECT_URI,
+        ]));
+
+        $this->assertSame(400, $response->getStatusCode());
     }
 }

@@ -17,7 +17,9 @@ namespace Plugin\AiChatAssistant42\Controller;
 
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
+use Plugin\AiChatAssistant42\Service\McpAuthenticationResult;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
+use Plugin\AiChatAssistant42\Service\McpToolScopeMap;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
@@ -34,6 +36,16 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class McpHttpController
 {
+    /**
+     * OAuth のアクセストークンで認証した場合に、会員 ID を後続処理へ渡す属性名。
+     *
+     * 注文系ツール（未実装）はこの属性を参照して「誰の注文か」を決める。
+     */
+    public const ATTR_OAUTH_CUSTOMER_ID = 'mcp_oauth_customer_id';
+
+    /** JSON-RPC の scope 不足エラーコード */
+    private const ERROR_INSUFFICIENT_SCOPE = -32003;
+
     public function __construct(
         private ProductRepository $productRepository,
         private McpHttpService $mcpHttpService,
@@ -79,6 +91,10 @@ class McpHttpController
 
     /**
      * POST /mcp / GET /mcp / OPTIONS /mcp — JSON-RPC ハンドラ。
+     *
+     * 認証は静的トークン（管理画面の値）または OAuth のアクセストークン。
+     * どちらも未設定・未提示なら従来どおり公開（後方互換）。
+     * OAuth トークンだけに scope を適用し、不足は 403 で返す。
      *
      * GET は Phase1 では 405 を明示（SSE は Phase3 延期）。
      * OPTIONS は 204 で Allow-Methods/Headers を返す。
@@ -157,9 +173,28 @@ class McpHttpController
             return $this->jsonResponseWithCors($error, 200, $origin);
         }
 
-        // 管理画面でトークンを設定している場合のみ認証を要求する（未設定は従来どおり公開）
-        if (!$this->isAuthorized($request)) {
-            return $this->unauthorizedResponse($id, $origin, $request);
+        // 認証: 管理画面の静的トークン、または OAuth のアクセストークン。
+        // どちらも未設定・未提示なら従来どおり公開（後方互換）。
+        $authentication = $this->authenticate($request);
+        if (!$authentication->isAllowed()) {
+            return $this->unauthorizedResponse($id, $origin, $request, $authentication->isTokenPresented());
+        }
+
+        // OAuth トークンに紐づいた会員 ID は、注文系ツールが後段で参照する
+        if ($authentication->customerId() !== null) {
+            $request->attributes->set(self::ATTR_OAUTH_CUSTOMER_ID, $authentication->customerId());
+        }
+
+        // tools/call のツール名は scope 判定とレート制限の双方で使う
+        $calledTool = $method === 'tools/call' && isset($data['params']['name']) && is_string($data['params']['name'])
+            ? $data['params']['name']
+            : null;
+
+        // scope は JSON-RPC メソッド単位で決まる（McpToolScopeMap が唯一の正本）。
+        // 静的トークンと公開モードは管理用途なので制限しない。
+        $requiredScope = McpToolScopeMap::forMethod(is_string($method) ? $method : '', $calledTool);
+        if (!$authentication->satisfies($requiredScope)) {
+            return $this->forbiddenResponse($id, $origin, $request, (string) $requiredScope);
         }
 
         // notifications/initialized は通知（id 無し）→ 204 で応答不要
@@ -171,12 +206,7 @@ class McpHttpController
         }
 
         // レート制限 — toolName で分岐（get_stock は 60、他は 120）
-        $toolName = 'default';
-        if ($method === 'tools/call' && isset($data['params']['name']) && is_string($data['params']['name'])) {
-            $toolName = $data['params']['name'];
-        } elseif ($method === 'initialize' || $method === 'tools/list') {
-            $toolName = 'default';
-        }
+        $toolName = $calledTool ?? 'default';
 
         $ip = $request->getClientIp() ?? 'unknown';
         try {
@@ -278,19 +308,21 @@ class McpHttpController
     }
 
     /**
-     * リクエストがアクセストークンを満たしているか。
+     * リクエストの呼び出し元を識別する。
      *
-     * ポリシー未接続またはトークン未設定の場合は常に true（従来動作）。
+     * ポリシー未接続時は従来動作（公開）。
      */
-    private function isAuthorized(Request $request): bool
+    private function authenticate(Request $request): McpAuthenticationResult
     {
         if ($this->accessPolicy === null) {
-            return true;
+            return McpAuthenticationResult::publicAccess();
         }
 
-        return $this->accessPolicy->isAuthorized(
+        return $this->accessPolicy->authenticate(
             $request->headers->get('Authorization'),
-            $request->headers->get('X-MCP-Token')
+            $request->headers->get('X-MCP-Token'),
+            // 正本は ShopContextService::getBaseUrl()（401 の resource_metadata と同じ値）
+            $this->resolveBaseUrl($request) . '/mcp'
         );
     }
 
@@ -328,17 +360,57 @@ class McpHttpController
      * WWW-Authenticate は MCP の認可仕様が期待する入口。
      * `resource_metadata`（RFC 9728 5.1）で保護リソースメタデータを指し、
      * クライアントが認可サーバーを見つけられるようにする。
+     *
+     * トークンが提示された上で無効（期限切れ・失効・未知・resource 不一致）なら
+     * RFC 6750 3.1 の `error="invalid_token"` を付ける。未提示時は従来のチャレンジのまま。
      */
-    private function unauthorizedResponse(mixed $id, ?string $origin, Request $request): JsonResponse
-    {
-        $error = $this->mcpHttpService->writeErrorResponse($id, -32001, 'Unauthorized: MCP access token required');
+    private function unauthorizedResponse(
+        mixed $id,
+        ?string $origin,
+        Request $request,
+        bool $invalidToken,
+    ): JsonResponse {
+        $message = $invalidToken
+            ? 'Unauthorized: invalid or expired access token'
+            : 'Unauthorized: MCP access token required';
+        $error = $this->mcpHttpService->writeErrorResponse($id, -32001, $message);
         $response = $this->jsonResponseWithCors($error, 401, $origin);
 
         $resourceMetadata = $this->resolveBaseUrl($request) . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
-        $response->headers->set(
-            'WWW-Authenticate',
-            sprintf('Bearer realm="mcp", resource_metadata="%s"', $resourceMetadata)
+        $challenge = $invalidToken
+            ? sprintf('Bearer realm="mcp", error="invalid_token", resource_metadata="%s"', $resourceMetadata)
+            : sprintf('Bearer realm="mcp", resource_metadata="%s"', $resourceMetadata);
+        $response->headers->set('WWW-Authenticate', $challenge);
+
+        return $response;
+    }
+
+    /**
+     * scope 不足の 403。
+     *
+     * 必要な scope は JSON-RPC のメッセージと WWW-Authenticate（RFC 6750 3.1 の
+     * `insufficient_scope`）の両方に載せる。クライアントはこれを手がかりに
+     * 追加の同意を取り直せる。
+     */
+    private function forbiddenResponse(
+        mixed $id,
+        ?string $origin,
+        Request $request,
+        string $requiredScope,
+    ): JsonResponse {
+        $error = $this->mcpHttpService->writeErrorResponse(
+            $id,
+            self::ERROR_INSUFFICIENT_SCOPE,
+            sprintf('Forbidden: %s scope is required for this tool', $requiredScope)
         );
+        $response = $this->jsonResponseWithCors($error, 403, $origin);
+
+        $resourceMetadata = $this->resolveBaseUrl($request) . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
+        $response->headers->set('WWW-Authenticate', sprintf(
+            'Bearer realm="mcp", error="insufficient_scope", scope="%s", resource_metadata="%s"',
+            $requiredScope,
+            $resourceMetadata
+        ));
 
         return $response;
     }

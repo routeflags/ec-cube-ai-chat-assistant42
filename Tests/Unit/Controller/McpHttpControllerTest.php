@@ -15,91 +15,332 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Tests\Unit\Controller;
 
+use DateTimeImmutable;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpHttpController;
 use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
+use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
+use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
+use Plugin\AiChatAssistant42\Service\McpOAuthService;
+use Plugin\AiChatAssistant42\Service\McpPkce;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * `/mcp` の 401 応答。
+ * `/mcp` の認証と scope 適用。
  *
  * MCP の認可仕様は「401 の WWW-Authenticate から保護リソースメタデータを
  * 見つけられること」を前提にしている。ここではクライアントが実際に辿る
- * `resource_metadata` の URL だけを固定する（OAuth フロー全体は
+ * `resource_metadata` の URL と、静的トークン / OAuth アクセストークンの
+ * どちらでも通ることを固定する（OAuth フロー全体は
  * McpAuthorizeValidatorTest / McpOAuthAuthorizeControllerTest 側）。
+ *
+ * トークン行は McpOAuthServiceTest と同じく SQLite（DBAL）で作る。
  */
 class McpHttpControllerTest extends TestCase
 {
     private const BASE_URL = 'https://shop.example.com';
+    private const MCP_URL = self::BASE_URL . '/mcp';
     private const ACCESS_TOKEN = 'test-access-token-0123456789';
+    private const CLIENT_ID = 'https://chatgpt.com/oauth/client.json';
+    private const REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect';
+
+    /** McpOAuthServiceTest と同じ最小スキーマ（DoctrineMigrations の実定義に合わせる） */
+    private const DDL = <<<'SQL'
+CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash VARCHAR(64) NULL,
+  code_expires_at VARCHAR(19) NULL,
+  code_used_at VARCHAR(19) NULL,
+  access_hash VARCHAR(64) NULL,
+  access_expires_at VARCHAR(19) NULL,
+  refresh_hash VARCHAR(64) NULL,
+  refresh_expires_at VARCHAR(19) NULL,
+  client_id VARCHAR(255) NOT NULL,
+  redirect_uri VARCHAR(255) NOT NULL,
+  code_challenge VARCHAR(128) NULL,
+  code_challenge_method VARCHAR(8) NULL,
+  scopes VARCHAR(255) NOT NULL,
+  customer_id INTEGER NULL,
+  resource VARCHAR(255) NOT NULL,
+  revoked_at VARCHAR(19) NULL,
+  created_at VARCHAR(19) NOT NULL
+)
+SQL;
+
+    private Connection $connection;
+    private McpOAuthService $oauthService;
+    private DateTimeImmutable $now;
+
+    protected function setUp(): void
+    {
+        $this->connection = DriverManager::getConnection(['url' => 'sqlite:///:memory:']);
+        $this->connection->executeStatement(self::DDL);
+
+        $this->now = new DateTimeImmutable('2026-09-10 10:00:00');
+        $this->oauthService = new McpOAuthService(
+            new McpOAuthRepository($this->connection),
+            fn (): DateTimeImmutable => $this->now
+        );
+    }
 
     /**
-     * @param bool $sendToken 正しい X-MCP-Token を送るか
+     * 認可コードを発行・交換して、実際に使えるアクセストークンを得る。
      */
-    private function handle(bool $sendToken): Response
-    {
+    private function issueAccessToken(
+        string $scopes = McpOAuthScopes::CATALOG_READ,
+        string $resource = self::MCP_URL,
+        ?int $customerId = 42,
+    ): string {
+        $verifier = str_repeat('a', 43);
+        $code = $this->oauthService->issueCode(
+            self::CLIENT_ID,
+            self::REDIRECT_URI,
+            $scopes,
+            McpPkce::challenge($verifier),
+            McpPkce::METHOD,
+            $resource,
+            $customerId
+        );
+
+        return $this->oauthService->exchangeCode($code, $verifier, self::CLIENT_ID, self::REDIRECT_URI)['access_token'];
+    }
+
+    /**
+     * POST /mcp を実行し、応答と（属性を見るための）リクエストを返す。
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, string> $server
+     *
+     * @return array{0: Response, 1: Request}
+     */
+    private function post(
+        array $payload,
+        array $server = [],
+        ?string $staticToken = self::ACCESS_TOKEN,
+    ): array {
         // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
-        // トークン設定済み（未提示なら 401）の振る舞いがそのまま確かめられる。
-        $accessPolicy = new McpAccessPolicy(null, self::ACCESS_TOKEN, '*');
+        $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
 
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getBaseUrl')->willReturn(self::BASE_URL);
 
+        $productRepository = $this->createMock(ProductRepository::class);
+        $productRepository->method('executeTool')->willReturn([['id' => 1]]);
+
         $controller = new McpHttpController(
-            $this->createMock(ProductRepository::class),
-            new McpHttpService($this->createMock(ProductRepository::class)),
+            $productRepository,
+            new McpHttpService($productRepository),
             $this->createMock(RateLimitService::class),
             $shopContext,
             $accessPolicy
         );
 
-        return $controller->handle($this->initializeRequest($sendToken));
-    }
-
-    private function initializeRequest(bool $sendToken): Request
-    {
-        $server = ['CONTENT_TYPE' => 'application/json'];
-        if ($sendToken) {
-            $server['HTTP_X_MCP_TOKEN'] = self::ACCESS_TOKEN;
-        }
-
-        return Request::create(
-            self::BASE_URL . '/mcp',
+        $request = Request::create(
+            self::MCP_URL,
             'POST',
             [],
             [],
             [],
-            $server,
-            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+            $server + ['CONTENT_TYPE' => 'application/json'],
+            (string) json_encode($payload)
+        );
+
+        return [$controller->handle($request), $request];
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     *
+     * @return array<string, mixed>
+     */
+    private function toolsCall(string $toolName, array $params = []): array
+    {
+        return [
+            'jsonrpc' => '2.0',
+            'id' => 2,
+            'method' => 'tools/call',
+            'params' => ['name' => $toolName, 'arguments' => $params],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function initialize(): array
+    {
+        return ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => []];
+    }
+
+    private function expectedChallenge(): string
+    {
+        return sprintf(
+            'Bearer realm="mcp", resource_metadata="%s%s"',
+            self::BASE_URL,
+            McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP
         );
     }
 
+    private function invalidTokenChallenge(): string
+    {
+        return sprintf(
+            'Bearer realm="mcp", error="invalid_token", resource_metadata="%s%s"',
+            self::BASE_URL,
+            McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP
+        );
+    }
+
+    // ------------------------------------------------------------------
+    //  静的トークン（従来動作）
+    // ------------------------------------------------------------------
+
     public function testUnauthorizedResponsePointsAtProtectedResourceMetadata(): void
     {
-        $response = $this->handle(false);
+        [$response] = $this->post($this->initialize());
 
         $this->assertSame(401, $response->getStatusCode());
-        $this->assertSame(
-            sprintf(
-                'Bearer realm="mcp", resource_metadata="%s%s"',
-                self::BASE_URL,
-                McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP
-            ),
-            $response->headers->get('WWW-Authenticate')
-        );
+        $this->assertSame($this->expectedChallenge(), $response->headers->get('WWW-Authenticate'));
     }
 
     public function testAuthorizedResponseHasNoChallenge(): void
     {
-        $response = $this->handle(true);
+        [$response] = $this->post($this->initialize(), ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]);
 
-        $this->assertNotSame(401, $response->getStatusCode());
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNull($response->headers->get('WWW-Authenticate'));
+    }
+
+    public function testStaticTokenIsNotLimitedByScope(): void
+    {
+        // 静的トークンで認証された場合、OAuth の scope は課さない（管理用トークンの意味を変えない）
+        [$response] = $this->post($this->toolsCall('search_products'), ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]);
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    // ------------------------------------------------------------------
+    //  OAuth アクセストークン
+    // ------------------------------------------------------------------
+
+    public function testOAuthAccessTokenIsAcceptedForInitialize(): void
+    {
+        [$response] = $this->post($this->initialize(), ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken()]);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNull($response->headers->get('WWW-Authenticate'));
+    }
+
+    public function testOAuthAccessTokenWithRequiredScopeCanCallTool(): void
+    {
+        [$response] = $this->post(
+            $this->toolsCall('search_products', ['keyword' => 'シャツ']),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken()]
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertArrayNotHasKey('error', json_decode((string) $response->getContent(), true));
+    }
+
+    public function testOAuthAccessTokenWithoutRequiredScopeIsForbidden(): void
+    {
+        $token = $this->issueAccessToken(McpOAuthScopes::ORDERS_READ);
+
+        [$response] = $this->post($this->toolsCall('search_products'), ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+
+        $this->assertSame(403, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertStringContainsString(McpOAuthScopes::CATALOG_READ, $body['error']['message']);
+        $challenge = (string) $response->headers->get('WWW-Authenticate');
+        $this->assertStringContainsString('error="insufficient_scope"', $challenge);
+        $this->assertStringContainsString('scope="' . McpOAuthScopes::CATALOG_READ . '"', $challenge);
+    }
+
+    public function testOAuthAccessTokenIsAcceptedWithoutStaticTokenConfigured(): void
+    {
+        [$response] = $this->post(
+            $this->initialize(),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken()],
+            null
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testOAuthCustomerIdIsExposedAsRequestAttribute(): void
+    {
+        [, $request] = $this->post(
+            $this->initialize(),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken()]
+        );
+
+        $this->assertSame(42, $request->attributes->get(McpHttpController::ATTR_OAUTH_CUSTOMER_ID));
+    }
+
+    public function testStaticTokenDoesNotSetCustomerAttribute(): void
+    {
+        [, $request] = $this->post($this->initialize(), ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]);
+
+        $this->assertFalse($request->attributes->has(McpHttpController::ATTR_OAUTH_CUSTOMER_ID));
+    }
+
+    // ------------------------------------------------------------------
+    //  拒否（401）
+    // ------------------------------------------------------------------
+
+    public function testTokenBoundToAnotherShopIsRejected(): void
+    {
+        $token = $this->issueAccessToken(McpOAuthScopes::CATALOG_READ, 'https://other-shop.example/mcp');
+
+        [$response] = $this->post($this->initialize(), ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($this->invalidTokenChallenge(), $response->headers->get('WWW-Authenticate'));
+    }
+
+    public function testTokenBoundWithTrailingSlashIsAccepted(): void
+    {
+        $token = $this->issueAccessToken(McpOAuthScopes::CATALOG_READ, self::MCP_URL . '/');
+
+        [$response] = $this->post($this->initialize(), ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+
+        $this->assertSame(200, $response->getStatusCode(), '末尾スラッシュの差だけは許容する');
+    }
+
+    public function testExpiredAccessTokenIsRejected(): void
+    {
+        $token = $this->issueAccessToken();
+        $this->now = $this->now->modify('+' . (McpOAuthService::ACCESS_TTL_SECONDS + 1) . ' seconds');
+
+        [$response] = $this->post($this->initialize(), ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($this->invalidTokenChallenge(), $response->headers->get('WWW-Authenticate'));
+    }
+
+    public function testUnknownBearerIsRejectedWithInvalidToken(): void
+    {
+        [$response] = $this->post($this->initialize(), ['HTTP_AUTHORIZATION' => 'Bearer not-a-real-token']);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($this->invalidTokenChallenge(), $response->headers->get('WWW-Authenticate'));
+    }
+
+    // ------------------------------------------------------------------
+    //  後方互換（どちらも未設定）
+    // ------------------------------------------------------------------
+
+    public function testEndpointStaysPublicWhenNeitherTokenIsConfigured(): void
+    {
+        [$response] = $this->post($this->initialize(), [], null);
+
+        $this->assertSame(200, $response->getStatusCode());
         $this->assertNull($response->headers->get('WWW-Authenticate'));
     }
 }

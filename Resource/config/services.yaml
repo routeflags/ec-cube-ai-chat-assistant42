@@ -53,6 +53,33 @@ services:
         arguments:
             - '@Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry'
 
+    # 登録済みクライアントの優先順位（コード内既定 → DCR → CIMD）を持つ。
+    # $clients は既定定義の差し替え用で、通常は未指定（null）のまま。
+    Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry:
+        arguments:
+            $clientRepository: '@Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository'
+            $cimdFetcher: '@Plugin\AiChatAssistant42\Service\McpClientMetadataFetcherInterface'
+
+    Plugin\AiChatAssistant42\Service\McpClientMetadataFetcherInterface:
+        alias: Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher
+
+    Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher:
+        arguments:
+            $httpClient: '@GuzzleHttp\ClientInterface'
+            $cache: '@cache.app'
+            $logger: '@logger'
+
+    Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService:
+        arguments:
+            - '@Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository'
+
+    Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController:
+        public: true
+        tags: ['controller.service_arguments']
+        arguments:
+            - '@Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService'
+            - '@Plugin\AiChatAssistant42\Service\RateLimitService'
+
     Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController:
         public: true
         tags: ['controller.service_arguments']

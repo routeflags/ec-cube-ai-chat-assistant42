@@ -20,6 +20,7 @@ use Eccube\Controller\AbstractController;
 use Plugin\AiChatAssistant42\Entity\ChatLog;
 use Plugin\AiChatAssistant42\Entity\Config;
 use Plugin\AiChatAssistant42\Repository\ChatLogRepository;
+use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\AiModelRegistry;
 use Plugin\AiChatAssistant42\Service\AiModelSyncService;
 use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
@@ -58,6 +59,7 @@ class DashboardController extends AbstractController
         private ?ChatLogRepository $chatLogRepository = null,
         private ?AiModelSyncService $syncService = null,
         private ?LoggerInterface $logger = null,
+        private ?McpOAuthRepository $mcpOAuthRepository = null,
     ) {
     }
 
@@ -246,7 +248,108 @@ class DashboardController extends AbstractController
             'allModelIds' => $allModelIds,
             'maskedKeys' => $maskedKeys,
             'maskedMcpToken' => $config->getMaskedMcpAccessToken(),
+            'oauth_connections' => $this->fetchOAuthConnections(),
         ]);
+    }
+
+    /**
+     * 接続中のアプリ（有効な OAuth トークン）を、同意した会員のメール付きで返す。
+     *
+     * 管理画面を落とさないことを優先し、参照に失敗したら空配列にする。
+     *
+     * @return array<int, array{id: int, client_id: string, scopes: string, customer_email: string|null, created_at: string, expires_at: string}>
+     */
+    private function fetchOAuthConnections(): array
+    {
+        if ($this->mcpOAuthRepository === null) {
+            return [];
+        }
+
+        try {
+            $rows = $this->mcpOAuthRepository->listActive(new DateTimeImmutable());
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $emails = $this->fetchCustomerEmails($rows);
+
+        $connections = [];
+        foreach ($rows as $row) {
+            $customerId = $row['customer_id'] === null ? null : (int) $row['customer_id'];
+            $connections[] = [
+                'id' => (int) $row['id'],
+                'client_id' => (string) $row['client_id'],
+                'scopes' => (string) $row['scopes'],
+                'customer_email' => $customerId === null ? null : ($emails[$customerId] ?? null),
+                'created_at' => (string) $row['created_at'],
+                'expires_at' => (string) ($row['refresh_expires_at'] ?? ''),
+            ];
+        }
+
+        return $connections;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     *
+     * @return array<int, string> customer_id => email
+     */
+    private function fetchCustomerEmails(array $rows): array
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            if (isset($row['customer_id']) && (int) $row['customer_id'] > 0) {
+                $ids[(int) $row['customer_id']] = true;
+            }
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $ids = array_keys($ids);
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+        try {
+            /** @var array<int, string> $emails */
+            $emails = $this->entityManager->getConnection()->executeQuery(
+                'SELECT id, email FROM dtb_customer WHERE id IN (' . $placeholders . ')',
+                $ids
+            )->fetchAllKeyValue();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_map('strval', $emails);
+    }
+
+    /**
+     * 接続を解除する（管理画面）。
+     *
+     * 失効させるとアクセストークン・リフレッシュトークンの両方が使えなくなる。
+     */
+    public function revokeOAuthConnection(Request $request): Response
+    {
+        if ($redirect = $this->validateCsrfOrRedirect()) {
+            return $redirect;
+        }
+
+        $id = (int) $request->request->get('id', 0);
+        if ($id <= 0) {
+            $this->addError('解除する接続が指定されていません。', 'admin');
+
+            return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+        }
+
+        if ($this->mcpOAuthRepository === null || $this->mcpOAuthRepository->revokeById($id, new DateTimeImmutable()) === 0) {
+            $this->addError('接続が見つかりませんでした。', 'admin');
+
+            return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+        }
+
+        $this->addSuccess('接続を解除しました。', 'admin');
+
+        return $this->redirectToRoute('admin_ai_chat_assistant_settings');
     }
 
     /**

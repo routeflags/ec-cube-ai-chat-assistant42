@@ -137,4 +137,40 @@ class McpOAuthRepository
             ['code_hash' => $codeHash]
         );
     }
+
+    /**
+     * 有効な（失効・期限切れていない）接続一覧。
+     *
+     * 管理画面の「接続中のアプリ」用。アクセストークンが発行済みで、
+     * refresh トークンも切れていない行を新しい順に返す。
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function listActive(DateTimeImmutable $now, int $limit = 100): array
+    {
+        return $this->connection->fetchAllAssociative(
+            'SELECT id, client_id, scopes, customer_id, resource, created_at, access_expires_at, refresh_expires_at'
+            . ' FROM ' . self::TABLE
+            . ' WHERE access_hash IS NOT NULL AND revoked_at IS NULL'
+            . ' AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)'
+            . ' ORDER BY created_at DESC, id DESC'
+            . ' LIMIT ' . max(1, $limit),
+            [$now->format('Y-m-d H:i:s')]
+        );
+    }
+
+    /**
+     * ID 指定での失効（管理画面の「接続を解除」）。
+     *
+     * 戻り値は更新行数。存在しない ID なら 0。失効済みの行を再実行しても
+     * 同じ時刻で上書きされるだけで、結果は変わらない。
+     */
+    public function revokeById(int $id, DateTimeImmutable $at): int
+    {
+        return (int) $this->connection->update(
+            self::TABLE,
+            ['revoked_at' => $at->format('Y-m-d H:i:s')],
+            ['id' => $id]
+        );
+    }
 }

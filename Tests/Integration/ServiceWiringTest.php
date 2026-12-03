@@ -48,6 +48,7 @@ class ServiceWiringTest extends TestCase
             'Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController',
             'Plugin\AiChatAssistant42\Controller\McpOAuthController',
             'Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController',
+            'Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController',
         ];
 
         sort($expected);
@@ -133,6 +134,66 @@ class ServiceWiringTest extends TestCase
         }
 
         return $result;
+    }
+
+    /**
+     * OAuth クライアント登録・CIMD のサービス配線。
+     *
+     * これらは Controller と違い ServiceWiringTest の対象外なので、
+     * services.yaml の `$引数名` とコンストラクタのずれ（名前付き引数の typo）を
+     * コンテナを boot せずに検知できるよう、明示的に名前付き引数だけを突き合わせる。
+     */
+    public function testOAuthClientServicesArgumentsMatchConstructors(): void
+    {
+        $services = $this->loadAllServices();
+        $ids = [
+            'Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry',
+            'Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher',
+        ];
+
+        foreach ($ids as $id) {
+            $arguments = $services[$id]['arguments'] ?? [];
+            self::assertNotEmpty($arguments, "{$id} の arguments が services.yaml にありません");
+
+            $params = [];
+            foreach ((new \ReflectionClass($id))->getConstructor()?->getParameters() ?? [] as $param) {
+                $params['$' . $param->getName()] = true;
+            }
+
+            foreach (array_keys($arguments) as $name) {
+                self::assertIsString($name, "{$id} の arguments は名前付きで指定してください");
+                self::assertArrayHasKey(
+                    $name,
+                    $params,
+                    "services.yaml の {$id} の引数 {$name} がコンストラクタに存在しません"
+                );
+            }
+        }
+    }
+
+    /**
+     * CIMD の取得口はインタフェースで注入する。alias が実装クラスを指していること。
+     */
+    public function testCimdFetcherInterfaceAliasPointsToImplementation(): void
+    {
+        $services = $this->loadAllServices();
+        $interface = 'Plugin\AiChatAssistant42\Service\McpClientMetadataFetcherInterface';
+        $target = $services[$interface]['alias'] ?? null;
+
+        self::assertIsString($target, "{$interface} の alias が services.yaml にありません");
+        self::assertTrue(class_exists($target), "alias 先の {$target} が見つかりません");
+        self::assertContains(
+            $interface,
+            class_implements($target),
+            "alias 先の {$target} が {$interface} を実装していません"
+        );
+    }
+
+    private function loadAllServices(): array
+    {
+        $raw = Yaml::parseFile(self::SERVICES_YAML);
+
+        return $raw['services'] ?? [];
     }
 
     /**

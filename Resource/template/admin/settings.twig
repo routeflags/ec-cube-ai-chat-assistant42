@@ -166,6 +166,53 @@
         <button type="submit" class="btn btn-primary">保存する</button>
       </div>
     </form>
+
+      {# OAuth で接続中のアプリ（同意済みのトークン） #}
+      <div class="card mb-4">
+        <div class="card-header">
+          <span class="card-title">接続中のアプリ</span>
+        </div>
+        <div class="card-body">
+          <p class="text-muted">
+            お客様が同意して接続したアプリの一覧です。解除すると、そのアプリが持つアクセストークンとリフレッシュトークンは使えなくなります。
+            お客様の画面からも、同じ接続を解除できます。
+          </p>
+          {% if oauth_connections|length == 0 %}
+            <p class="text-muted mb-0">接続中のアプリはありません。</p>
+          {% else %}
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>接続元</th>
+                  <th>会員</th>
+                  <th>権限</th>
+                  <th>接続日時</th>
+                  <th>有効期限</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for connection in oauth_connections %}
+                  <tr>
+                    <td><code>{{ connection.client_id }}</code></td>
+                    <td>{{ connection.customer_email|default('不明な会員') }}</td>
+                    <td>{{ connection.scopes }}</td>
+                    <td>{{ connection.created_at }}</td>
+                    <td>{{ connection.expires_at }}</td>
+                    <td>
+                      <form method="post" action="{{ url('admin_ai_chat_assistant_oauth_revoke') }}">
+                        <input type="hidden" name="id" value="{{ connection.id }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('_token') }}">
+                        <button type="submit" class="btn btn-outline-danger btn-sm">解除</button>
+                      </form>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% endif %}
+        </div>
+      </div>
   </div>
 </div>
 {% endblock %}

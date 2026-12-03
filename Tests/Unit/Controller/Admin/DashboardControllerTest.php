@@ -15,12 +15,15 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Tests\Unit\Controller\Admin;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Result;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\Admin\DashboardController;
 use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -454,6 +457,156 @@ class DashboardControllerTest extends TestCase
         $repo->method('fetchHourlyDistribution')->willReturn([]);
 
         return $repo;
+    }
+
+    // ================================================================
+    //  接続中のアプリ（OAuth トークン）
+    // ================================================================
+
+    public function testSettingsPassesActiveOAuthConnectionsToTemplate(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn((new Config())->setProvider('openai'));
+
+        $repository = $this->createMock(McpOAuthRepository::class);
+        $repository->method('listActive')->willReturn([
+            [
+                'id' => 7,
+                'client_id' => 'https://chatgpt.com/oauth/client.json',
+                'scopes' => 'catalog.read',
+                'customer_id' => 42,
+                'resource' => 'https://shop.example.com/mcp',
+                'created_at' => '2026-09-10 10:00:00',
+                'refresh_expires_at' => '2026-10-10 10:00:00',
+            ],
+        ]);
+
+        $result = $this->createMock(Result::class);
+        $result->method('fetchAllKeyValue')->willReturn([42 => 'taro@example.com']);
+
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->once())
+            ->method('executeQuery')
+            ->with(
+                $this->stringContains('FROM dtb_customer'),
+                [42]
+            )
+            ->willReturn($result);
+        $this->entityManager->method('getConnection')->willReturn($connection);
+
+        $controller = $this->createController();
+        $this->injectOAuthRepository($controller, $repository);
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame('@AiChatAssistant42/admin/settings.twig', $template);
+            $this->assertSame([
+                [
+                    'id' => 7,
+                    'client_id' => 'https://chatgpt.com/oauth/client.json',
+                    'scopes' => 'catalog.read',
+                    'customer_email' => 'taro@example.com',
+                    'created_at' => '2026-09-10 10:00:00',
+                    'expires_at' => '2026-10-10 10:00:00',
+                ],
+            ], $params['oauth_connections']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testSettingsSurvivesWhenConnectionLookupFails(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn((new Config())->setProvider('openai'));
+
+        $repository = $this->createMock(McpOAuthRepository::class);
+        $repository->method('listActive')->willThrowException(new \RuntimeException('table missing'));
+
+        $controller = $this->createController();
+        $this->injectOAuthRepository($controller, $repository);
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame([], $params['oauth_connections']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testRevokeOAuthConnectionRevokesAndRedirects(): void
+    {
+        $repository = $this->createMock(McpOAuthRepository::class);
+        $repository->expects($this->once())
+            ->method('revokeById')
+            ->with(7, $this->isInstanceOf(\DateTimeImmutable::class))
+            ->willReturn(1);
+
+        $controller = $this->createController();
+        $this->injectOAuthRepository($controller, $repository);
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())->method('addSuccess')->with('接続を解除しました。', 'admin');
+        $controller->method('redirectToRoute')
+            ->with('admin_ai_chat_assistant_settings')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $response = $controller->revokeOAuthConnection(Request::create(
+            '/admin-dev/ai-chat-assistant/oauth/revoke',
+            'POST',
+            ['id' => '7']
+        ));
+
+        $this->assertSame(302, $response->getStatusCode());
+    }
+
+    public function testRevokeOAuthConnectionRejectsInvalidCsrf(): void
+    {
+        $repository = $this->createMock(McpOAuthRepository::class);
+        $repository->expects($this->never())->method('revokeById');
+
+        $controller = $this->createController();
+        $this->injectOAuthRepository($controller, $repository);
+        $controller->method('isTokenValid')
+            ->willThrowException(new AccessDeniedHttpException('invalid token'));
+        $controller->expects($this->once())->method('addError')->with('CSRFトークンが無効です。', 'admin');
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $response = $controller->revokeOAuthConnection(Request::create(
+            '/admin-dev/ai-chat-assistant/oauth/revoke',
+            'POST',
+            ['id' => '7']
+        ));
+
+        $this->assertSame(302, $response->getStatusCode());
+    }
+
+    public function testRevokeOAuthConnectionReportsUnknownId(): void
+    {
+        $repository = $this->createMock(McpOAuthRepository::class);
+        $repository->method('revokeById')->willReturn(0);
+
+        $controller = $this->createController();
+        $this->injectOAuthRepository($controller, $repository);
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())->method('addError')->with('接続が見つかりませんでした。', 'admin');
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $response = $controller->revokeOAuthConnection(Request::create(
+            '/admin-dev/ai-chat-assistant/oauth/revoke',
+            'POST',
+            ['id' => '999']
+        ));
+
+        $this->assertSame(302, $response->getStatusCode());
+    }
+
+    private function injectOAuthRepository(DashboardController $controller, McpOAuthRepository $repository): void
+    {
+        $ref = new \ReflectionProperty(DashboardController::class, 'mcpOAuthRepository');
+        $ref->setAccessible(true);
+        $ref->setValue($controller, $repository);
     }
 
     private function buildDashboardControllerMock($chatLogRepo, $syncService, $logger): DashboardController

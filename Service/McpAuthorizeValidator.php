@@ -40,10 +40,11 @@ final class McpAuthorizeValidator
     /**
      * @param array<string, mixed> $params クエリまたはフォームボディ
      * @param string               $expectedResource この店舗の MCP エンドポイント URL
+     * @param string               $issuer この店舗の認可サーバー識別子（RFC 9207。店舗のベース URL）
      *
      * @throws McpOAuthException
      */
-    public function validate(array $params, string $expectedResource): McpAuthorizeRequest
+    public function validate(array $params, string $expectedResource, string $issuer = ''): McpAuthorizeRequest
     {
         // ---- 1. 遷移先を確定させるまで（リダイレクト不可）----
         $clientId = $this->string($params, 'client_id');
@@ -60,14 +61,14 @@ final class McpAuthorizeValidator
         $state = $this->string($params, 'state');
         if (strlen($state) > self::MAX_STATE_LENGTH) {
             // 長すぎる state はそのまま反射せず、state なしでエラーを返す
-            throw new McpOAuthException('invalid_request', 'state is too long', $redirectUri, '');
+            throw new McpOAuthException('invalid_request', 'state is too long', $redirectUri, '', $issuer);
         }
 
         // ---- 2. redirect_uri が確定した後（`error` + `state` を付けて返す）----
         try {
-            return $this->buildRequest($params, $clientId, $client, $redirectUri, $state, $expectedResource);
+            return $this->buildRequest($params, $clientId, $client, $redirectUri, $state, $expectedResource, $issuer);
         } catch (McpOAuthException $e) {
-            throw new McpOAuthException($e->getError(), $e->getErrorDescription(), $redirectUri, $state);
+            throw new McpOAuthException($e->getError(), $e->getErrorDescription(), $redirectUri, $state, $issuer);
         }
     }
 
@@ -86,6 +87,7 @@ final class McpAuthorizeValidator
         string $redirectUri,
         string $state,
         string $expectedResource,
+        string $issuer,
     ): McpAuthorizeRequest {
         $responseType = $this->string($params, 'response_type');
         if ($responseType !== 'code') {
@@ -113,6 +115,7 @@ final class McpAuthorizeValidator
             $codeChallenge,
             $state,
             $resource !== '' ? $resource : $expectedResource,
+            $issuer,
         );
     }
 

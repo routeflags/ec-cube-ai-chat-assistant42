@@ -160,9 +160,13 @@ class McpOAuthService
     }
 
     /**
-     * Bearer トークンを検証し、付与された scope と会員 ID を返す。
+     * Bearer トークンを検証し、付与された scope・会員 ID・束縛された resource を返す。
      *
-     * @return array{scopes: array<int, string>, customer_id: int|null}|null
+     * `resource` はトークン発行時にクライアントが要求した MCP エンドポイント URL。
+     * 呼び出し側（McpAccessPolicy）が自店舗の `/mcp` URL と照合することで、
+     * 別店舗向けに発行されたトークンの使い回しを防ぐ。
+     *
+     * @return array{scopes: array<int, string>, customer_id: int|null, resource: string}|null
      */
     public function authenticate(string $bearerToken): ?array
     {
@@ -178,7 +182,11 @@ class McpOAuthService
         $scopes = preg_split('/\s+/', trim((string) $row['scopes'])) ?: [];
         $customerId = $row['customer_id'] === null ? null : (int) $row['customer_id'];
 
-        return ['scopes' => array_values(array_filter($scopes)), 'customer_id' => $customerId];
+        return [
+            'scopes' => array_values(array_filter($scopes)),
+            'customer_id' => $customerId,
+            'resource' => (string) ($row['resource'] ?? ''),
+        ];
     }
 
     /**

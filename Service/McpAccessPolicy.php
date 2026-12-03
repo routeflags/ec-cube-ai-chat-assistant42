@@ -25,6 +25,10 @@ use Plugin\AiChatAssistant42\Repository\ConfigRepository;
  *
  * トークンは `Authorization: Bearer <token>` または `X-MCP-Token: <token>` で受理する。
  * 比較は hash_equals で行い、先頭一致などのタイミング差を作らない。
+ *
+ * 静的トークンと一致しない Bearer は OAuth のアクセストークンとして検証する
+ * （authenticate()）。どちらで認証されたかは McpAuthenticationResult が持ち、
+ * scope 制限をかけるかはそこから決まる。
  */
 final class McpAccessPolicy
 {
@@ -32,6 +36,7 @@ final class McpAccessPolicy
         private ?ConfigRepository $configRepository = null,
         private ?string $accessToken = null,
         private ?string $allowedOrigins = null,
+        private ?McpOAuthService $oauthService = null,
     ) {
     }
 
@@ -44,20 +49,46 @@ final class McpAccessPolicy
     }
 
     /**
-     * リクエストが認証を満たしているか。
+     * 呼び出し元の識別。
      *
-     * トークン未設定のサーバーは常に true（後方互換）。
+     * 受理する資格情報は 2 種類:
+     * - 管理画面で設定した静的トークン（`Authorization: Bearer` または `X-MCP-Token`）
+     * - OAuth のアクセストークン（`Authorization: Bearer` のみ。RFC 6750）
+     *
+     * どちらも未設定・未提示なら従来どおり公開（後方互換）。
+     * トークンが提示されて無効なら「提示あり・不許可」を返し、呼び出し側が
+     * 401 に `error="invalid_token"` を付けられるようにする。
+     *
+     * 認証の判断はこの 1 箇所だけ。`/mcp` 以外の入口を追加する場合もこれを呼ぶ
+     * （静的トークンしか見ない旧 isAuthorized() は、OAuth トークンを通せず
+     * 使い分けるとどちらかが漏れるため廃止した）。
+     *
+     * @param string $expectedResource この店舗の `/mcp` の絶対 URL（OAuth トークンの resource 照合用）
      */
-    public function isAuthorized(?string $authorizationHeader, ?string $tokenHeader): bool
-    {
+    public function authenticate(
+        ?string $authorizationHeader,
+        ?string $tokenHeader,
+        string $expectedResource,
+    ): McpAuthenticationResult {
+        $bearer = $this->extractBearer($authorizationHeader);
+        $presented = $bearer ?? $this->extractCustomHeaderToken($tokenHeader);
         $expected = $this->resolveToken();
-        if ($expected === null) {
-            return true;
+
+        if ($presented === null) {
+            return $expected === null
+                ? McpAuthenticationResult::publicAccess()
+                : McpAuthenticationResult::denied(false);
         }
 
-        $presented = $this->extractPresentedToken($authorizationHeader, $tokenHeader);
+        if ($expected !== null && hash_equals($expected, $presented)) {
+            return McpAuthenticationResult::staticToken();
+        }
 
-        return $presented !== null && hash_equals($expected, $presented);
+        // 静的トークンと一致しない → OAuth のアクセストークンとして検証する。
+        // X-MCP-Token は OAuth の運搬形式ではないため対象外（不一致はそのまま拒否）。
+        $oauth = $bearer === null ? null : $this->authenticateOAuthBearer($bearer, $expectedResource);
+
+        return $oauth ?? McpAuthenticationResult::denied(true);
     }
 
     /**
@@ -117,6 +148,45 @@ final class McpAccessPolicy
     }
 
     /**
+     * OAuth のアクセストークンとして検証し、resource 束縛まで満たした場合だけ返す。
+     */
+    private function authenticateOAuthBearer(
+        string $bearer,
+        string $expectedResource,
+    ): ?McpAuthenticationResult {
+        if ($this->oauthService === null) {
+            return null;
+        }
+
+        $auth = $this->oauthService->authenticate($bearer);
+        if ($auth === null) {
+            return null;
+        }
+
+        if (!$this->isBoundToResource($auth['resource'], $expectedResource)) {
+            return null;
+        }
+
+        return McpAuthenticationResult::oauth($auth['scopes'], $auth['customer_id']);
+    }
+
+    /**
+     * トークンがこの店舗の `/mcp` に束縛されているか。
+     *
+     * 末尾の `/` の差だけを許容し、それ以外は完全一致とする。
+     * 自店舗の URL を特定できない（空）場合は照合できないため拒否する。
+     */
+    private function isBoundToResource(string $tokenResource, string $expectedResource): bool
+    {
+        $expected = rtrim(trim($expectedResource), '/');
+        if ($expected === '') {
+            return false;
+        }
+
+        return hash_equals($expected, rtrim(trim($tokenResource), '/'));
+    }
+
+    /**
      * 設定済み許可オリジン（管理画面の値）。
      */
     private function resolveAllowedOrigins(): ?string
@@ -152,12 +222,28 @@ final class McpAccessPolicy
      */
     private function extractPresentedToken(?string $authorizationHeader, ?string $tokenHeader): ?string
     {
+        return $this->extractBearer($authorizationHeader) ?? $this->extractCustomHeaderToken($tokenHeader);
+    }
+
+    /**
+     * `Authorization: Bearer <token>` の値を取り出す。
+     */
+    private function extractBearer(?string $authorizationHeader): ?string
+    {
         if ($authorizationHeader !== null && preg_match('/^Bearer\s+(.+)$/i', trim($authorizationHeader), $m) === 1) {
             $bearer = trim($m[1]);
 
             return $bearer === '' ? null : $bearer;
         }
 
+        return null;
+    }
+
+    /**
+     * `X-MCP-Token: <token>` の値を取り出す。
+     */
+    private function extractCustomHeaderToken(?string $tokenHeader): ?string
+    {
         if ($tokenHeader !== null && trim($tokenHeader) !== '') {
             return trim($tokenHeader);
         }

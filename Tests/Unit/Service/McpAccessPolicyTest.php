@@ -17,20 +17,26 @@ namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
+use Plugin\AiChatAssistant42\Service\McpAuthenticationResult;
+use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
+use Plugin\AiChatAssistant42\Service\McpOAuthService;
 
 /**
  * MCP 公開ポリシーの検証。
  *
  * トークン未設定時は従来動作（無認証・全オリジン許可）のままであることを含めて確認する。
+ * OAuth のアクセストークン部分は、resource の照合と scope の適用をここで固定する
+ * （DB を伴うトークン検証は McpOAuthServiceTest / McpHttpControllerTest 側）。
  */
 class McpAccessPolicyTest extends TestCase
 {
+    private const MCP_URL = 'https://shop.example.com/mcp';
+
     public function testRequiresTokenIsFalseWhenUnset(): void
     {
         $policy = new McpAccessPolicy(null, null, null);
 
         $this->assertFalse($policy->requiresToken());
-        $this->assertTrue($policy->isAuthorized(null, null));
     }
 
     public function testRequiresTokenIsFalseWhenBlank(): void
@@ -45,24 +51,23 @@ class McpAccessPolicyTest extends TestCase
         $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
 
         $this->assertTrue($policy->requiresToken());
-        $this->assertFalse($policy->isAuthorized(null, null));
     }
 
-    public function testAuthorizesBearerToken(): void
+    public function testAuthenticatesBearerToken(): void
     {
         $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
 
-        $this->assertTrue($policy->isAuthorized('Bearer abcdefghijklmnop', null));
-        $this->assertTrue($policy->isAuthorized('bearer abcdefghijklmnop', null));
-        $this->assertFalse($policy->isAuthorized('Bearer wrong-token-value', null));
+        $this->assertTrue($policy->authenticate('Bearer abcdefghijklmnop', null, self::MCP_URL)->isAllowed());
+        $this->assertTrue($policy->authenticate('bearer abcdefghijklmnop', null, self::MCP_URL)->isAllowed());
+        $this->assertFalse($policy->authenticate('Bearer wrong-token-value', null, self::MCP_URL)->isAllowed());
     }
 
-    public function testAuthorizesCustomHeaderToken(): void
+    public function testAuthenticatesCustomHeaderToken(): void
     {
         $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
 
-        $this->assertTrue($policy->isAuthorized(null, 'abcdefghijklmnop'));
-        $this->assertFalse($policy->isAuthorized(null, 'abcdefghijklmnoX'));
+        $this->assertTrue($policy->authenticate(null, 'abcdefghijklmnop', self::MCP_URL)->isAllowed());
+        $this->assertFalse($policy->authenticate(null, 'abcdefghijklmnoX', self::MCP_URL)->isAllowed());
     }
 
     public function testRateLimitKeyUsesTokenWhenPresent(): void
@@ -115,5 +120,127 @@ class McpAccessPolicyTest extends TestCase
         $policy = new McpAccessPolicy(null, null, 'https://shop.example.com,*');
 
         $this->assertSame('*', $policy->allowedOrigin('https://evil.example'));
+    }
+
+    // ------------------------------------------------------------------
+    //  authenticate() — 静的トークンまたは OAuth アクセストークン
+    // ------------------------------------------------------------------
+
+    /**
+     * OAuth トークン検証を差し替えたポリシーを作る（DB を使わず resource / scope の規則だけを見る）。
+     *
+     * @param array<int, string> $scopes
+     */
+    private function oauthServiceFor(array $scopes, string $resource, ?int $customerId = 7): McpOAuthService
+    {
+        $oauth = $this->createMock(McpOAuthService::class);
+        $oauth->method('authenticate')->willReturn([
+            'scopes' => $scopes,
+            'customer_id' => $customerId,
+            'resource' => $resource,
+        ]);
+
+        return $oauth;
+    }
+
+    public function testAuthenticateStaysPublicWhenNothingIsConfigured(): void
+    {
+        $result = (new McpAccessPolicy(null, null, null))->authenticate(null, null, self::MCP_URL);
+
+        $this->assertTrue($result->isAllowed());
+        $this->assertFalse($result->isTokenPresented());
+        $this->assertSame(McpAuthenticationResult::MODE_PUBLIC, $result->mode());
+    }
+
+    public function testAuthenticateAsksForTokenWithoutInvalidTokenWhenNonePresented(): void
+    {
+        $result = (new McpAccessPolicy(null, 'abcdefghijklmnop', null))->authenticate(null, null, self::MCP_URL);
+
+        $this->assertFalse($result->isAllowed());
+        $this->assertFalse($result->isTokenPresented(), '未提示は error="invalid_token" を付けない');
+    }
+
+    public function testAuthenticateAcceptsStaticTokenWithoutScopeLimit(): void
+    {
+        $result = (new McpAccessPolicy(null, 'abcdefghijklmnop', null))
+            ->authenticate('Bearer abcdefghijklmnop', null, self::MCP_URL);
+
+        $this->assertTrue($result->isAllowed());
+        $this->assertSame(McpAuthenticationResult::MODE_STATIC, $result->mode());
+        $this->assertTrue($result->satisfies(McpOAuthScopes::ORDERS_WRITE), '管理用トークンは scope 制限なし');
+    }
+
+    public function testAuthenticateAcceptsOAuthTokenBoundToThisResource(): void
+    {
+        $policy = new McpAccessPolicy(
+            null,
+            null,
+            null,
+            $this->oauthServiceFor([McpOAuthScopes::ORDERS_READ], self::MCP_URL . '/')
+        );
+
+        $result = $policy->authenticate('Bearer oauth-access-token', null, self::MCP_URL);
+
+        $this->assertTrue($result->isAllowed());
+        $this->assertSame(McpAuthenticationResult::MODE_OAUTH, $result->mode());
+        $this->assertSame(7, $result->customerId());
+        $this->assertSame([McpOAuthScopes::ORDERS_READ], $result->scopes());
+    }
+
+    public function testAuthenticateRejectsOAuthTokenBoundToAnotherResource(): void
+    {
+        $policy = new McpAccessPolicy(
+            null,
+            null,
+            null,
+            $this->oauthServiceFor([McpOAuthScopes::ORDERS_READ], 'https://other-shop.example/mcp')
+        );
+
+        $result = $policy->authenticate('Bearer oauth-access-token', null, self::MCP_URL);
+
+        $this->assertFalse($result->isAllowed());
+        $this->assertTrue($result->isTokenPresented());
+    }
+
+    public function testAuthenticateRejectsOAuthTokenWhenStoreUrlIsUnknown(): void
+    {
+        $policy = new McpAccessPolicy(
+            null,
+            null,
+            null,
+            $this->oauthServiceFor([McpOAuthScopes::ORDERS_READ], self::MCP_URL)
+        );
+
+        $result = $policy->authenticate('Bearer oauth-access-token', null, '');
+
+        $this->assertFalse($result->isAllowed(), '自店舗 URL を特定できない場合は照合できないので拒否する');
+    }
+
+    public function testAuthenticateAppliesScopesOnlyToOAuthTokens(): void
+    {
+        $policy = new McpAccessPolicy(
+            null,
+            null,
+            null,
+            $this->oauthServiceFor([McpOAuthScopes::CATALOG_READ], self::MCP_URL)
+        );
+
+        $result = $policy->authenticate('Bearer oauth-access-token', null, self::MCP_URL);
+
+        $this->assertTrue($result->satisfies(McpOAuthScopes::CATALOG_READ));
+        $this->assertTrue($result->satisfies(null), 'scope を要求しないメソッドは通す');
+        $this->assertFalse($result->satisfies(McpOAuthScopes::ORDERS_READ));
+    }
+
+    public function testAuthenticateDoesNotTreatCustomHeaderAsOAuthToken(): void
+    {
+        $oauth = $this->createMock(McpOAuthService::class);
+        $oauth->expects($this->never())->method('authenticate');
+
+        $policy = new McpAccessPolicy(null, null, null, $oauth);
+        $result = $policy->authenticate(null, 'custom-header-value', self::MCP_URL);
+
+        $this->assertFalse($result->isAllowed(), 'X-MCP-Token は OAuth の運搬形式ではない');
+        $this->assertTrue($result->isTokenPresented());
     }
 }

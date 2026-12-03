@@ -109,6 +109,8 @@ SQL;
         $this->assertNotNull($auth);
         $this->assertSame([McpOAuthScopes::ORDERS_READ], $auth['scopes']);
         $this->assertSame(42, $auth['customer_id']);
+        // resource は呼び出し側が自店舗の /mcp URL と照合するために必要
+        $this->assertSame(self::RESOURCE, $auth['resource']);
     }
 
     public function testCodeCannotBeReusedAndIssuedTokensAreRevoked(): void
