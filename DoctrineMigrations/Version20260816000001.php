@@ -23,6 +23,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260816000001 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Create notification and access_rule tables.';
@@ -30,40 +32,46 @@ final class Version20260816000001 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $this->addSql("
-            CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_notification (
-                id INT UNSIGNED AUTO_INCREMENT NOT NULL,
-                notification_type VARCHAR(32) NOT NULL,
-                trigger_event VARCHAR(64) NOT NULL,
-                config_json JSON DEFAULT NULL,
-                is_active SMALLINT NOT NULL DEFAULT 1,
-                create_date DATETIME NOT NULL,
-                update_date DATETIME NOT NULL,
-                PRIMARY KEY(id),
-                INDEX idx_plg_ai_chat_assistant_notification_event (trigger_event),
-                INDEX idx_plg_ai_chat_assistant_notification_active (is_active)
-            ) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci` ENGINE = InnoDB
-        ");
+        $ddl = $this->ddl();
 
-        $this->addSql("
-            CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_access_rule (
-                id INT UNSIGNED AUTO_INCREMENT NOT NULL,
-                rule_type VARCHAR(32) NOT NULL,
-                rule_value VARCHAR(255) NOT NULL,
-                action VARCHAR(32) NOT NULL DEFAULT 'deny',
-                is_active SMALLINT NOT NULL DEFAULT 1,
-                create_date DATETIME NOT NULL,
-                update_date DATETIME NOT NULL,
-                PRIMARY KEY(id),
-                INDEX idx_plg_ai_chat_assistant_access_rule_type (rule_type),
-                INDEX idx_plg_ai_chat_assistant_access_rule_active (is_active)
-            ) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci` ENGINE = InnoDB
-        ");
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_notification',
+            [
+                'notification_type' => 'VARCHAR(32) NOT NULL',
+                'trigger_event' => 'VARCHAR(64) NOT NULL',
+                'config_json' => $ddl->json() . ' DEFAULT NULL',
+                'is_active' => 'SMALLINT NOT NULL DEFAULT 1',
+                'create_date' => $ddl->datetime() . ' NOT NULL',
+                'update_date' => $ddl->datetime() . ' NOT NULL',
+            ],
+            indexes: [
+                'idx_plg_ai_chat_assistant_notification_event' => ['trigger_event'],
+                'idx_plg_ai_chat_assistant_notification_active' => ['is_active'],
+            ]
+        ));
+
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_access_rule',
+            [
+                'rule_type' => 'VARCHAR(32) NOT NULL',
+                'rule_value' => 'VARCHAR(255) NOT NULL',
+                'action' => "VARCHAR(32) NOT NULL DEFAULT 'deny'",
+                'is_active' => 'SMALLINT NOT NULL DEFAULT 1',
+                'create_date' => $ddl->datetime() . ' NOT NULL',
+                'update_date' => $ddl->datetime() . ' NOT NULL',
+            ],
+            indexes: [
+                'idx_plg_ai_chat_assistant_access_rule_type' => ['rule_type'],
+                'idx_plg_ai_chat_assistant_access_rule_active' => ['is_active'],
+            ]
+        ));
     }
 
     public function down(Schema $schema): void
     {
-        $this->addSql('DROP TABLE IF EXISTS plg_ai_chat_assistant_access_rule');
-        $this->addSql('DROP TABLE IF EXISTS plg_ai_chat_assistant_notification');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->dropTable('plg_ai_chat_assistant_access_rule'));
+        $this->apply($ddl->dropTable('plg_ai_chat_assistant_notification'));
     }
 }

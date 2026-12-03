@@ -26,6 +26,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260902000000 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Add email_reply_address_hash and enc for hashed storage (I-30).';
@@ -33,31 +35,46 @@ final class Version20260902000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $tableExists = $schema->hasTable('plg_ai_chat_assistant_log');
-        if (!$tableExists) {
+        if (!$schema->hasTable('plg_ai_chat_assistant_log')) {
             return;
         }
+
+        $ddl = $this->ddl();
         $table = $schema->getTable('plg_ai_chat_assistant_log');
+
         if (!$table->hasColumn('email_reply_address_hash')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_log ADD email_reply_address_hash VARCHAR(64) DEFAULT NULL COMMENT "hmac_sha256 64hex" AFTER email_reply_address');
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_log',
+                'email_reply_address_hash',
+                'VARCHAR(64) DEFAULT NULL',
+                after: 'email_reply_address',
+                comment: 'hmac_sha256 64hex'
+            ));
         }
         if (!$table->hasColumn('email_reply_address_enc')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_log ADD email_reply_address_enc TEXT DEFAULT NULL COMMENT "AES-256-GCM encrypted email" AFTER email_reply_address_hash');
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_log',
+                'email_reply_address_enc',
+                'TEXT DEFAULT NULL',
+                after: 'email_reply_address_hash',
+                comment: 'AES-256-GCM encrypted email'
+            ));
         }
         if (!$table->hasIndex('idx_log_email_hash')) {
-            $this->addSql('CREATE INDEX idx_log_email_hash ON plg_ai_chat_assistant_log (email_reply_address_hash)');
+            $this->apply($ddl->createIndex(
+                'idx_log_email_hash',
+                'plg_ai_chat_assistant_log',
+                ['email_reply_address_hash']
+            ));
         }
     }
 
     public function down(Schema $schema): void
     {
-        if ($schema->hasTable('plg_ai_chat_assistant_log')) {
-            $table = $schema->getTable('plg_ai_chat_assistant_log');
-            if ($table->hasIndex('idx_log_email_hash')) {
-                $this->addSql('DROP INDEX idx_log_email_hash ON plg_ai_chat_assistant_log');
-            }
-        }
-        $this->addSql('ALTER TABLE plg_ai_chat_assistant_log DROP COLUMN email_reply_address_enc');
-        $this->addSql('ALTER TABLE plg_ai_chat_assistant_log DROP COLUMN email_reply_address_hash');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->dropIndex('idx_log_email_hash', 'plg_ai_chat_assistant_log'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_log', 'email_reply_address_enc'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_log', 'email_reply_address_hash'));
     }
 }

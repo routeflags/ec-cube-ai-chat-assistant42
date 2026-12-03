@@ -172,6 +172,38 @@ class ServiceWiringTest extends TestCase
     }
 
     /**
+     * MCP 実行層の配線。
+     *
+     * McpHttpService は注文ツールのために実行層（ProductToolExecutor）を
+     * 名前付き引数で受け取る。typo や別サービスを指すと、注文ツールが
+     * 静かに「未設定」を返すだけになる（例外にならない）ため、ここで名前と
+     * 実引数を突き合わせる。
+     */
+    public function testMcpHttpServiceReceivesToolExecutorByName(): void
+    {
+        $services = $this->loadAllServices();
+        $id = 'Plugin\AiChatAssistant42\Service\McpHttpService';
+        $arguments = $services[$id]['arguments'] ?? [];
+
+        self::assertIsString(
+            $arguments['$productToolExecutor'] ?? null,
+            "{$id} の \$productToolExecutor が名前付きで注入されていない（注文ツールが未設定になる）"
+        );
+        self::assertSame(
+            '@Plugin\AiChatAssistant42\Service\ProductToolExecutor',
+            $arguments['$productToolExecutor']
+        );
+
+        // 3 番目の位置は ShopContextService（位置で渡すと取り違える）
+        $params = [];
+        foreach ((new \ReflectionClass($id))->getConstructor()?->getParameters() ?? [] as $index => $param) {
+            $params[$index] = '$' . $param->getName();
+        }
+        self::assertContains('$productToolExecutor', $params, "{$id} のコンストラクタに \$productToolExecutor が無い");
+        self::assertSame('$shopContextService', $params[2], '第 3 引数は ShopContextService のまま');
+    }
+
+    /**
      * CIMD の取得口はインタフェースで注入する。alias が実装クラスを指していること。
      */
     public function testCimdFetcherInterfaceAliasPointsToImplementation(): void

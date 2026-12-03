@@ -23,9 +23,8 @@ namespace Plugin\AiChatAssistant42\Service;
  * ツールを追加したら必ず 1 行足すこと。足し忘れは
  * Tests/Unit/Service/McpToolScopeMapTest.php が検出する。
  *
- * 注文系を追加する場合の例:
- *   'get_order_history' => McpOAuthScopes::ORDERS_READ,
- *   'add_to_cart'       => McpOAuthScopes::ORDERS_WRITE,
+ * 注文系の書き込み（カート投入・注文確定）を追加する場合は
+ * ORDERS_WRITE を割り当てる（本バージョンでは未実装）。
  */
 final class McpToolScopeMap
 {
@@ -38,6 +37,8 @@ final class McpToolScopeMap
         'get_category_products' => McpOAuthScopes::CATALOG_READ,
         'get_tags' => McpOAuthScopes::CATALOG_READ,
         'search_by_tag' => McpOAuthScopes::CATALOG_READ,
+        'get_order_history' => McpOAuthScopes::ORDERS_READ,
+        'get_order_detail' => McpOAuthScopes::ORDERS_READ,
     ];
 
     /**

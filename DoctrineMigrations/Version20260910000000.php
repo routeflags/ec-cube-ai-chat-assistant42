@@ -25,6 +25,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260910000000 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Add MCP access token and allowed origins to the plugin config table.';
@@ -32,23 +34,34 @@ final class Version20260910000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
+        if (!$schema->hasTable('plg_ai_chat_assistant_config')) {
+            return;
+        }
+
+        $ddl = $this->ddl();
         $table = $schema->getTable('plg_ai_chat_assistant_config');
+
         if (!$table->hasColumn('mcp_access_token')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_config ADD COLUMN mcp_access_token VARCHAR(128) DEFAULT NULL');
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_config',
+                'mcp_access_token',
+                'VARCHAR(128) DEFAULT NULL'
+            ));
         }
         if (!$table->hasColumn('mcp_allowed_origins')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_config ADD COLUMN mcp_allowed_origins VARCHAR(512) DEFAULT NULL');
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_config',
+                'mcp_allowed_origins',
+                'VARCHAR(512) DEFAULT NULL'
+            ));
         }
     }
 
     public function down(Schema $schema): void
     {
-        $table = $schema->getTable('plg_ai_chat_assistant_config');
-        if ($table->hasColumn('mcp_access_token')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_config DROP COLUMN mcp_access_token');
-        }
-        if ($table->hasColumn('mcp_allowed_origins')) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_config DROP COLUMN mcp_allowed_origins');
-        }
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_config', 'mcp_access_token'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_config', 'mcp_allowed_origins'));
     }
 }

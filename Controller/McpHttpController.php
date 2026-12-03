@@ -39,7 +39,9 @@ class McpHttpController
     /**
      * OAuth のアクセストークンで認証した場合に、会員 ID を後続処理へ渡す属性名。
      *
-     * 注文系ツール（未実装）はこの属性を参照して「誰の注文か」を決める。
+     * 注文系ツールはこの属性を参照して「誰の注文か」を決める。静的トークン・
+     * 無認証ではこの属性が入らないため、ツールは実行されずログイン要求のエラーになる。
+     * 会員 ID をクライアント入力（ツール引数）からは受け取らない。
      */
     public const ATTR_OAUTH_CUSTOMER_ID = 'mcp_oauth_customer_id';
 
@@ -58,8 +60,7 @@ class McpHttpController
     /**
      * GET /.well-known/mcp.json — Discovery カタログ。
      *
-     * 5ツール（残5は TODO）は本PRスコープ外としてコメント化。
-     * ProductToolDefinition::DEFINITIONS は現行 7件。
+     * ツール一覧の正本は ProductToolDefinition（現行 9 件 = 商品カタログ 7 + 注文 2）。
      */
     public function wellKnown(Request $request): JsonResponse
     {
@@ -75,7 +76,6 @@ class McpHttpController
         $baseUrl = $this->resolveBaseUrl($request);
         // DRY: ツールマッピングは McpHttpService::buildWellKnownPayload() に集約
         $data = $this->mcpHttpService->buildWellKnownPayload($baseUrl);
-        // TODO: 残5ツール (get_news 等) は本PRスコープ外。将来的に ProductToolDefinition に追記されたら自動で含まれる。
 
         $response = new JsonResponse($data, 200, [], false);
         $response->headers->set('Content-Type', 'application/json; charset=utf-8');
@@ -180,9 +180,11 @@ class McpHttpController
             return $this->unauthorizedResponse($id, $origin, $request, $authentication->isTokenPresented());
         }
 
-        // OAuth トークンに紐づいた会員 ID は、注文系ツールが後段で参照する
-        if ($authentication->customerId() !== null) {
-            $request->attributes->set(self::ATTR_OAUTH_CUSTOMER_ID, $authentication->customerId());
+        // OAuth トークンに紐づいた会員 ID は、注文系ツールが後段で参照する。
+        // 静的トークン・無認証では null（＝ 誰の注文かを決められない）。
+        $customerId = $authentication->customerId();
+        if ($customerId !== null) {
+            $request->attributes->set(self::ATTR_OAUTH_CUSTOMER_ID, $customerId);
         }
 
         // tools/call のツール名は scope 判定とレート制限の双方で使う
@@ -224,7 +226,7 @@ class McpHttpController
                         : null
                 ),
                 'tools/list' => $this->mcpHttpService->handleToolsList($id),
-                'tools/call' => $this->mcpHttpService->handleToolsCall($data, $id, $ip),
+                'tools/call' => $this->mcpHttpService->handleToolsCall($data, $id, $ip, $customerId),
                 null => $this->mcpHttpService->writeErrorResponse($id, -32600, 'Invalid Request: method is required'),
                 default => $this->mcpHttpService->writeErrorResponse($id, -32601, "Method not found: {$method}"),
             };

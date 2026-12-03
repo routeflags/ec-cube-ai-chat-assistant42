@@ -28,8 +28,16 @@ services:
 
     Plugin\AiChatAssistant42\Service\McpHttpService:
         arguments:
-            - '@Plugin\AiChatAssistant42\Repository\ProductRepository'
-            - '@Plugin\AiChatAssistant42\Repository\McpAuditRepository'
+            $productRepository: '@Plugin\AiChatAssistant42\Repository\ProductRepository'
+            $mcpAuditRepository: '@Plugin\AiChatAssistant42\Repository\McpAuditRepository'
+            # 会員 ID を運べる実行層（注文ツール用）。位置で渡すと第 3 引数
+            # ShopContextService と入れ違うため、名前付きで注入する。
+            $productToolExecutor: '@Plugin\AiChatAssistant42\Service\ProductToolExecutor'
+
+    # 商品カタログのリポジトリに加え、注文リポジトリを nullable で受ける（autowire）。
+    # EC-CUBE 本体の OrderRepository が解決できない環境では商品ツールだけが動き、
+    # 注文ツールは「未設定」を返す。
+    Plugin\AiChatAssistant42\Service\ProductToolExecutor: ~
 
     Plugin\AiChatAssistant42\Service\RateLimitService:
         arguments:

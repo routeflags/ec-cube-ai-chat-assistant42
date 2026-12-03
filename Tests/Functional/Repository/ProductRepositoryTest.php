@@ -216,7 +216,8 @@ class ProductRepositoryTest extends AbstractWebTestCase
         $tools = $this->productRepository->getToolDefinitions();
 
         $this->assertIsArray($tools);
-        $this->assertCount(7, $tools);
+        // 商品カタログ 7 + 注文履歴 2
+        $this->assertCount(9, $tools);
 
         $toolNames = array_column($tools, 'name');
         $this->assertContains('search_products', $toolNames);
@@ -226,6 +227,8 @@ class ProductRepositoryTest extends AbstractWebTestCase
         $this->assertContains('get_category_products', $toolNames);
         $this->assertContains('get_tags', $toolNames);
         $this->assertContains('search_by_tag', $toolNames);
+        $this->assertContains('get_order_history', $toolNames);
+        $this->assertContains('get_order_detail', $toolNames);
     }
 
     // ================================================================

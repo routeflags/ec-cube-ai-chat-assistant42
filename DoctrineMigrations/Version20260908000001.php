@@ -26,6 +26,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260908000001 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Create plg_ai_chat_assistant_mcp_audit table for MCP audit logging.';
@@ -33,25 +35,32 @@ final class Version20260908000001 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        // hasTable() は Entity メタデータ由来で true を返す場合があるため
-        // 生SQL の IF NOT EXISTS でガードする
-        $this->addSql('CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_mcp_audit ('
-            . 'id BIGINT UNSIGNED AUTO_INCREMENT NOT NULL, '
-            . 'tool_name VARCHAR(64) NOT NULL, '
-            . 'result VARCHAR(16) NOT NULL, '
-            . 'error_code VARCHAR(32) DEFAULT NULL, '
-            . 'duration_ms INT UNSIGNED DEFAULT NULL, '
-            . 'client_ip_hash VARCHAR(64) DEFAULT NULL, '
-            . 'created_at DATETIME COMMENT "(DC2Type:datetimetz)" NOT NULL, '
-            . 'PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_bin` ENGINE = InnoDB');
-        $this->addSql('CREATE INDEX idx_mcp_audit_tool_created ON plg_ai_chat_assistant_mcp_audit (tool_name, created_at)');
-        $this->addSql('CREATE INDEX idx_mcp_audit_created ON plg_ai_chat_assistant_mcp_audit (created_at)');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_mcp_audit',
+            [
+                'tool_name' => 'VARCHAR(64) NOT NULL',
+                'result' => 'VARCHAR(16) NOT NULL',
+                'error_code' => 'VARCHAR(32) DEFAULT NULL',
+                'duration_ms' => $ddl->unsignedInt() . ' DEFAULT NULL',
+                'client_ip_hash' => 'VARCHAR(64) DEFAULT NULL',
+                'created_at' => $ddl->withComment(
+                    $ddl->datetime() . ' NOT NULL',
+                    '(DC2Type:datetimetz)'
+                ),
+            ],
+            indexes: [
+                'idx_mcp_audit_tool_created' => ['tool_name', 'created_at'],
+                'idx_mcp_audit_created' => ['created_at'],
+            ],
+            bigintId: true,
+            collation: 'utf8mb4_bin'
+        ));
     }
 
     public function down(Schema $schema): void
     {
-        if ($schema->hasTable('plg_ai_chat_assistant_mcp_audit')) {
-            $this->addSql('DROP TABLE plg_ai_chat_assistant_mcp_audit');
-        }
+        $this->apply($this->ddl()->dropTable('plg_ai_chat_assistant_mcp_audit'));
     }
 }

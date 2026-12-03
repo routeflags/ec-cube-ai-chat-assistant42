@@ -260,16 +260,16 @@ GET /authorize（未ログイン）
 #### C. 同意画面（Twig）
 
 - [x] 店舗名・接続元（ChatGPT）・要求 scope（表示ラベル + 説明 + `catalog.read`）・ログイン中の会員メールが表示される
-- [x] EC-CUBE 4.2 の実テーマで描画エラーが出ない
-- [x] `dtb_page` 未登録のためテーマのヘッダー・フッターは出ない（本文だけのページになる）。仕様どおりで、導線として問題ないことを目視確認
-- [ ] ブラウザの戻る／再読み込みで二重送信してもコードが 2 回発行されない（未確認。コードは単回使用なので 2 本目は交換できないが、発行自体は防いでいない）
+- [x] 実テーマで描画エラーが出ない（**初回は 500 になった**ので `default_frame.twig` の継承をやめ、自己完結の HTML にした。12.2）
+- [x] テーマのヘッダー・フッターは出ない（自己完結の画面）。導線として問題ないことを目視確認
+- [ ] ブラウザの戻る／再読み込みで二重送信してもコードが 2 回発行されない（未対応。コードは単回使用なので 2 本目は交換できないが、発行自体は防いでいない）
 - [ ] 別テーマでの見た目（未確認）
 
 #### D. CSRF と拒否
 
 - [x] 拒否ボタン → `redirect_uri?error=access_denied&state=...&iss=...`
 - [x] 許可ボタン → `redirect_uri?code=...&state=...&iss=...` で、`state` が GET で渡した値と一致
-- [ ] `_token` 改竄でコードが発行されないこと（未確認。コアの `isTokenValid()` に委譲しており分岐テストのみ）
+- [x] `_token` 改竄で POST → 403、コード発行なし（実機）
 
 #### E. コード交換と `/mcp`
 
@@ -286,7 +286,7 @@ GET /authorize（未ログイン）
 - [x] 未登録 `client_id` / 未登録 `redirect_uri` → 400 の画面（リダイレクトしない。Unit で固定）
 - [x] `response_type=token` / `code_challenge_method=plain` / 未知 scope → `error` 付きで `redirect_uri` へ（Unit で固定）
 - [x] 他店の `resource` → `invalid_target`（Unit で固定）
-- [ ] `/authorize` を 61 回/分 超で 429（未確認。`RateLimitService` の単体は緑）
+- [x] `/authorize` を 60 回/分 超で 429（実機。61 回目ではなく 60 回目の要求で 429）
 
 #### G. 管理画面
 
@@ -314,18 +314,75 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 | scope 不足 | 403、`WWW-Authenticate: ... error="insufficient_scope", scope="catalog.read"` |
 | 不正トークン | 401、`error="invalid_token"` + `resource_metadata` |
 | 管理画面 | 一覧表示と解除が動作 |
+| MCP SDK クライアント | `initialize` → `tools/list`（9 ツール、スキーマ検証通過）→ `tools/call` が成功 |
+| 注文履歴（OAuth） | 会員本人の注文のみ返る。他人の注文番号は「存在しない」と同一応答 |
+| CSRF 改竄 | 403・コード発行なし |
+| `/authorize` レート制限 | 60 回/分で 429 |
 
 監査ログ（`plg_ai_chat_assistant_mcp_audit`）に `oauth.authorize.approve` / `oauth.token.authorization_code`（ok / error）が記録されることを確認。
 
 ### 12.2 途中で見つけて直したこと
 
-- **EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を実行しない**（`AbstractPluginManager::migration()` を用意するだけで呼び出し側が無い）。エンティティを持たない `plg_ai_chat_assistant_mcp_oauth` は `eccube:plugin:schema-update` でも作られず、**本番でも OAuth が動かない状態**だった。`PluginManager::install/update/enable` から `migration()` を呼ぶよう修正し、MySQL で 2 テーブル（`mcp_oauth` / `mcp_oauth_client`）が作成されることを確認した。
-- マイグレーションの DDL は既存分と同じく **MySQL 専用構文**。SQLite / PostgreSQL では実行できないため、SQLite での動作確認ではテーブルを手動で作った（PostgreSQL の可搬性は引き続き未対応）。
+- **EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を実行しない**（`AbstractPluginManager::migration()` を用意するだけで呼び出し側が無い）。エンティティを持たない `plg_ai_chat_assistant_mcp_oauth` は `eccube:plugin:schema-update` でも作られず、**本番でも OAuth が動かない状態**だった。`PluginManager::install/update/enable` から `migration()` を呼ぶよう修正した。
+- マイグレーションの DDL は **MySQL 専用だった**。`DoctrineMigrations/PlatformDdl.php` に方言差を集約し、MySQL / PostgreSQL / SQLite の 3 つで同じ結果になるようにした（`BIGSERIAL` / `INTEGER PRIMARY KEY AUTOINCREMENT` / `TIMESTAMP(0) WITH TIME ZONE` / 索引は PG・SQLite では `CREATE INDEX IF NOT EXISTS`）。MySQL で 2 テーブルが作成されること、PostgreSQL と SQLite で 10 テーブル・索引 22・UNIQUE 2 が作られ、`0` へダウングレードできることを実機で確認した。
+- **同意画面が実テーマで 500 になっていた**。このルートはページ管理（`dtb_page`）に未登録のため `Page` が空になり、テーマの `meta.twig` が `Page.url` で URL を生成する際に `InvalidParameterException` を投げる。`default_frame.twig` の継承をやめ、自己完結の HTML に変更した（テーマ非依存）。
+- **ツール定義の `inputSchema.properties` が配列で出力されていた**（引数の無い `get_tags` が `"properties": []`）。公式 MCP SDK のクライアントはこれを JSON Schema 違反として `tools/list` 全体を拒否する。`ProductToolDefinition::all()` で空の `properties` を `{}` に正規化した。
+- 検証環境（Docker）で **Web が prod コンテナで動いていた**。`.env` が `APP_ENV=prod` で、Apache からは compose の環境変数が見えないため。`SetEnv APP_ENV dev` を入れて解決した。これはデプロイ時の `cache:warmup --env=prod` の重要性を示す（プラグイン追加後に prod キャッシュを作り直さないと、古い DI 定義で動く）。
 
 ### 12.3 未確認として残したこと
 
-- 実機 ChatGPT（Pro）からの接続と、その際の `client_id` / `redirect_uri` の実値
-- MCP Inspector からの接続
-- CSRF 改竄時・`/authorize` のレート制限（いずれも Unit で分岐のみ固定）
-- PostgreSQL でのマイグレーション適用
-- MySQL コンテナの Web 経由の動作確認（コンテナ起動時の deprecation 出力でセッション開始が壊れ、`/` が 500。プラグインを無効化しても同じため環境要因。MySQL では `bin/console` 経由で DI・ルート・マイグレーションを確認した）
+- 実機 ChatGPT（Pro）からの接続と、その際の `client_id` / `redirect_uri` の実値（公開ドキュメントの値とは一致を確認済み）
+- **注文明細の実データでの確認**。検証環境で作った合成の注文では ORM が明細をロードせず `items: []` になった（`isProduct()` は `order_item_type_id` を厳密比較する）。実注文は `PurchaseFlow` 経由で作る必要があるため、明細の整形は Unit（スタブ）での担保にとどまる
+- MCP Inspector からの接続（公式 MCP SDK のクライアントでの接続・`tools/list`・`tools/call` で代替）
+- 注文の書き込み系（カート投入・注文確定）。`orders.write` はまだどのツールにも割り当てていない
+
+---
+
+## 13. OpenAI / ChatGPT の要件との突き合わせ（2026-12 時点の公開ドキュメント）
+
+`developers.openai.com/plugins/build/auth` の要件を、この実装と 1 対 1 で確認した。
+
+| 要件 | この実装 | 備考 |
+| --- | --- | --- |
+| `GET /.well-known/oauth-protected-resource` を公開 | 実装済み（ルート形と `.../mcp` のパス挿入形の両方） | |
+| 401 の `WWW-Authenticate` からメタデータを指す | 実装済み（`resource_metadata`、トークン提示済みで無効なら `error="invalid_token"`） | |
+| AS メタデータ（`issuer` / `authorization_endpoint` / `token_endpoint`） | 実装済み | |
+| `code_challenge_methods_supported` に `S256` | 実装済み | 欠けると MCP クライアントは接続しない |
+| `registration_endpoint`（DCR） | 実装済み（`/oauth/register`、公開クライアントのみ） | |
+| `client_id_metadata_document_supported`（CIMD） | 実装済み（`true`） | |
+| `token_endpoint_auth_methods_supported` | `["none"]` | PKCE のみの公開クライアント。`private_key_jwt` は未対応 |
+| `authorization_response_iss_parameter_supported` | `true` | **これが true のときだけ ChatGPT は安定した redirect URI `https://chatgpt.com/connector_platform_oauth_redirect` を使う** |
+| 成功・エラーすべての認可応答に `iss` | 実装済み。値はメタデータの `issuer` と同一 | 不一致だと ChatGPT は認可応答を拒否する |
+| `resource` をフロー全体で引き回し、トークンに束縛 | 実装済み。要求値と自店 `/mcp` の一致を要求し、発行後に照合 | トークンは不透明文字列なので `aud` クレームは持たない。代わりに DB の `resource` 列で照合する |
+| PKCE `S256` 必須 | 実装済み（`plain` は発行時点で拒否） | |
+| クライアント識別（CIMD の `client_id`） | `https://chatgpt.com/oauth/client.json` を既定に登録 | OpenAI の changelog（2026-08-21）と認証ドキュメントの記載と一致 |
+| ツール単位の `securitySchemes` | 実装済み（商品系は `noauth`、注文系は `oauth2` + scope） | サーバー既定値に依存しない |
+| ツール単位の認可エラー（`_meta["mcp/www_authenticate"]`） | **未対応**。認証は接続時（401）に済ませ、scope 不足は HTTP 403 + `insufficient_scope` で返す | 同じ接続で scope を後から増やす導線（再同意）は ChatGPT 側で自動化されない可能性がある。注文系を有効化するときに要検討 |
+| プロフィールツール（`_meta["openai/profile"]`、複数アカウント） | **未対応**（任意） | 1 店舗 1 会員の接続が前提なら必須ではない。必要になったら `get_profile` を追加する |
+| mTLS / egress IP 制限 | 未使用（任意） | |
+
+「実機 ChatGPT で未確認」の残りは、**コネクター登録時の `client_id` / `redirect_uri` の実値**だけ。どちらも上記ドキュメントの値と一致することを確認したので、差異が出る可能性は低い。
+
+---
+
+## 14. 注文履歴ツール（読み取り）
+
+`orders.read` を要求する 2 ツールを追加した。**書き込み系（カート・注文確定）は未実装**。
+
+| ツール | 引数 | 返すもの | scope |
+| --- | --- | --- | --- |
+| `get_order_history` | `limit`（既定 5 / 最大 20） | `order_no` / `order_date` / `total`（税込）/ `payment_method` / `status` / `items`（先頭 3 行の商品名と数量）/ `items_omitted` | `orders.read` |
+| `get_order_detail` | `order_no` | 上記 + 明細全件（`name` / `code` / `quantity` / `total`）/ `shipping`（都道府県と住所1の先頭 20 文字）/ `payment`（入金日）/ `shipping_status`（発送日）/ `amounts`（小計・送料・手数料・値引き・合計） | `orders.read` |
+
+**不変条件**
+
+- 「誰の注文か」は **OAuth で認証した会員 ID だけ**で決める。`Request` 属性 `mcp_oauth_customer_id` に `McpHttpController` が設定し、`McpHttpService::handleToolsCall(..., ?int $customerId)` → `ProductToolExecutor::execute(..., ?int $customerId)` と受け渡す。**ツール引数から会員 ID を受け取る経路は作らない**（AI が他人の ID を指定できない）。
+- 会員を特定できない場合（静的トークン・無認証）は、注文系ツールを実行せず「OAuth が必要」というエラー結果を返す。`tools/list` には常に 9 ツールを出す（`_meta.securitySchemes` が `oauth2` なので、クライアントは接続時に認可が要ると判断できる）。
+- 一覧・詳細とも `['Customer' => $customerId]` を **クエリ条件**に入れる。他人の `order_no` は「存在しない」と完全に同じ応答にする。
+- 個人情報は返さない: 氏名・カナ・会社名・郵便番号・住所2・電話・メール・備考。住所1も先頭 20 文字で切る。
+- `OrderRepository` は nullable 注入。未注入の環境（チャット単体など）では注文ツールだけ「注文機能は未設定です」を返し、他は動く。
+
+**既知の制約**
+
+- EC-CUBE の `OrderItem::isProduct()` は `order_item_type_id` を厳密比較する。SQLite などの型が緩い経路では明細が落ちうるため、明細の実データ確認は MySQL 上で `PurchaseFlow` から注文を作って行うこと（今回は未実施）。
+- `ChatApiController` のチャット経由では会員 ID を渡していないため、注文ツールは「OAuth が必要」を返す。チャットから注文履歴を扱うなら、チャット側でログイン会員を `execute()` に渡す設計変更が要る。

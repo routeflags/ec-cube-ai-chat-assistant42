@@ -23,6 +23,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260821000000 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Create plg_ai_chat_assistant_feedback table for positive/negative feedback.';
@@ -30,22 +32,30 @@ final class Version20260821000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $this->addSql("
-            CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_feedback (
-                id INT UNSIGNED AUTO_INCREMENT NOT NULL,
-                session_id VARCHAR(64) NOT NULL,
-                feedback VARCHAR(16) NOT NULL,
-                created_at DATETIME NOT NULL COMMENT '(DC2Type:datetimetz)',
-                UNIQUE INDEX uniq_session_feedback (session_id),
-                INDEX idx_feedback (feedback),
-                INDEX idx_feedback_created_at (created_at),
-                PRIMARY KEY(id)
-            ) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci` ENGINE = InnoDB
-        ");
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_feedback',
+            [
+                'session_id' => 'VARCHAR(64) NOT NULL',
+                'feedback' => 'VARCHAR(16) NOT NULL',
+                'created_at' => $ddl->withComment(
+                    $ddl->datetime() . ' NOT NULL',
+                    '(DC2Type:datetimetz)'
+                ),
+            ],
+            uniqueIndexes: [
+                'uniq_session_feedback' => ['session_id'],
+            ],
+            indexes: [
+                'idx_feedback' => ['feedback'],
+                'idx_feedback_created_at' => ['created_at'],
+            ]
+        ));
     }
 
     public function down(Schema $schema): void
     {
-        $this->addSql('DROP TABLE IF EXISTS plg_ai_chat_assistant_feedback');
+        $this->apply($this->ddl()->dropTable('plg_ai_chat_assistant_feedback'));
     }
 }

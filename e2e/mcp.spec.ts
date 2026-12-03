@@ -64,10 +64,10 @@ function expectCorsHeaders(headers: Record<string, string>) {
 }
 
 // ---------------------------------------------------------------------------
-// T-01: GET /.well-known/mcp.json → 200 + application/json + 7 tools + CORS + Cache
+// T-01: GET /.well-known/mcp.json → 200 + application/json + 9 tools + CORS + Cache
 // ---------------------------------------------------------------------------
 test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
-  test('returns 200 + json + 7 tools + transport + CORS + Cache-Control + Vary', async () => {
+  test('returns 200 + json + 9 tools + transport + CORS + Cache-Control + Vary', async () => {
     const api = await request.newContext();
     const res = await api.get(`${baseURL}/.well-known/mcp.json`, {
       headers: { Origin: 'https://evil.com', Accept: '*/*' },
@@ -90,7 +90,7 @@ test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
     expect(body.transport?.type).toBe('streamable-http');
     expect(body.transport?.url).toMatch(/\/mcp$/);
     expect(Array.isArray(body.tools)).toBeTruthy();
-    expect(body.tools.length).toBe(7);
+    expect(body.tools.length).toBe(9);
     const names = body.tools.map((t: { name: string }) => t.name).sort();
     expect(names).toEqual([
       'get_categories',
@@ -113,7 +113,7 @@ test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
     expect(res.status()).toBe(200);
     expect(res.headers()['content-type']).toMatch(/application\/json/i);
     const body = await res.json();
-    expect(body.tools.length).toBe(7);
+    expect(body.tools.length).toBe(9);
     await api.dispose();
   });
 });
@@ -178,10 +178,10 @@ test.describe('T-02 Connection POST /mcp initialize', () => {
 });
 
 // ---------------------------------------------------------------------------
-// T-03: POST /mcp tools/list → 200 + 7件 + wellKnown と一致 (diff)
+// T-03: POST /mcp tools/list → 200 + 9件 + wellKnown と一致 (diff)
 // ---------------------------------------------------------------------------
 test.describe('T-03 POST /mcp tools/list', () => {
-  test('returns 7 tools and matches wellKnown', async () => {
+  test('returns 9 tools and matches wellKnown', async () => {
     const api = await request.newContext();
 
     const wellKnownRes = await api.get(`${baseURL}/.well-known/mcp.json`);
@@ -193,7 +193,7 @@ test.describe('T-03 POST /mcp tools/list', () => {
     const listRes = await postMcp(api, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(listRes.status()).toBe(200);
     const listBody = await listRes.json();
-    expect(listBody.result?.tools?.length).toBe(7);
+    expect(listBody.result?.tools?.length).toBe(9);
 
     const listTools = [...listBody.result.tools].sort((a: { name: string }, b: { name: string }) =>
       a.name.localeCompare(b.name),
@@ -219,7 +219,9 @@ test.describe('T-03 POST /mcp tools/list', () => {
       expect(tool.annotations?.readOnlyHint, `${tool.name}: readOnlyHint`).toBe(true);
       expect(tool.annotations?.destructiveHint, `${tool.name}: destructiveHint`).toBe(false);
       expect(tool.annotations?.openWorldHint, `${tool.name}: openWorldHint`).toBe(false);
-      expect(tool._meta?.securitySchemes?.[0]?.type, `${tool.name}: securitySchemes`).toBe('noauth');
+      // 商品カタログは無認証、注文履歴だけ OAuth（orders.read）
+      const expectedScheme = tool.name.startsWith('get_order_') ? 'oauth2' : 'noauth';
+      expect(tool._meta?.securitySchemes?.[0]?.type, `${tool.name}: securitySchemes`).toBe(expectedScheme);
     }
 
     // private cache for tools/list? Actually controller sets no-store for POST /mcp

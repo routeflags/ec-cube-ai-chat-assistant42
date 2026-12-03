@@ -2,72 +2,90 @@
   MCP OAuth 同意画面（フロント）。
 
   変数:
-    authorize   — McpAuthorizeRequest（'clientName' などで参照）
+    authorize   — McpAuthorizeRequest
     params      — 同意後に再検証する hidden フィールド（authorize.toQuery）
     scopes      — 要求 scope の表示用配列（McpOAuthScopes::describe）
     shop_name   — 店舗名
     form_action — POST 先（mcp_oauth_authorize_consent）
+
+  `default_frame.twig` は継承しない。このルートはページ管理（`dtb_page`）
+  に登録されないため `Page` が空で、テーマの `meta.twig` が `Page.url` を
+  URL 生成に使って 500 になる（実機で確認）。テーマ非依存の自己完結
+  HTML にして、どのテーマでも同じ見た目で動くようにする。
 
   EC-CUBE 4.2 の Twig 2.15 制約によりアロー関数・|reduce・|filter は使わない。
 
   `_token` は EC-CUBE の CSRF トークン ID（Eccube\Common\Constant::TOKEN_NAME）。
   コントローラは AbstractController::isTokenValid() で同じ ID を検証する。
 #}
-{% extends 'default_frame.twig' %}
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>外部アプリの接続 - {{ shop_name }}</title>
+    <style>
+        body { margin: 0; background: #f6f6f6; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; color: #333; }
+        .wrap { max-width: 640px; margin: 40px auto; padding: 0 16px; }
+        .card { background: #fff; border: 1px solid #e3e3e3; border-radius: 6px; padding: 24px; }
+        h1 { font-size: 20px; margin: 0 0 16px; }
+        h2 { font-size: 16px; margin: 24px 0 8px; }
+        p { line-height: 1.7; }
+        ul { padding-left: 20px; }
+        li { line-height: 1.8; }
+        .muted { color: #777; font-size: 13px; }
+        .actions { margin-top: 24px; display: flex; gap: 12px; }
+        button { flex: 1; padding: 12px 16px; border-radius: 4px; font-size: 15px; cursor: pointer; border: 1px solid transparent; }
+        .approve { background: #2e7d32; color: #fff; }
+        .deny { background: #fff; color: #555; border-color: #bbb; }
+        .foot { margin-top: 16px; font-size: 13px; color: #777; }
+        .foot a { color: #555; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div class="card">
+        <h1>外部アプリの接続</h1>
+        <p>
+            「{{ authorize.clientName }}」が {{ shop_name }} の会員情報にアクセスしようとしています。
+            内容を確認して、許可するかどうかを選んでください。
+        </p>
 
-{% set body_class = 'mypage' %}
+        {% if app.user %}
+            <p>{{ app.user.email }} として接続します。</p>
+        {% endif %}
 
-{% block main %}
-    <div class="ec-role">
-        <div class="ec-pageHeader">
-            <h1>外部アプリの接続</h1>
-        </div>
-        <div class="ec-off2Grid">
-            <div class="ec-off2Grid__cell">
-
-                <div class="ec-login">
-                    <p>
-                        「{{ authorize.clientName }}」が {{ shop_name }} の会員情報にアクセスしようとしています。
-                        内容を確認して、許可するかどうかを選んでください。
-                    </p>
-
-                    {% if app.user %}
-                        <p>{{ app.user.email }} として接続します。</p>
+        <h2>要求されている権限</h2>
+        <ul>
+            {% for scope in scopes %}
+                <li>
+                    <strong>{{ scope.label }}</strong>
+                    {% if scope.description %}
+                        — {{ scope.description }}
                     {% endif %}
+                    <span class="muted">({{ scope.scope }})</span>
+                </li>
+            {% endfor %}
+        </ul>
 
-                    <h2>要求されている権限</h2>
-                    <ul>
-                        {% for scope in scopes %}
-                            <li>
-                                <strong>{{ scope.label }}</strong>
-                                {% if scope.description %}
-                                    <span>{{ scope.description }}</span>
-                                {% endif %}
-                                <span>({{ scope.scope }})</span>
-                            </li>
-                        {% endfor %}
-                    </ul>
+        <form method="post" action="{{ form_action }}">
+            <input type="hidden" name="_token" value="{{ csrf_token('_token') }}">
+            {% for name, value in params %}
+                <input type="hidden" name="{{ name }}" value="{{ value }}">
+            {% endfor %}
 
-                    <form method="post" action="{{ form_action }}">
-                        <input type="hidden" name="_token" value="{{ csrf_token('_token') }}">
-                        {% for name, value in params %}
-                            <input type="hidden" name="{{ name }}" value="{{ value }}">
-                        {% endfor %}
-
-                        <button type="submit" name="decision" value="approve" class="ec-blockBtn--action">
-                            許可する
-                        </button>
-                        <button type="submit" name="decision" value="deny" class="ec-blockBtn--cancel">
-                            拒否する
-                        </button>
-                    </form>
-
-                    <p>
-                        許可した後でも、いつでも接続を解除できます。許可しない場合はこの画面を閉じてください。
-                    </p>
-                </div>
-
+            <div class="actions">
+                <button type="submit" name="decision" value="approve" class="approve">許可する</button>
+                <button type="submit" name="decision" value="deny" class="deny">拒否する</button>
             </div>
-        </div>
+        </form>
+
+        <p class="foot">
+            許可した後でも、いつでも接続を解除できます。許可しない場合はこの画面を閉じてください。
+        </p>
     </div>
-{% endblock %}
+</div>
+</body>
+</html>
+

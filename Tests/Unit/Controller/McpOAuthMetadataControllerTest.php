@@ -67,6 +67,9 @@ class McpOAuthMetadataControllerTest extends TestCase
         $this->assertSame(['S256'], $body['code_challenge_methods_supported']);
         $this->assertSame(['none'], $body['token_endpoint_auth_methods_supported']);
         $this->assertSame(McpOAuthScopes::ALL, $body['scopes_supported']);
+        // RFC 9207。これを広告した上で、応答の `iss` が issuer と完全一致する必要がある
+        // （ChatGPT は一致しないと認可応答を拒否する）。
+        $this->assertTrue($body['authorization_response_iss_parameter_supported']);
     }
 
     public function testAuthorizationServerAdvertisesRegistrationEndpointAndCimd(): void

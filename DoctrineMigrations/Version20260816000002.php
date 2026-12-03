@@ -23,6 +23,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260816000002 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Add email_reply_address and email_replied_at columns to chat log.';
@@ -30,24 +32,42 @@ final class Version20260816000002 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        if ($schema->hasTable('plg_ai_chat_assistant_log')) {
-            $table = $schema->getTable('plg_ai_chat_assistant_log');
-            if (!$table->hasColumn('email_reply_address')) {
-                $this->addSql('ALTER TABLE plg_ai_chat_assistant_log ADD COLUMN email_reply_address VARCHAR(255) DEFAULT NULL');
-            }
-            if (!$table->hasColumn('email_replied_at')) {
-                $this->addSql('ALTER TABLE plg_ai_chat_assistant_log ADD COLUMN email_replied_at DATETIME DEFAULT NULL');
-            }
-            if (!$table->hasIndex('idx_email_reply')) {
-                $this->addSql('CREATE INDEX idx_email_reply ON plg_ai_chat_assistant_log (email_reply_address)');
-            }
+        if (!$schema->hasTable('plg_ai_chat_assistant_log')) {
+            return;
+        }
+
+        $ddl = $this->ddl();
+        $table = $schema->getTable('plg_ai_chat_assistant_log');
+
+        if (!$table->hasColumn('email_reply_address')) {
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_log',
+                'email_reply_address',
+                'VARCHAR(255) DEFAULT NULL'
+            ));
+        }
+        if (!$table->hasColumn('email_replied_at')) {
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_log',
+                'email_replied_at',
+                $ddl->datetime() . ' DEFAULT NULL'
+            ));
+        }
+        if (!$table->hasIndex('idx_email_reply')) {
+            $this->apply($ddl->createIndex(
+                'idx_email_reply',
+                'plg_ai_chat_assistant_log',
+                ['email_reply_address']
+            ));
         }
     }
 
     public function down(Schema $schema): void
     {
-        $this->addSql('DROP INDEX idx_email_reply ON plg_ai_chat_assistant_log');
-        $this->addSql('ALTER TABLE plg_ai_chat_assistant_log DROP COLUMN email_reply_address');
-        $this->addSql('ALTER TABLE plg_ai_chat_assistant_log DROP COLUMN email_replied_at');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->dropIndex('idx_email_reply', 'plg_ai_chat_assistant_log'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_log', 'email_reply_address'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_log', 'email_replied_at'));
     }
 }

@@ -16,8 +16,10 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 
 use PHPUnit\Framework\TestCase;
+use Eccube\Repository\OrderRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
+use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
@@ -110,15 +112,55 @@ class McpHttpServiceTest extends TestCase
         $service = $this->createService(ProductToolDefinition::all());
         $catalog = $service->buildToolCatalog();
 
-        $this->assertCount(7, $catalog);
+        $this->assertCount(9, $catalog);
         foreach ($catalog as $tool) {
             $this->assertNotSame('', $tool['title']);
             $this->assertTrue($tool['annotations']['readOnlyHint'], $tool['name']);
             $this->assertFalse($tool['annotations']['destructiveHint'], $tool['name']);
             $this->assertFalse($tool['annotations']['openWorldHint'], $tool['name']);
             $this->assertArrayHasKey('type', $tool['inputSchema']);
-            $this->assertSame([['type' => 'noauth']], $tool['_meta']['securitySchemes'], $tool['name']);
         }
+    }
+
+    /**
+     * ツール単位の認可宣言。
+     *
+     * 商品カタログは無認証（noauth）、会員本人の注文を返す 2 ツールだけ oauth2 +
+     * orders.read を宣言する。クライアントはこの値を見て接続（OAuth）を促すため、
+     * ここが 9 件すべて noauth に戻ると注文ツールが正しく表示されない。
+     */
+    public function testOrderToolsDeclareOAuthAndCatalogStaysNoauth(): void
+    {
+        $service = $this->createService(ProductToolDefinition::all());
+
+        $schemes = [];
+        foreach ($service->buildToolCatalog() as $tool) {
+            $schemes[$tool['name']] = $tool['_meta']['securitySchemes'] ?? [];
+        }
+
+        foreach (['get_order_history', 'get_order_detail'] as $name) {
+            $this->assertSame([['type' => 'oauth2', 'scopes' => [McpOAuthScopes::ORDERS_READ]]], $schemes[$name], $name);
+        }
+
+        foreach (['search_products', 'get_tags', 'search_by_tag'] as $name) {
+            $this->assertSame([['type' => 'noauth']], $schemes[$name], $name . ' は公開データのまま');
+        }
+    }
+
+    /**
+     * tools/list は会員の有無にかかわらず 2 ツールを載せる。
+     *
+     * 接続時にクライアントが「使えるがログインが必要」と把握できるようにするため
+     * （tools/list の時点で絞ると、認証後に一覧が変わって見える）。
+     */
+    public function testToolsListAdvertisesOrderToolsWithoutMember(): void
+    {
+        $service = $this->createService(ProductToolDefinition::all());
+
+        $names = array_column($service->handleToolsList(1)['result']['tools'], 'name');
+
+        $this->assertContains('get_order_history', $names);
+        $this->assertContains('get_order_detail', $names);
     }
 
     public function testToolsListAndDiscoveryShareOneCatalog(): void
@@ -241,5 +283,96 @@ class McpHttpServiceTest extends TestCase
         $this->assertTrue($response['result']['isError']);
         $payload = json_decode($response['result']['content'][0]['text'], true);
         $this->assertSame('Unknown tool: x', $payload['error']);
+    }
+
+    // ------------------------------------------------------------------
+    //  注文ツール（会員 ID の受け渡し）
+    // ------------------------------------------------------------------
+
+    /**
+     * OrderRepository まで配線したサービスを作る。
+     */
+    private function createServiceWithOrderRepository(OrderRepository $orderRepository): McpHttpService
+    {
+        $repository = $this->createMock(ProductRepository::class);
+        $repository->method('getToolDefinitions')->willReturn(ProductToolDefinition::all());
+
+        return new McpHttpService(
+            $repository,
+            null,
+            null,
+            new ProductToolExecutor($repository, $orderRepository)
+        );
+    }
+
+    /**
+     * 会員 ID はツール引数ではなく handleToolsCall の引数で渡す。
+     *
+     * AI が返す arguments に会員 ID を入れさせないことが、
+     * 「他人の会員 ID を指定して注文を読む」経路をふさぐ要点。
+     */
+    public function testCustomerIdReachesOrderToolWithoutBeingAToolArgument(): void
+    {
+        $orderRepository = $this->createMock(OrderRepository::class);
+        $orderRepository->expects(self::once())
+            ->method('findBy')
+            ->with(['Customer' => 42], ['order_date' => 'DESC'], 5)
+            ->willReturn([]);
+
+        $service = $this->createServiceWithOrderRepository($orderRepository);
+        $response = $service->handleToolsCall(
+            ['params' => ['name' => 'get_order_history', 'arguments' => []]],
+            1,
+            null,
+            42
+        );
+
+        $this->assertArrayNotHasKey('isError', $response['result']);
+        $this->assertSame([], json_decode($response['result']['content'][0]['text'], true));
+    }
+
+    public function testOrderToolCallWithoutCustomerIsReportedAsMcpError(): void
+    {
+        $orderRepository = $this->createMock(OrderRepository::class);
+        $orderRepository->expects(self::never())->method('findBy');
+
+        $service = $this->createServiceWithOrderRepository($orderRepository);
+        $response = $service->handleToolsCall(
+            ['params' => ['name' => 'get_order_history', 'arguments' => []]],
+            1
+        );
+
+        $this->assertTrue($response['result']['isError'], '会員不明の注文ツールはエラーとして返す');
+        $payload = json_decode($response['result']['content'][0]['text'], true);
+        $this->assertStringContainsString('OAuth', $payload['error']);
+    }
+
+    /**
+     * executor 未注入（商品カタログだけの構成）でも例外にせず、注文は読まない。
+     *
+     * この経路は ProductRepository::executeTool() に委譲され、そこには
+     * OrderRepository が無いため、会員 ID があっても注文ツールはエラーになる
+     * （読めないものを「全件」で返すより閉じる）。本番の配線は services.yaml が
+     * executor を注入し、ServiceWiringTest::testMcpHttpServiceReceivesToolExecutorByName
+     * が固定する。
+     */
+    public function testOrderToolCallWithoutExecutorFailsClosed(): void
+    {
+        $repository = $this->createMock(ProductRepository::class);
+        $repository->method('executeTool')->willReturnCallback(
+            fn (string $name, array $args): array => (new ProductToolExecutor($repository))->execute($name, $args)
+        );
+
+        $service = new McpHttpService($repository);
+        $response = $service->handleToolsCall(
+            ['params' => ['name' => 'get_order_detail', 'arguments' => ['order_no' => '1000-1']]],
+            1,
+            null,
+            42
+        );
+
+        $this->assertTrue($response['result']['isError'], '注文は 1 件も返さない');
+        $payload = json_decode($response['result']['content'][0]['text'], true);
+        $this->assertArrayHasKey('error', $payload);
     }
 }

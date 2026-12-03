@@ -80,6 +80,9 @@ class McpOAuthMetadataController
             'authorization_endpoint' => $oauthBase . '/authorize',
             'token_endpoint' => $oauthBase . '/token',
             'revocation_endpoint' => $oauthBase . '/revoke',
+            // /authorize は成功・エラーのどちらでも `iss` を返す（RFC 9207）。
+            // ChatGPT はこれが true のときだけ安定した redirect URI を使う。
+            'authorization_response_iss_parameter_supported' => true,
             // 動的クライアント登録（RFC 7591）。公開クライアントのみ受け付ける。
             'registration_endpoint' => $oauthBase . '/register',
             // client_id に HTTPS のメタデータ文書 URL を使える（CIMD）。

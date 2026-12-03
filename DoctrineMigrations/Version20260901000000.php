@@ -23,6 +23,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260901000000 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Add client_ip to plg_ai_chat_assistant_log for per-IP rate limit and composite indexes.';
@@ -30,27 +32,45 @@ final class Version20260901000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        // 冪等性: 既存カラム/インデックスがあればスキップ（手動リトライ対応）
-        $tableExists = $schema->hasTable('plg_ai_chat_assistant_log');
-        $hasColumn = $tableExists && $schema->getTable('plg_ai_chat_assistant_log')->hasColumn('client_ip');
-        if (!$hasColumn) {
-            $this->addSql('ALTER TABLE plg_ai_chat_assistant_log ADD client_ip VARCHAR(45) DEFAULT NULL COMMENT "client IP for rate limit" AFTER session_id');
+        if (!$schema->hasTable('plg_ai_chat_assistant_log')) {
+            return;
         }
-        if ($tableExists) {
-            $table = $schema->getTable('plg_ai_chat_assistant_log');
-            if (!$table->hasIndex('idx_log_session_created')) {
-                $this->addSql('CREATE INDEX idx_log_session_created ON plg_ai_chat_assistant_log (session_id, created_at)');
-            }
-            if (!$table->hasIndex('idx_log_ip_created')) {
-                $this->addSql('CREATE INDEX idx_log_ip_created ON plg_ai_chat_assistant_log (client_ip, created_at)');
-            }
+
+        $ddl = $this->ddl();
+        $table = $schema->getTable('plg_ai_chat_assistant_log');
+
+        // 冪等性: 既存カラム/インデックスがあればスキップ（手動リトライ対応）
+        if (!$table->hasColumn('client_ip')) {
+            $this->apply($ddl->addColumn(
+                'plg_ai_chat_assistant_log',
+                'client_ip',
+                'VARCHAR(45) DEFAULT NULL',
+                after: 'session_id',
+                comment: 'client IP for rate limit'
+            ));
+        }
+        if (!$table->hasIndex('idx_log_session_created')) {
+            $this->apply($ddl->createIndex(
+                'idx_log_session_created',
+                'plg_ai_chat_assistant_log',
+                ['session_id', 'created_at']
+            ));
+        }
+        if (!$table->hasIndex('idx_log_ip_created')) {
+            $this->apply($ddl->createIndex(
+                'idx_log_ip_created',
+                'plg_ai_chat_assistant_log',
+                ['client_ip', 'created_at']
+            ));
         }
     }
 
     public function down(Schema $schema): void
     {
-        $this->addSql('DROP INDEX idx_log_ip_created ON plg_ai_chat_assistant_log');
-        $this->addSql('DROP INDEX idx_log_session_created ON plg_ai_chat_assistant_log');
-        $this->addSql('ALTER TABLE plg_ai_chat_assistant_log DROP COLUMN client_ip');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->dropIndex('idx_log_ip_created', 'plg_ai_chat_assistant_log'));
+        $this->apply($ddl->dropIndex('idx_log_session_created', 'plg_ai_chat_assistant_log'));
+        $this->apply($ddl->dropColumn('plg_ai_chat_assistant_log', 'client_ip'));
     }
 }

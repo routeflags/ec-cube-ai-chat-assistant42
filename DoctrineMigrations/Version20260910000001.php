@@ -26,6 +26,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260910000001 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Create plg_ai_chat_assistant_mcp_oauth table for MCP OAuth codes and tokens.';
@@ -33,34 +35,40 @@ final class Version20260910000001 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $this->addSql('CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_mcp_oauth ('
-            . 'id BIGINT UNSIGNED AUTO_INCREMENT NOT NULL, '
-            . 'code_hash CHAR(64) DEFAULT NULL, '
-            . 'code_expires_at DATETIME DEFAULT NULL, '
-            . 'code_used_at DATETIME DEFAULT NULL, '
-            . 'access_hash CHAR(64) DEFAULT NULL, '
-            . 'access_expires_at DATETIME DEFAULT NULL, '
-            . 'refresh_hash CHAR(64) DEFAULT NULL, '
-            . 'refresh_expires_at DATETIME DEFAULT NULL, '
-            . 'client_id VARCHAR(255) NOT NULL, '
-            . 'redirect_uri VARCHAR(255) NOT NULL, '
-            . 'code_challenge VARCHAR(128) DEFAULT NULL, '
-            . 'code_challenge_method VARCHAR(8) DEFAULT NULL, '
-            . 'scopes VARCHAR(255) NOT NULL, '
-            . 'customer_id INT DEFAULT NULL, '
-            . 'resource VARCHAR(255) NOT NULL, '
-            . 'revoked_at DATETIME DEFAULT NULL, '
-            . 'created_at DATETIME NOT NULL, '
-            . 'PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_bin` ENGINE = InnoDB');
-        $this->addSql('CREATE INDEX idx_mcp_oauth_code ON plg_ai_chat_assistant_mcp_oauth (code_hash)');
-        $this->addSql('CREATE INDEX idx_mcp_oauth_access ON plg_ai_chat_assistant_mcp_oauth (access_hash)');
-        $this->addSql('CREATE INDEX idx_mcp_oauth_refresh ON plg_ai_chat_assistant_mcp_oauth (refresh_hash)');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_mcp_oauth',
+            [
+                'code_hash' => 'CHAR(64) DEFAULT NULL',
+                'code_expires_at' => $ddl->datetime() . ' DEFAULT NULL',
+                'code_used_at' => $ddl->datetime() . ' DEFAULT NULL',
+                'access_hash' => 'CHAR(64) DEFAULT NULL',
+                'access_expires_at' => $ddl->datetime() . ' DEFAULT NULL',
+                'refresh_hash' => 'CHAR(64) DEFAULT NULL',
+                'refresh_expires_at' => $ddl->datetime() . ' DEFAULT NULL',
+                'client_id' => 'VARCHAR(255) NOT NULL',
+                'redirect_uri' => 'VARCHAR(255) NOT NULL',
+                'code_challenge' => 'VARCHAR(128) DEFAULT NULL',
+                'code_challenge_method' => 'VARCHAR(8) DEFAULT NULL',
+                'scopes' => 'VARCHAR(255) NOT NULL',
+                'customer_id' => 'INT DEFAULT NULL',
+                'resource' => 'VARCHAR(255) NOT NULL',
+                'revoked_at' => $ddl->datetime() . ' DEFAULT NULL',
+                'created_at' => $ddl->datetime() . ' NOT NULL',
+            ],
+            indexes: [
+                'idx_mcp_oauth_code' => ['code_hash'],
+                'idx_mcp_oauth_access' => ['access_hash'],
+                'idx_mcp_oauth_refresh' => ['refresh_hash'],
+            ],
+            bigintId: true,
+            collation: 'utf8mb4_bin'
+        ));
     }
 
     public function down(Schema $schema): void
     {
-        if ($schema->hasTable('plg_ai_chat_assistant_mcp_oauth')) {
-            $this->addSql('DROP TABLE plg_ai_chat_assistant_mcp_oauth');
-        }
+        $this->apply($this->ddl()->dropTable('plg_ai_chat_assistant_mcp_oauth'));
     }
 }

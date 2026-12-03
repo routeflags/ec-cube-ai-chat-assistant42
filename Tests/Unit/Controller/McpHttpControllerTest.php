@@ -18,6 +18,7 @@ namespace Plugin\AiChatAssistant42\Tests\Unit\Controller;
 use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Eccube\Repository\OrderRepository;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpHttpController;
 use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
@@ -28,6 +29,7 @@ use Plugin\AiChatAssistant42\Service\McpHttpService;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\McpPkce;
+use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
 use Symfony\Component\HttpFoundation\Request;
@@ -79,6 +81,9 @@ SQL;
     private McpOAuthService $oauthService;
     private DateTimeImmutable $now;
 
+    /** post() が組み立てた注文リポジトリ（注文ツールの実行有無を検証するため保持する） */
+    private OrderRepository $orderRepository;
+
     protected function setUp(): void
     {
         $this->connection = DriverManager::getConnection(['url' => 'sqlite:///:memory:']);
@@ -89,6 +94,13 @@ SQL;
             new McpOAuthRepository($this->connection),
             fn (): DateTimeImmutable => $this->now
         );
+
+        // 注文ツールは会員 ID を受け取ってから OrderRepository を引く。
+        // 実物の executor 経由で呼ばれるので、会員 ID が HTTP 層から
+        // 実行層まで届いているかをクエリ条件で確かめられる。
+        $this->orderRepository = $this->createMock(OrderRepository::class);
+        $this->orderRepository->method('findBy')->willReturn([]);
+        $this->orderRepository->method('findOneBy')->willReturn(null);
     }
 
     /**
@@ -137,7 +149,10 @@ SQL;
 
         $controller = new McpHttpController(
             $productRepository,
-            new McpHttpService($productRepository),
+            new McpHttpService($productRepository, null, null, new ProductToolExecutor(
+                $productRepository,
+                $this->orderRepository
+            )),
             $this->createMock(RateLimitService::class),
             $shopContext,
             $accessPolicy
@@ -288,6 +303,61 @@ SQL;
         [, $request] = $this->post($this->initialize(), ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]);
 
         $this->assertFalse($request->attributes->has(McpHttpController::ATTR_OAUTH_CUSTOMER_ID));
+    }
+
+    // ------------------------------------------------------------------
+    //  注文ツール（会員 ID が無ければ実行しない）
+    // ------------------------------------------------------------------
+
+    public function testStaticTokenCannotRunOrderTool(): void
+    {
+        // 静的トークンで認証した場合、会員を特定できないので注文は 1 件も読まない
+        $this->orderRepository->expects(self::never())->method('findBy');
+        $this->orderRepository->expects(self::never())->method('findOneBy');
+
+        [$response] = $this->post(
+            $this->toolsCall('get_order_history'),
+            ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertTrue($body['result']['isError'], '会員不明の注文ツールはエラー結果で返す');
+        $payload = json_decode($body['result']['content'][0]['text'], true);
+        $this->assertStringContainsString('OAuth', $payload['error'], 'OAuth でのログインを促す');
+    }
+
+    public function testOAuthTokenReachesOrderToolWithItsCustomerId(): void
+    {
+        $this->orderRepository->expects(self::once())
+            ->method('findBy')
+            ->with(['Customer' => 42], ['order_date' => 'DESC'], 5)
+            ->willReturn([]);
+
+        [$response] = $this->post(
+            $this->toolsCall('get_order_history', ['limit' => 5]),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken(McpOAuthScopes::ORDERS_READ)]
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertArrayNotHasKey('isError', $body['result']);
+        $this->assertSame([], json_decode($body['result']['content'][0]['text'], true));
+    }
+
+    public function testOrderToolRequiresOrdersReadScope(): void
+    {
+        // catalog.read だけのトークンでは注文ツールに届かない（scope の割り当てを HTTP 層で固定）
+        $this->orderRepository->expects(self::never())->method('findBy');
+
+        [$response] = $this->post(
+            $this->toolsCall('get_order_history'),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken(McpOAuthScopes::CATALOG_READ)]
+        );
+
+        $this->assertSame(403, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertStringContainsString(McpOAuthScopes::ORDERS_READ, $body['error']['message']);
     }
 
     // ------------------------------------------------------------------

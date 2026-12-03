@@ -56,13 +56,49 @@ class McpToolScopeMapTest extends TestCase
         }
     }
 
-    public function testCurrentToolsAllRequireCatalogRead(): void
+    public function testCatalogToolsRequireCatalogReadAndOrderToolsRequireOrdersRead(): void
     {
-        $this->assertCount(7, McpToolScopeMap::all());
+        $this->assertCount(9, McpToolScopeMap::all());
+
+        $orderTools = ['get_order_history', 'get_order_detail'];
 
         foreach ($this->definedToolNames() as $name) {
-            $this->assertSame(McpOAuthScopes::CATALOG_READ, McpToolScopeMap::forTool($name), $name);
+            $expected = in_array($name, $orderTools, true)
+                ? McpOAuthScopes::ORDERS_READ
+                : McpOAuthScopes::CATALOG_READ;
+
+            $this->assertSame($expected, McpToolScopeMap::forTool($name), $name);
         }
+    }
+
+    /**
+     * ツール定義の `_meta.securitySchemes` と scope 対応表を突き合わせる。
+     *
+     * 「oauth2 と宣言しているが scope 判定は別物」「宣言は catalog.read だが
+     * 実際は注文を返す」というずれを防ぐ。両方とも McpOAuthScopes の定数を指す。
+     */
+    public function testDeclaredOAuthScopesMatchScopeMap(): void
+    {
+        $oauthTools = [];
+
+        foreach (ProductToolDefinition::all() as $definition) {
+            $schemes = $definition['security_schemes'] ?? [];
+            $types = array_column($schemes, 'type');
+
+            if (!in_array('oauth2', $types, true)) {
+                $this->assertSame(['noauth'], $types, $definition['name'] . ' は noauth か oauth2 のどちらか');
+                continue;
+            }
+
+            $oauthTools[] = $definition['name'];
+            $this->assertSame(
+                [McpToolScopeMap::forTool($definition['name'])],
+                $schemes[0]['scopes'] ?? [],
+                $definition['name'] . ' の宣言 scope が scope 対応表と一致しない'
+            );
+        }
+
+        $this->assertSame(['get_order_history', 'get_order_detail'], $oauthTools, 'OAuth を要求するのは注文系 2 ツールだけ');
     }
 
     public function testOnlyToolsCallRequiresToolScope(): void
@@ -81,7 +117,7 @@ class McpToolScopeMapTest extends TestCase
     {
         // 存在しないツールは ProductToolExecutor が実行時にエラーにする。
         // scope 判定で先回りして存在しない権限を要求しない。
-        $this->assertNull(McpToolScopeMap::forTool('get_order_history'));
+        $this->assertNull(McpToolScopeMap::forTool('delete_order'));
         $this->assertNull(McpToolScopeMap::forMethod('tools/call', 'unknown_tool'));
         $this->assertNull(McpToolScopeMap::forMethod('tools/call', null));
     }

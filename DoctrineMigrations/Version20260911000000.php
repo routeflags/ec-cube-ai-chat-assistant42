@@ -27,6 +27,8 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260911000000 extends AbstractMigration
 {
+    use PlatformDdlTrait;
+
     public function getDescription(): string
     {
         return 'Create plg_ai_chat_assistant_mcp_oauth_client table for dynamically registered MCP OAuth clients.';
@@ -34,20 +36,26 @@ final class Version20260911000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $this->addSql('CREATE TABLE IF NOT EXISTS plg_ai_chat_assistant_mcp_oauth_client ('
-            . 'id BIGINT UNSIGNED AUTO_INCREMENT NOT NULL, '
-            . 'client_id VARCHAR(255) NOT NULL, '
-            . 'redirect_uris JSON NOT NULL, '
-            . 'client_name VARCHAR(255) DEFAULT NULL, '
-            . 'created_at DATETIME NOT NULL, '
-            . 'UNIQUE INDEX uniq_mcp_oauth_client_id (client_id), '
-            . 'PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_bin` ENGINE = InnoDB');
+        $ddl = $this->ddl();
+
+        $this->apply($ddl->createTable(
+            'plg_ai_chat_assistant_mcp_oauth_client',
+            [
+                'client_id' => 'VARCHAR(255) NOT NULL',
+                'redirect_uris' => $ddl->json() . ' NOT NULL',
+                'client_name' => 'VARCHAR(255) DEFAULT NULL',
+                'created_at' => $ddl->datetime() . ' NOT NULL',
+            ],
+            uniqueIndexes: [
+                'uniq_mcp_oauth_client_id' => ['client_id'],
+            ],
+            bigintId: true,
+            collation: 'utf8mb4_bin'
+        ));
     }
 
     public function down(Schema $schema): void
     {
-        if ($schema->hasTable('plg_ai_chat_assistant_mcp_oauth_client')) {
-            $this->addSql('DROP TABLE plg_ai_chat_assistant_mcp_oauth_client');
-        }
+        $this->apply($this->ddl()->dropTable('plg_ai_chat_assistant_mcp_oauth_client'));
     }
 }
