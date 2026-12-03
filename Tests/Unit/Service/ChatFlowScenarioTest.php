@@ -173,6 +173,40 @@ SQL;
         self::assertFalse($result['matched'], '壊れた正規表現は例外にせず不一致扱い');
     }
 
+    /**
+     * 壊れた正規表現で E_WARNING を出さない（不具合 C）。
+     *
+     * PHPUnit は警告を例外に変換するため `try { preg_match() } catch` でも
+     * 見かけ上は通ってしまう。ここでは set_error_handler で警告自体を収集し、
+     * 表に出ていないことを直接確認する。
+     */
+    public function testInvalidRegexEmitsNoPhpWarning(): void
+    {
+        $this->insertScenario('/[unclosed/', 'regex', '壊れた正規表現の応答');
+
+        $warnings = [];
+        set_error_handler(
+            static function (int $severity, string $message) use (&$warnings): bool {
+                if ((error_reporting() & $severity) === 0) {
+                    return true; // @ による抑制
+                }
+                $warnings[] = $message;
+
+                return true;
+            },
+            E_WARNING | E_NOTICE | E_DEPRECATED
+        );
+
+        try {
+            $result = $this->service->matchScenario('キャンセルしたい');
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertFalse($result['matched']);
+        self::assertSame([], $warnings, 'preg_match の Compilation failed 警告を表に出さない');
+    }
+
     public function testMatchedScenarioPropagatesResponseType(): void
     {
         $this->insertScenario('返品', 'contains', '定型応答', 0, 1, 'carousel');

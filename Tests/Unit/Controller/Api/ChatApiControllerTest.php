@@ -32,6 +32,7 @@ use Plugin\AiChatAssistant42\Service\EmailHashService;
 use Plugin\AiChatAssistant42\Service\EmailReplyService;
 use Plugin\AiChatAssistant42\Service\NotificationService;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
+use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -63,6 +64,7 @@ class ChatApiControllerTest extends TestCase
     private NotificationService $notificationService;
     private ApiKeyEncryptor $apiKeyEncryptor;
     private EmailHashService $emailHashService;
+    private ProductToolExecutor $productToolExecutor;
     private Config $config;
 
     /** モデルの有効性（テストごとに差し替える） */
@@ -73,6 +75,9 @@ class ChatApiControllerTest extends TestCase
 
     /** 直近1分のセッション別リクエスト数（レート制限用） */
     private int $sessionRecentCount = 0;
+
+    /** session 集計を失敗させる（IP 側と同じフェイルセーフを検証する用） */
+    private bool $sessionCountThrows = false;
 
     /** 直近1分の IP 別リクエスト数（レート制限用） */
     private int $ipRecentCount = 0;
@@ -110,6 +115,8 @@ class ChatApiControllerTest extends TestCase
 
         $this->productRepository = $this->createMock(ProductRepository::class);
         $this->productRepository->method('getToolDefinitions')->willReturn(ProductToolDefinition::all());
+        // ツール実行は実装クラスを使う（モックにすると不具合 D4 の委譲を検証できない）
+        $this->productToolExecutor = new ProductToolExecutor($this->productRepository);
 
         $this->chatLogger = $this->createMock(ChatLogger::class);
         $this->chatLogger->method('fetchSessionHistory')->willReturn([]);
@@ -126,6 +133,10 @@ class ChatApiControllerTest extends TestCase
         $this->chatLogRepository->method('countRecentBySession')
             ->willReturnCallback(function (string $sessionId, \DateTimeImmutable $since): int {
                 $this->sessionCountCalls[] = [$sessionId, $since];
+
+                if ($this->sessionCountThrows) {
+                    throw new \RuntimeException('client_ip column does not exist');
+                }
 
                 return $this->sessionRecentCount;
             });
@@ -200,6 +211,7 @@ class ChatApiControllerTest extends TestCase
             $this->notificationService,
             $this->apiKeyEncryptor,
             $this->createMock(LoggerInterface::class),
+            $this->productToolExecutor,
             $this->chatLogRepository,
             $this->emailHashService
         );
@@ -255,8 +267,25 @@ class ChatApiControllerTest extends TestCase
      */
     private function stubAgentReply(array $result): void
     {
+        $this->stubAgentCallback(static fn (): array => $result);
+    }
+
+    /**
+     * AI エージェントの chat() の振る舞いをコールバックで差し替える。
+     *
+     * `chat()` の引数（ツール実行クロージャを含む）を受け取れるため、
+     * ツール実行経路の検証に使う。
+     *
+     * @param callable(array, callable, array): array $chat `chat($message, $tools, $toolExecutor, $history)`
+     */
+    private function stubAgentCallback(callable $chat): void
+    {
         $agent = $this->createMock(AiAgentInterface::class);
-        $agent->method('chat')->willReturn($result);
+        $agent->method('chat')->willReturnCallback(
+            static function (string $message, array $tools, callable $toolExecutor, array $history = []) use ($chat): array {
+                return $chat($message, $tools, $toolExecutor, $history);
+            }
+        );
         $this->aiAgentFactory->method('create')->willReturnCallback(
             function (
                 string $provider,
@@ -421,6 +450,28 @@ class ChatApiControllerTest extends TestCase
         self::assertSame(429, $blocked->getStatusCode(), 'IP 上限は session の 2 倍（60 で拒否）');
     }
 
+    /**
+     * session 集計が失敗しても IP 側と同じフェイルセーフでチャットを継続する。
+     *
+     * 旧実装は session 集計だけ try/catch の外にあり、`client_ip` カラムが無い
+     * 旧環境などで集計が落ちるとチャットが 500 になっていた（不具合 D2）。
+     */
+    public function testSessionRateLimitFailureDoesNotBreakChat(): void
+    {
+        $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
+        $this->sessionCountThrows = true;
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode(), '集計失敗はレート制限スキップとして扱う');
+        self::assertSame('ok', $this->decode($response)['reply']);
+        // session 集計は試行済み（スキップして IP 側へ進む）
+        self::assertCount(1, $this->sessionCountCalls);
+    }
+
     // ================================================================
     //  S13 プロバイダ障害
     // ================================================================
@@ -467,6 +518,30 @@ class ChatApiControllerTest extends TestCase
         self::assertStringContainsString('message は 2000 文字以内', $this->decode($response)['error']);
     }
 
+    /**
+     * 文字列 "0" は有効なメッセージとして受け付ける。
+     *
+     * 旧実装は empty() で判定しており、`"0"` を未入力扱いにして 400 を返していた
+     * （不具合 D1）。
+     */
+    public function testZeroStringMessageIsAccepted(): void
+    {
+        $received = null;
+        $this->stubAgentCallback(function (string $message) use (&$received): array {
+            $received = $message;
+
+            return ['reply' => 'ok', 'tools_used' => []];
+        });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => '0',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('0', $received, '文字列 "0" はそのまま AI へ渡す');
+    }
+
     // ================================================================
     //  S10 シナリオ即答（プロバイダを呼ばない）
     // ================================================================
@@ -486,6 +561,26 @@ class ChatApiControllerTest extends TestCase
         $body = $this->decode($response);
         self::assertSame('定型応答', $body['reply']);
         self::assertSame([], $body['tools_used']);
+        self::assertSame('text', $body['response_type'], 'シナリオの response_type を応答に含める（追加のみの後方互換）');
+    }
+
+    /**
+     * シナリオの response_type（例: carousel）をそのまま返す。
+     *
+     * 旧実装は reply と tools_used しか返しておらず、ウィジェットが
+     * 定型応答の表示形式を判定できなかった（不具合 D3）。
+     */
+    public function testScenarioMatchReturnsScenarioResponseType(): void
+    {
+        $this->scenarioResult = ['matched' => true, 'response' => '商品一覧', 'response_type' => 'carousel'];
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'おすすめは？',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame('carousel', $this->decode($response)['response_type']);
     }
 
     // ================================================================
@@ -538,6 +633,39 @@ class ChatApiControllerTest extends TestCase
         self::assertSame(['search_products'], $logged['tools_used']);
         self::assertSame(10, $logged['token_input']);
         self::assertSame(5, $logged['token_output']);
+    }
+
+    /**
+     * AI に渡すツール実行クロージャが ProductToolExecutor に委譲する。
+     *
+     * 旧実装は非推奨の `ProductRepository::executeTool()` を直接呼んでいた（不具合 D4）。
+     * 委譲先が変わってもツール結果が AI にそのまま渡ることを固定する。
+     */
+    public function testToolExecutorIsDelegatedToProductToolExecutor(): void
+    {
+        $detail = ['id' => 7, 'name' => 'テスト商品', 'classes' => [], 'stock' => []];
+        $this->productRepository->expects(self::once())
+            ->method('getDetail')
+            ->with(7)
+            ->willReturn($detail);
+        // 非推奨の直呼びが残っていないこと
+        $this->productRepository->expects(self::never())->method('executeTool');
+
+        $received = null;
+        $this->stubAgentCallback(function (string $message, array $tools, callable $toolExecutor) use (&$received): array {
+            $received = $toolExecutor('get_product_detail', ['product_id' => 7]);
+
+            return ['reply' => '商品の詳細です', 'tools_used' => ['get_product_detail']];
+        });
+
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => '7 番の商品は？',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame($detail, $received, 'ツール結果は加工されずに AI へ渡る');
+        self::assertSame(['get_product_detail'], $this->decode($response)['tools_used']);
     }
 
     // ================================================================
@@ -684,18 +812,12 @@ class ChatApiControllerTest extends TestCase
     }
 
     /**
-     * version 1 の汎用 UUID は再発行されず送信値がそのまま使われる。
+     * version 1 の UUID は v4 ではないため、新規 v4 に再発行される。
      *
-     * レビュー指摘の期待は「v4 以外は新規 v4 に再発行」だったが、現行の
-     * normalizeSessionId() の汎用 UUID フォールバック（ChatApiController.php:256-262）は
-     * version/variant を見ないため実際は素通しになる（不具合 E として報告）。
-     * 本テストは現行挙動を固定し、v4 強制に修正されたら失敗する（=修正検知）。
-     *
-     * @group known-bug
-     *
-     * @see 不具合 E: normalizeSessionId の汎用 UUID フォールバックが version/variant を見ない
+     * 旧実装の汎用 UUID フォールバック（normalizeSessionId）は version/variant を
+     * 見ずに素通ししていた（不具合 E）。
      */
-    public function testGenericUuidWithWrongVersionIsAcceptedByLegacyFallback(): void
+    public function testNonV4UuidIsRegenerated(): void
     {
         $this->stubAgentReply(['reply' => '了解しました', 'tools_used' => []]);
 
@@ -713,7 +835,33 @@ class ChatApiControllerTest extends TestCase
         ]));
 
         self::assertSame(200, $response->getStatusCode());
-        self::assertSame($sent, $logged['session_id'], '現行実装は汎用 UUID を素通しする');
-        self::assertDoesNotMatchRegularExpression(self::UUID_V4_PATTERN, $logged['session_id']);
+        self::assertIsArray($logged);
+        self::assertNotSame($sent, $logged['session_id'], 'v1 の UUID は再利用しない');
+        self::assertMatchesRegularExpression(self::UUID_V4_PATTERN, $logged['session_id']);
+    }
+
+    /**
+     * variant が v4 の許容値（8/9/a/b）でない UUID も再発行される。
+     */
+    public function testUuidWithWrongVariantIsRegenerated(): void
+    {
+        $this->stubAgentReply(['reply' => '了解しました', 'tools_used' => []]);
+
+        $sent = '11111111-1111-4111-c111-111111111111';
+        $logged = null;
+        $this->chatLogger->expects(self::once())
+            ->method('log')
+            ->willReturnCallback(static function (array $data) use (&$logged): void {
+                $logged = $data;
+            });
+
+        $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => $sent,
+        ]));
+
+        self::assertIsArray($logged);
+        self::assertNotSame($sent, $logged['session_id']);
+        self::assertMatchesRegularExpression(self::UUID_V4_PATTERN, $logged['session_id']);
     }
 }

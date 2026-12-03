@@ -35,12 +35,16 @@ class ChatFlowService
         private ?LoggerInterface $logger = null,
         private ?ShopContextService $shopContextService = null,
         private ?\Symfony\Component\HttpFoundation\RequestStack $requestStack = null,
+        private ?AccessRuleService $accessRuleService = null,
     ) {
         $this->textExtractor ??= new TwigPlainTextExtractor();
     }
 
     /**
      * アクセス制限をチェックし、許可されているか判定する。
+     *
+     * ルールの評価（IP・時間帯・禁止キーワードと `action` の意味論）は
+     * AccessRuleService を正本とし、本クラスは接続元 IP の解決と委譲のみを行う。
      *
      * @SuppressWarnings(PHPMD.Superglobals)
      * @return array{allowed: bool, reason?: string}
@@ -49,124 +53,32 @@ class ChatFlowService
     {
         // $sessionId は監査ログと将来のセッション紐づけのためにログへ記録する
         $this->logger?->debug('checkAccessRules', ['sessionId' => $sessionId, 'messageLength' => mb_strlen($userMessage)]);
-        $conn = $this->entityManager->getConnection();
 
-        // アクティブなルールを取得
-        $rules = $conn->fetchAllAssociative(
-            'SELECT rule_type, rule_value FROM plg_ai_chat_assistant_access_rule WHERE is_active = 1'
-        );
+        if ($this->accessRuleService === null) {
+            // 本番の DI では必ず注入される。手動組み立て時に黙って制御を落とさないよう警告を残す。
+            $this->logger?->warning('AccessRuleService が未注入のためアクセスルールの評価をスキップしました');
 
-        if (empty($rules)) {
             return ['allowed' => true];
         }
 
-        $clientIp = $this->requestStack?->getCurrentRequest()?->getClientIp() ?? ($_SERVER['REMOTE_ADDR'] ?? '');
-        $lowerMessage = mb_strtolower($userMessage);
-
-        foreach ($rules as $rule) {
-            $result = $this->evaluateRule($rule['rule_type'], $rule['rule_value'], $clientIp, $lowerMessage);
-            if ($result !== null) {
-                return $result;
-            }
-        }
-
-        return ['allowed' => true];
+        return $this->accessRuleService->checkRequest($this->resolveClientIp(), $userMessage);
     }
 
     /**
-     * 単一のルールを評価し、ブロック判定なら配列を返す。
-     * 許可なら null を返す。
-     */
-    private function evaluateRule(string $type, string $value, string $clientIp, string $lowerMessage): ?array
-    {
-        return match ($type) {
-            'ip' => $this->evaluateIpRule($value, $clientIp),
-            'time' => $this->evaluateTimeRule($value),
-            'block_keyword' => $this->evaluateKeywordRule($value, $lowerMessage),
-            default => null,
-        };
-    }
-
-    private function evaluateIpRule(string $pattern, string $clientIp): ?array
-    {
-        if ($clientIp === '') {
-            return null;
-        }
-
-        $escaped = preg_quote($pattern, '/');
-        $regex = '/^' . str_replace('\\*', '.*', $escaped) . '$/';
-
-        if (preg_match($regex, $clientIp)) {
-            return ['allowed' => false, 'reason' => 'IP アドレスがブロックされています。'];
-        }
-
-        return null;
-    }
-
-    private function evaluateTimeRule(string $value): ?array
-    {
-        if ($this->isTimeBlocked($value)) {
-            return ['allowed' => false, 'reason' => 'サービス提供時間外です。'];
-        }
-
-        return null;
-    }
-
-    private function evaluateKeywordRule(string $value, string $lowerMessage): ?array
-    {
-        if ($lowerMessage === '') {
-            return null;
-        }
-
-        $keywords = array_map('trim', explode(',', $value));
-        foreach ($keywords as $keyword) {
-            if ($keyword !== '' && mb_strpos($lowerMessage, mb_strtolower($keyword)) !== false) {
-                return ['allowed' => false, 'reason' => '入力された内容に使用できないキーワードが含まれています。'];
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * 時間帯ブロック判定（日跨ぎ対応）。
+     * 接続元 IP を解決する（trusted_proxies 考慮の Request を優先）。
      *
-     * @param string $ruleValue "HH:MM-HH:MM" 形式（例: "22:00-06:00"）
+     * @SuppressWarnings(PHPMD.Superglobals)
      */
-    private function isTimeBlocked(string $ruleValue): bool
+    private function resolveClientIp(): string
     {
-        if (!str_contains($ruleValue, '-')) {
-            return false;
-        }
-
-        [$startStr, $endStr] = explode('-', $ruleValue, 2);
-        $startMinutes = $this->timeToMinutes($startStr);
-        $endMinutes = $this->timeToMinutes($endStr);
-        $now = (int) date('Gi');
-        $currentMinutes = (int) floor($now / 100) * 60 + ($now % 100);
-
-        if ($startMinutes <= $endMinutes) {
-            // 同日内 (例: 09:00-18:00)
-            return $currentMinutes >= $startMinutes && $currentMinutes <= $endMinutes;
-        }
-
-        // 日をまたぐ (例: 22:00-06:00)
-        return $currentMinutes >= $startMinutes || $currentMinutes <= $endMinutes;
-    }
-
-    /**
-     * "HH:MM" 形式を分単位に変換する。
-     */
-    private function timeToMinutes(string $time): int
-    {
-        [$hour, $minute] = array_map('intval', explode(':', trim($time)));
-
-        return $hour * 60 + $minute;
+        return $this->requestStack?->getCurrentRequest()?->getClientIp()
+            ?? ($_SERVER['REMOTE_ADDR'] ?? '');
     }
 
     /**
      * シナリオをマッチングし、一致したものがあれば返す。
      *
+     * @SuppressWarnings(PHPMD.StaticAccess)
      * @return array{matched: bool, response?: string, response_type?: string}
      */
     public function matchScenario(string $userMessage): array
@@ -191,7 +103,7 @@ class ChatFlowService
                     $matched = mb_strpos(mb_strtolower($userMessage), mb_strtolower($scenario['trigger_keyword'])) !== false;
                     break;
                 case 'regex':
-                    $matched = $this->matchesRegex($scenario['trigger_keyword'], $userMessage);
+                    $matched = RegexMatcher::matches($scenario['trigger_keyword'], $userMessage);
                     break;
             }
 
@@ -330,16 +242,5 @@ class ChatFlowService
         }
 
         return $basePrompt . $combinedContext;
-    }
-
-    private function matchesRegex(string $pattern, string $input): bool
-    {
-        try {
-            $result = preg_match($pattern, $input);
-        } catch (\Throwable $e) {
-            return false;
-        }
-
-        return $result === 1;
     }
 }

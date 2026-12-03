@@ -36,10 +36,10 @@ DB 依存の検証は含まれない。
 | S7 | 複数ターンの文脈（履歴） | `AiAgentToolLoopTest::testHistoryIsPrependedBeforeNewMessage` |
 | S8 | タグ検索 | `ProductToolExecutorTest::testGetTagsReturnsIdNameRows` / `::testSearchByTagDispatchesTagIdAndLimit` / `::testSearchByTagWithoutTagIdReturnsGuidanceInsteadOfThrowing` / `AiAgentToolLoopTest::testTagSearchToolIsCalledWithTagId` |
 | S9 | ナレッジベース / FAQ | `ChatFlowScenarioTest::testKnowledgeOnlyModeWithoutKnowledgeInstructsNotToGuess` / `::testKnowledgeIsInjectedWithCategoryAndTitle` / `::testInactiveKnowledgeIsNotInjected` |
-| S10 | 定型シナリオ（即答） | `ChatFlowScenarioTest::testExactScenarioMatchesOnlyExactInput` / `::testContainsScenarioMatchesSubstring` / `::testRegexScenarioMatchesPattern` / `::testHigherPriorityScenarioWins` / `::testInactiveScenarioIsIgnored` / `::testInvalidRegexIsTreatedAsNoMatch` / `::testMatchedScenarioPropagatesResponseType` / `ChatApiControllerTest::testScenarioMatchShortCircuitsProvider` |
+| S10 | 定型シナリオ（即答） | `ChatFlowScenarioTest::testExactScenarioMatchesOnlyExactInput` / `::testContainsScenarioMatchesSubstring` / `::testRegexScenarioMatchesPattern` / `::testHigherPriorityScenarioWins` / `::testInactiveScenarioIsIgnored` / `::testInvalidRegexIsTreatedAsNoMatch` / `::testInvalidRegexEmitsNoPhpWarning` / `::testMatchedScenarioPropagatesResponseType` / `ChatApiControllerTest::testScenarioMatchShortCircuitsProvider` / `::testScenarioMatchReturnsScenarioResponseType` |
 | S11 | 曖昧な質問（AI に委譲） | `ChatFlowScenarioTest::testAmbiguousQuestionDoesNotMatchScenario`（＋ `::testKnowledgeOnlyModeWithoutKnowledgeInstructsNotToGuess` で断定禁止を補強） |
 | S12 | メール返信依頼 | `ChatApiControllerTest::testEmailReplyRequestStoresHashedAddressAndNotifies` / `::testEmailReplyRequestReturns404WhenNoLogMatches` / `::testEmailReplyRequestReturns400ForInvalidEmail` / `::testEmailReplyRateLimitReturns429` / `::testEmailReplySucceedsEvenWhenMailerFails` |
-| S13 | 無効・未設定・障害時の応答 | `ChatApiControllerTest::testDisabledConfigReturns403` / `::testAccessRuleBlockReturns403` / `::testMissingApiKeyReturns400` / `::testInvalidModelReturns400` / `::testSessionRateLimitReturns429` / `::testSessionRateLimitMessageIsTagged` / `::testIpRateLimitReturns429` / `::testIpRateLimitIsTwiceSessionLimit` / `::testProviderFailureReturns500AndLogsError` / `::testMissingMessageReturns400` / `::testTooLongMessageReturns400` |
+| S13 | 無効・未設定・障害時の応答 | `ChatApiControllerTest::testDisabledConfigReturns403` / `::testAccessRuleBlockReturns403` / `::testMissingApiKeyReturns400` / `::testInvalidModelReturns400` / `::testSessionRateLimitReturns429` / `::testSessionRateLimitMessageIsTagged` / `::testSessionRateLimitFailureDoesNotBreakChat` / `::testIpRateLimitReturns429` / `::testIpRateLimitIsTwiceSessionLimit` / `::testProviderFailureReturns500AndLogsError` / `::testMissingMessageReturns400` / `::testZeroStringMessageIsAccepted` / `::testTooLongMessageReturns400` |
 
 ### シナリオ番号に紐づかないが同じ層で固定しているテスト
 
@@ -49,28 +49,41 @@ DB 依存の検証は含まれない。
 | ツール実行失敗でターンが死なない | `AiAgentToolLoopTest::testToolExecutionFailureKeepsTurnAlive` |
 | 不正 `session_id` の UUID v4 再発行（'abc'） | `ChatApiControllerTest::testInvalidSessionIdIsRegenerated` |
 | ハイフン無し 32 hex の正規化 | `ChatApiControllerTest::testSessionIdWithoutHyphensIsNormalized` |
-| 汎用 UUID（version 1）の現行素通し挙動（不具合 E） | `ChatApiControllerTest::testGenericUuidWithWrongVersionIsAcceptedByLegacyFallback` |
-| アクセスルール deny 経路（キーワード / IP / 無効行） | `ChatFlowAccessRuleTest::testNoActiveRulesAllows` / `::testDenyBlockKeywordRuleBlocks` / `::testInactiveRuleIsIgnored` / `::testIpWildcardRuleBlocks` |
+| v4 以外の UUID は再発行（不具合 E） | `ChatApiControllerTest::testNonV4UuidIsRegenerated`（version 1）/ `::testUuidWithWrongVariantIsRegenerated`（variant `c`） |
+| アクセスルールの `action` 意味論（不具合 A） | `ChatFlowAccessRuleTest::testAllowRuleDoesNotBlock` / `::testAllowRuleDoesNotOverrideDeny` / `::testThrottleRuleAllowsRequestAndIsLogged` / `AccessRuleServiceTest`（既存 8 件） |
+| アクセスルールの deny 経路（キーワード / IP / 無効行 / IP 不明） | `ChatFlowAccessRuleTest::testNoActiveRulesAllows` / `::testDenyBlockKeywordRuleBlocks` / `::testInactiveRuleIsIgnored` / `::testIpWildcardRuleBlocks` / `::testIpRuleIsSkippedWhenClientIpIsUnknown` |
+| 必須引数の一元検証（不具合 B） | `ProductToolExecutorTest::testRequiredArgumentsComeFromToolDefinition`（dataProvider 4 件）/ `::testGetProductDetailWithoutProductIdReturnsError` / `::testGetProductDetailWithNullProductIdReturnsError` / `::testGetStockWithoutProductIdReturnsError` / `::testGetCategoryProductsWithoutCategoryIdReturnsError` / `::testMissingRequiredArgumentEmitsNoPhpWarning` |
+| MCP 経由のエラー表現（不具合 B） | `McpHttpServiceTest::testMissingRequiredArgumentIsReportedAsMcpError` / `::testSuccessfulToolCallIsNotMarkedAsError` / `::testThrowingToolCallIsReportedAsMcpError` |
+| 壊れた正規表現で E_WARNING を出さない（不具合 C） | `RegexMatcherTest::testBrokenPatternEmitsNoPhpWarning` / `ChatFlowScenarioTest::testInvalidRegexEmitsNoPhpWarning` / `ScenarioRepositoryTest::testBrokenRegexEmitsNoPhpWarning` |
+| アクセスルールの一致判定（IP / キーワード） | `AccessRuleRepositoryTest::testIpRuleMatchesExactOrTrailingWildcard` / `::testKeywordRuleMatchesAnyCommaSeparatedKeywordCaseInsensitively` / `::testInactiveRuleIsNotReturned` / `::testUnknownRuleTypeNeverMatches` |
+| `ScenarioRepository` の trigger_type 判定（不具合 C） | `ScenarioRepositoryTest::testExactAndContainsAndRegexAreEvaluated` / `::testBrokenRegexIsTreatedAsNoMatch` |
+| ツール実行の `ProductToolExecutor` 委譲（不具合 D4） | `ChatApiControllerTest::testToolExecutorIsDelegatedToProductToolExecutor` |
 | プロンプトの根拠限定指示 | `ChatFlowScenarioTest::testSystemPromptRestrictsSourcesToProductsAndKnowledge` |
 
-### 追加したファイル
+### 追加・更新したファイル
 
 | ファイル | 件数 | 検証対象 |
 |---|---|---|
-| `Tests/Unit/Service/ProductToolExecutorTest.php` | 15 | ツール名→リポジトリメソッドのディスパッチ（既定値・型変換）、結果の無加工返却、空コレクションの保持、ツール定義の税抜・規格注記 |
-| `Tests/Unit/Service/AiAgentToolLoopTest.php` | 8 | ツールループ（`tool_calls` → `role=tool` 再送 → 最終回答）、履歴前置、ツール失敗時の継続、空コレクションの伝搬 |
-| `Tests/Unit/Service/ChatFlowScenarioTest.php` | 12 | `matchScenario`（exact / contains / regex / priority / `is_active` / 壊れた正規表現）、ナレッジ注入と knowledge_only の制約、根拠限定プロンプト |
-| `Tests/Unit/Service/ChatFlowAccessRuleTest.php` | 4 | `checkAccessRules` の deny 経路（block_keyword / ip ワイルドカード / `is_active=0`） |
-| `Tests/Unit/Controller/Api/ChatApiControllerTest.php` | 21 | HTTP ステータス（403 / 429 / 400 / 500 / 200）、共同作業者への引数、シナリオ即答、メール返信依頼、セッション ID 正規化 |
+| `Tests/Unit/Service/ProductToolExecutorTest.php` | 24 | ツール名→リポジトリメソッドのディスパッチ（既定値・型変換）、結果の無加工返却、空コレクションの保持、ツール定義の税抜・規格注記、`input_schema.required` を正本とする必須引数検証（警告を出さない） |
+| `Tests/Unit/Service/AiAgentToolLoopTest.php` | 8 | ツールループ（`tool_calls` → `role=tool` 再送 → 最終回答）、履歴前置、ツール失敗時の継続、空コレクションの伝播 |
+| `Tests/Unit/Service/ChatFlowScenarioTest.php` | 13 | `matchScenario`（exact / contains / regex / priority / `is_active` / 壊れた正規表現）、ナレッジ注入と knowledge_only の制約、根拠限定プロンプト |
+| `Tests/Unit/Service/ChatFlowAccessRuleTest.php` | 8 | `checkAccessRules` が `AccessRuleService` に委譲し、`action`（deny / throttle / allow）を尊重すること |
+| `Tests/Unit/Service/RegexMatcherTest.php` | 3 | 壊れた正規表現を警告なしで不一致扱いにする共通規則 |
+| `Tests/Unit/Repository/ScenarioRepositoryTest.php` | 3 | `findMatching` の exact / contains / regex 判定と、壊れた正規表現の警告なし不一致 |
+| `Tests/Unit/Repository/AccessRuleRepositoryTest.php` | 4 | アクセスルールの一致判定（IP の完全一致/末尾 `.*`、キーワードのカンマ区切り包含、`is_active`） |
+| `Tests/Unit/Service/McpHttpServiceTest.php` | 15 | 表示名の解決、ツールカタログ、プロトコル交渉に加え、`tools/call` の `isError` 表現 |
+| `Tests/Unit/Controller/Api/ChatApiControllerTest.php` | 26 | HTTP ステータス（403 / 429 / 400 / 500 / 200）、共同作業者への引数、シナリオ即答（`response_type`）、メール返信依頼、セッション ID 正規化、ツール実行の委譲 |
 
-合計 **60 テスト**（`Tests/Unit` 全体は 241 → 301）。
+不具合 A〜E の修正で追加したテストは **33 件**（既存 1 件を新しい仕様の検証に置き換え）。
+`Tests/Unit` 全体は **301 → 333 件**。
 
 `Tests/Stubs/Eccube/Controller/AbstractController.php` には Symfony 6.4 `AbstractController::json` と
 同一シグネチャの `json()` を追加している（EC-CUBE 4.2 は `json()` を定義しないため、スタブは
-Symfony 側に合わせる）。プロダクションコードは変更していない。
+Symfony 側に合わせる）。
 
 > 計画書 `Documents/plans/dev/chat-usecase-tests.md` は `/Documents/plans` が gitignore 対象のため
-> **未追跡の作業記録**です。成果物の対応表は本 README を正本とします。
+> **未追跡の作業記録**です。成果物の対応表は本 README を正本とし、既知不具合の恒久記録は
+> `Documents/KNOWN_ISSUES.md` に置きます。
 
 ## 3. 未カバー・間接カバーの理由
 
@@ -79,9 +92,9 @@ Symfony 側に合わせる）。プロダクションコードは変更してい
 | S4「断言しない」という AI の語彙判断そのもの | 間接カバー | モデルの自然言語判断は呼び出し側で決定的に検証できない。ツール結果の欠損が空配列（`[]`）のまま AI に渡ること（`AiAgentToolLoopTest::testComparisonPreservesEmptyCollectionsInToolResult`）と、システムプロンプトが根拠を商品情報・ナレッジに限定していること（`ChatFlowScenarioTest::testSystemPromptRestrictsSourcesToProductsAndKnowledge`）で担保する |
 | S11「AI に委譲する」ことの実挙動 | 間接カバー | 委譲=シナリオ非マッチの場合に `response` キーが無いことまでを検証する。その後の AI 応答内容はプロバイダ次第なので対象外 |
 | S9 「ナレッジに無いのに断定しない」実応答 | 間接カバー | プロンプトに「該当する情報がございません」「メールにてお問い合わせ」が入ること（`ChatFlowScenarioTest::testKnowledgeOnlyModeWithoutKnowledgeInstructsNotToGuess`）と、根拠を商品情報・ナレッジに限定する指示が入ること（`ChatFlowScenarioTest::testSystemPromptRestrictsSourcesToProductsAndKnowledge`）までを検証する |
-| `checkAccessRules` の deny 経路 | 一部カバー | `ChatFlowAccessRuleTest` で deny/inactive の 3 件（`testDenyBlockKeywordRuleBlocks` / `testIpWildcardRuleBlocks` / `testInactiveRuleIsIgnored`）＋ルール無し許可 1 件（`testNoActiveRulesAllows`）を固定。`action` 列（`allow`/`throttle`）は現行実装が参照しておらず、**未カバー**（不具合 A として別途報告） |
+| `checkAccessRules` の時間帯（time）ルール、および `findBy` の実 SQL 実行 | 一部カバー | 一致判定（IP ワイルドカード・キーワード包含）は `AccessRuleRepositoryTest` でリポジトリ層として固定する。ただし Doctrine のクエリ（`findBy`）はモックし、時間帯判定は `date('Gi')` 依存のため Unit 対象外。実 DB での SQL 実行は EC-CUBE 実環境（Functional / 手動）で確認する |
 | 実 DB における SQL 方言差（`Tests/Matrix`） | 対象外 | `make test-matrix` の責務。Unit では SQLite in-memory のみ |
-| `emailReplyRequest` のレート制限（1 時間 10 件） | 一部カバー | `ChatApiControllerTest::testEmailReplyRateLimitReturns429` で **session 上限**（10 件）と、上限超過時に保存も通知も行わないことを固定。**IP 単位の上限（`ChatApiController.php:344-357`）は未カバー** |
+| `emailReplyRequest` のレート制限（1 時間 10 件） | 一部カバー | `ChatApiControllerTest::testEmailReplyRateLimitReturns429` で **session 上限**（10 件）と、上限超過時に保存も通知も行わないことを固定。**IP 単位の上限（`ChatApiController::enforceEmailReplyRateLimit()` の IP 集計）は未カバー** |
 | 管理画面（ナレッジ / シナリオ / 通知の CRUD） | 対象外 | `Tests/Unit/Controller/Admin/*` の既存テストが担う |
 | `Tests/Functional/Controller/Api/ChatApiControllerTest.php` との関係 | 重複しない | Functional 側は EC-CUBE フルスタック（カーネル・DB）前提で `vendor/bin/phpunit Tests/Unit` では実行されない。Unit 側は各分岐のステータスコードを固定する（分岐の優先順位そのものはテストしていない） |
 | `Tests/Functional/Repository/ProductRepositoryTest.php` の `executeTool` ルーティング | 重複しない | Functional 側は実 DB で各ツールの結果形を確認する。Unit 側はリポジトリをモックし、引数・既定値・型変換と無加工返却の契約を固定する |

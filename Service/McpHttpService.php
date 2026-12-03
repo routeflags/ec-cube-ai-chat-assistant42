@@ -169,6 +169,9 @@ class McpHttpService
      * tools/call リクエストに応答する配列を返す。
      *
      * 監査ログを記録する（失敗しても本処理に影響させない）。
+     * ツール実行が例外を投げた場合だけでなく、ツールが `error` キーを含む
+     * 結果（必須引数の不足など）を返した場合も `isError: true` とする。
+     * 呼び出し側 AI が「成功した応答の中身がエラー」と取り違えないようにするため。
      *
      * @param array       $request   JSON-RPC リクエスト配列
      * @param mixed       $id        JSON-RPC リクエスト ID
@@ -189,22 +192,9 @@ class McpHttpService
         $startedAt = (int) (microtime(true) * 1000);
         try {
             $result = $this->productRepository->executeTool($toolName, $toolArgs);
-            $this->recordAudit((string) $toolName, 'ok', null, $startedAt, $clientIp);
-
-            return [
-                'jsonrpc' => '2.0',
-                'id' => $id,
-                'result' => [
-                    'content' => [
-                        [
-                            'type' => 'text',
-                            'text' => json_encode($result, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT),
-                        ],
-                    ],
-                ],
-            ];
         } catch (\Throwable $e) {
             $this->recordAudit((string) $toolName, 'error', get_class($e), $startedAt, $clientIp);
+
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
@@ -219,6 +209,33 @@ class McpHttpService
                 ],
             ];
         }
+
+        $isError = is_array($result) && array_key_exists('error', $result);
+        $this->recordAudit(
+            (string) $toolName,
+            $isError ? 'error' : 'ok',
+            $isError ? 'ToolError' : null,
+            $startedAt,
+            $clientIp
+        );
+
+        $response = [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'result' => [
+                'content' => [
+                    [
+                        'type' => 'text',
+                        'text' => json_encode($result, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT),
+                    ],
+                ],
+            ],
+        ];
+        if ($isError) {
+            $response['result']['isError'] = true;
+        }
+
+        return $response;
     }
 
     /**

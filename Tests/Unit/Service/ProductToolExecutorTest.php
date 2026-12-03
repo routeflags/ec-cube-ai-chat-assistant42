@@ -303,6 +303,93 @@ class ProductToolExecutorTest extends TestCase
     }
 
     // ================================================================
+    //  B: 必須引数の欠落（input_schema.required を正本とする一元検証）
+    // ================================================================
+
+    public function testGetProductDetailWithoutProductIdReturnsError(): void
+    {
+        $this->repository->expects(self::never())->method('getDetail');
+
+        $result = $this->executor->execute('get_product_detail', []);
+
+        self::assertSame(['error' => 'product_id is required.'], $result);
+    }
+
+    public function testGetProductDetailWithNullProductIdReturnsError(): void
+    {
+        $this->repository->expects(self::never())->method('getDetail');
+
+        $result = $this->executor->execute('get_product_detail', ['product_id' => null]);
+
+        self::assertSame(['error' => 'product_id is required.'], $result, 'null は「未指定」として扱い、0 番商品に落とさない');
+    }
+
+    public function testGetStockWithoutProductIdReturnsError(): void
+    {
+        $this->repository->expects(self::never())->method('getStock');
+
+        self::assertSame(['error' => 'product_id is required.'], $this->executor->execute('get_stock', []));
+    }
+
+    public function testGetCategoryProductsWithoutCategoryIdReturnsError(): void
+    {
+        $this->repository->expects(self::never())->method('getCategoryProducts');
+
+        self::assertSame(['error' => 'category_id is required.'], $this->executor->execute('get_category_products', []));
+    }
+
+    /**
+     * 必須引数の正本はツール定義側にあることを固定する。
+     *
+     * ツールを追加して `input_schema.required` を書けば、executor 側に
+     * 個別ガードを足さなくても検証される（実装の非対称を再発させない）。
+     *
+     * @return iterable<string, array{0: string, 1: string[]}>
+     */
+    public function provideToolsWithRequiredArguments(): iterable
+    {
+        foreach (ProductToolDefinition::all() as $definition) {
+            $required = $definition['input_schema']['required'] ?? [];
+            if ($required !== []) {
+                yield $definition['name'] => [$definition['name'], $required];
+            }
+        }
+    }
+
+    /**
+     * @dataProvider provideToolsWithRequiredArguments
+     * @param string[] $required
+     */
+    public function testRequiredArgumentsComeFromToolDefinition(string $name, array $required): void
+    {
+        $executor = new ProductToolExecutor($this->createMock(ProductRepository::class));
+
+        $result = $executor->execute($name, []);
+
+        self::assertArrayHasKey('error', $result, $name . ' は必須引数無しで実行しない');
+        foreach ($required as $key) {
+            self::assertStringContainsString($key . ' is required', $result['error'], $name . ' の必須引数 ' . $key);
+        }
+    }
+
+    /**
+     * 必須引数不足で PHP の警告（Undefined array key）を出さない。
+     *
+     * PHPUnit の警告変換に頼らず、set_error_handler で収集して検証する。
+     */
+    public function testMissingRequiredArgumentEmitsNoPhpWarning(): void
+    {
+        $warnings = $this->collectWarnings(function (): void {
+            $this->executor->execute('get_product_detail', []);
+            $this->executor->execute('get_stock', []);
+            $this->executor->execute('get_category_products', []);
+            $this->executor->execute('search_by_tag', []);
+        });
+
+        self::assertSame([], $warnings, '未定義キーの参照で E_WARNING を出さない');
+    }
+
+    // ================================================================
     //  S5 価格は税抜であることの明記
     // ================================================================
 
@@ -338,5 +425,39 @@ class ProductToolExecutorTest extends TestCase
         }
 
         self::assertStringContainsString('規格', $descriptions['get_stock'], '在庫は規格（product_class）単位であることに言及する');
+    }
+
+    // ================================================================
+    //  Helper
+    // ================================================================
+
+    /**
+     * コールバック実行中の E_WARNING を集める（@ による抑制分は対象外）。
+     *
+     * @return string[]
+     */
+    private function collectWarnings(callable $callback): array
+    {
+        $warnings = [];
+        set_error_handler(
+            static function (int $severity, string $message) use (&$warnings): bool {
+                if ((error_reporting() & $severity) === 0) {
+                    // @ で抑止されているものは「警告を出していない」扱い
+                    return true;
+                }
+                $warnings[] = $message;
+
+                return true;
+            },
+            E_WARNING | E_NOTICE | E_DEPRECATED
+        );
+
+        try {
+            $callback();
+        } finally {
+            restore_error_handler();
+        }
+
+        return $warnings;
     }
 }

@@ -19,6 +19,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 use Plugin\AiChatAssistant42\Entity\Scenario;
+use Plugin\AiChatAssistant42\Service\RegexMatcher;
 use Eccube\Repository\AbstractRepository;
 
 /**
@@ -80,6 +81,8 @@ class ScenarioRepository extends AbstractRepository
      * regex — 正規表現マッチ
      *
      * マッチ順は priority DESC。
+     *
+     * @SuppressWarnings(PHPMD.StaticAccess)
      */
     public function findMatching(string $input): array
     {
@@ -91,7 +94,7 @@ class ScenarioRepository extends AbstractRepository
             $isMatch = match ($scenario->getTriggerType()) {
                 'exact' => mb_strtolower($input) === mb_strtolower($pattern),
                 'contains' => mb_strpos(mb_strtolower($input), mb_strtolower($pattern)) !== false,
-                'regex' => $this->matchesRegex($pattern, $input),
+                'regex' => RegexMatcher::matches($pattern, $input),
                 default => false,
             };
 
@@ -129,17 +132,5 @@ class ScenarioRepository extends AbstractRepository
     {
         $this->entityManager->remove($entity);
         $this->entityManager->flush();
-    }
-
-    private function matchesRegex(string $pattern, string $input): bool
-    {
-        // 不正な正規表現は false 扱い（@ を使わず try/catch で握りつぶし意図を明示）
-        try {
-            $result = preg_match($pattern, $input);
-        } catch (\Throwable $e) {
-            return false;
-        }
-
-        return $result === 1;
     }
 }

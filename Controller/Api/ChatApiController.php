@@ -31,6 +31,7 @@ use Plugin\AiChatAssistant42\Service\EmailHashService;
 use Plugin\AiChatAssistant42\Service\EmailReplyService;
 use Plugin\AiChatAssistant42\Service\NotificationService;
 use Plugin\AiChatAssistant42\Service\PageContextService;
+use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -66,6 +67,7 @@ class ChatApiController extends AbstractController
         private NotificationService $notificationService,
         private ApiKeyEncryptor $apiKeyEncryptor,
         private LoggerInterface $logger,
+        private ProductToolExecutor $productToolExecutor,
         private ?ChatLogRepository $chatLogRepository = null,
         private ?EmailHashService $emailHashService = null,
         private ?PageContextService $pageContextService = null,
@@ -157,6 +159,8 @@ class ChatApiController extends AbstractController
                 'success' => true,
                 'reply' => $scenarioMatch['response'],
                 'tools_used' => [],
+                // シナリオの response_type（text / carousel 等）をそのまま返す（追加のみの後方互換）
+                'response_type' => $scenarioMatch['response_type'] ?? 'text',
             ]);
         }
 
@@ -197,14 +201,16 @@ class ChatApiController extends AbstractController
     private function parseChatRequest(Request $request): array|JsonResponse
     {
         $data = json_decode($request->getContent(), true);
-        if (!is_array($data) || empty($data['message'])) {
+        // empty() は "0" も空扱いするため、未設定・空文字を明示的に判定する
+        $rawMessage = is_array($data) ? ($data['message'] ?? null) : null;
+        if (!is_scalar($rawMessage) || (string) $rawMessage === '') {
             return $this->json([
                 'success' => false,
                 'error' => 'message フィールドは必須です。',
             ], 400);
         }
 
-        $message = (string) $data['message'];
+        $message = (string) $rawMessage;
         if (mb_strlen($message) > self::MAX_MESSAGE_LENGTH) {
             return $this->json([
                 'success' => false,
@@ -253,15 +259,8 @@ class ChatApiController extends AbstractController
             );
         }
 
-        // 汎用 UUID 形式（36文字、hex とハイフンのみ）も許容 — loose check for legacy
-        if (preg_match('/^[0-9a-f\-]{36}$/i', $candidate) === 1 && substr_count($candidate, '-') === 4) {
-            // 位置が正しいか再チェック（8-4-4-4-12）
-            if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $candidate) === 1) {
-                return strtolower($candidate);
-            }
-        }
-
-        // 不正形式 → 警告を残しつつ新規 UUID を発行（Medium: 所有権検証はログのみ）
+        // 不正形式（旧 UUID v1 など version/variant が v4 でないものも含む）→
+        // 警告を残しつつ新規 UUID v4 を発行する（Medium: 所有権検証はログのみ）
         $this->logger->info('Invalid session_id format, generated new UUID', [
             'provided' => substr($candidate, 0, 32),
         ]);
@@ -284,13 +283,17 @@ class ChatApiController extends AbstractController
         $since = new DateTimeImmutable('-1 minute');
 
         // セッション単位の制限: session:{sessionId} — Doctrine QueryBuilder 経由で集計
-        $recentCount = $this->getChatLogRepository()->countRecentBySession($sessionId, $since);
-
-        if ($recentCount >= $rateLimit) {
-            return $this->json([
-                'success' => false,
-                'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（session）',
-            ], 429);
+        // 集計に失敗した場合は IP 制限だけで継続する（下の IP 集計と同じフェイルセーフ）
+        try {
+            $recentCount = $this->getChatLogRepository()->countRecentBySession($sessionId, $since);
+            if ($recentCount >= $rateLimit) {
+                return $this->json([
+                    'success' => false,
+                    'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（session）',
+                ], 429);
+            }
+        } catch (\Throwable $e) {
+            $this->logger->warning('Session rate limit skipped: ' . $this->redactedMessage($e->getMessage()));
         }
 
         // IP 単位の制限: ip:{clientIp}（trusted_proxies考慮、client_ip カラムが存在しない環境ではフォールバック）
@@ -395,7 +398,7 @@ class ChatApiController extends AbstractController
             );
 
             $tools = $this->productRepository->getToolDefinitions();
-            $toolExecutor = fn (string $name, array $args): array => $this->productRepository->executeTool($name, $args);
+            $toolExecutor = fn (string $name, array $args): array => $this->productToolExecutor->execute($name, $args);
 
             $result = $agent->chat($userMessage, $tools, $toolExecutor, $history);
 
