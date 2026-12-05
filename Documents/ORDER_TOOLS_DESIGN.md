@@ -1,0 +1,290 @@
+# 注文の書き込み系ツール（`orders.write`）の設計
+
+対象: `add_to_cart` / `place_order`（現時点では未実装）。
+
+読み取り系（`get_order_history` / `get_order_detail`）は実装済みで、
+会員 ID は OAuth トークンからのみ取り、ツール引数では受け取らない。
+書き込み系も同じ原則（**誰の注文かはトークンが決める**）を守る。
+
+この文書は「カートをどう持つか」という 1 点の設計判断を、実際の DB
+スキーマ（EC-CUBE 4.2、検証環境の `dtb_*`）に即して説明する。
+
+---
+
+## 1. 制約: MCP には EC-CUBE のセッションが無い
+
+EC-CUBE のカートは **セッションを主キーにした行**として存在する。
+
+```mermaid
+erDiagram
+    dtb_customer ||--o{ dtb_cart : "customer_id"
+    dtb_cart ||--o{ dtb_cart_item : "cart_id"
+    dtb_product_class ||--o{ dtb_cart_item : "product_class_id"
+
+    dtb_customer {
+        int id PK
+        string email
+        string name01
+        string postal_code
+        smallint pref_id
+        int point
+    }
+    dtb_cart {
+        int id PK
+        int customer_id FK "NULL 可（ゲスト）"
+        string cart_key "セッション ID を入れる列"
+        string pre_order_id
+        numeric total_price
+        numeric delivery_fee_total
+    }
+    dtb_cart_item {
+        int id PK
+        int cart_id FK
+        int product_class_id FK
+        numeric price
+        numeric quantity
+    }
+    dtb_product_class {
+        int id PK
+        int product_id FK
+        varchar2 product_code
+        numeric price02
+        numeric stock
+        boolean stock_unlimited
+    }
+```
+
+`cart_key` は `CartService` がセッション ID を入れる列で、
+ブラウザからの `GET /cart` は「今のセッションの `cart_key` の行」を
+引く。MCP の呼び出しには Cookie が無い（ChatGPT は各ツール呼び出
+しを独立に送る）ので、**そのままでは `cart_key` を作れない**。
+
+これが「カートをどう持つか」を決める必要がある理由。
+
+---
+
+## 2. 注文確定時に何が起こるか（既存 ER）
+
+```mermaid
+erDiagram
+    dtb_customer ||--o{ dtb_order : "customer_id"
+    dtb_order ||--o{ dtb_order_item : "order_id"
+    dtb_order ||--o{ dtb_shipping : "order_id"
+    dtb_shipping ||--o{ dtb_order_item : "shipping_id"
+    dtb_product ||--o{ dtb_product_class : "product_id"
+    dtb_product_class ||--o{ dtb_order_item : "product_class_id"
+    dtb_payment ||--o{ dtb_order : "payment_id"
+    dtb_delivery ||--o{ dtb_shipping : "delivery_id"
+
+    dtb_order {
+        int id PK
+        int customer_id FK
+        string order_no "確定時に採番。購入処理中は空"
+        smallint order_status_id FK
+        int payment_id FK
+        numeric subtotal
+        numeric delivery_fee_total
+        numeric charge
+        numeric discount
+        numeric tax
+        numeric total
+        string payment_method
+        datetime order_date
+    }
+    dtb_order_item {
+        int id PK
+        int order_id FK
+        int product_id FK
+        int product_class_id FK
+        int shipping_id FK "4.2 は明細が配送に直接ぶら下がる"
+        smallint order_item_type_id
+        string product_name "確定時のコピー"
+        string product_code "確定時のコピー"
+        numeric price
+        numeric quantity
+        numeric tax_rate
+    }
+    dtb_shipping {
+        int id PK
+        int order_id FK
+        int delivery_id FK
+        smallint pref_id FK
+        string addr01
+        string addr02
+        datetime shipping_date
+        string tracking_number
+    }
+```
+
+押さえておくべき性質:
+
+1. **`dtb_order` はカートのコピーではない。** 金額は
+   `subtotal` / `delivery_fee_total` / `charge` / `discount` / `tax` /
+   `total` に分解して保存され、明細の商品名・型番・税率は
+   `dtb_order_item` にコピーされる。あとで商品マスタを直しても
+   過去の注文は変わらない。
+2. **`order_no` は確定時に採番される。** 購入手続きの途中で作られる
+   受注は `order_no = ''` のまま `order_status_id = 8`（購入処理中）
+   で残る。検証環境では 6 件中 4 件がこの状態だった（§ 5 の不具合）。
+3. **明細は `dtb_order_item.shipping_id` で配送に属する。**
+   EC-CUBE 4.0 の `dtb_shipment_item` は 4.2 には無い。複数配送に
+   すると明細が配送ごとに分かれる。
+4. 在庫は `dtb_product_class.stock` で、確定時に `PurchaseFlow` が
+   減算する。**カートに入れた時点では在庫を押さえない。**
+
+---
+
+## 3. 2 案の比較（ER の差分で見る）
+
+### 案 A: `dtb_cart` に「会員 ID キーのドラフト」を置く
+
+新規テーブルは作らず、`cart_key = 'mcp:<customer_id>'` のような行を
+`dtb_cart` に作る。
+
+```mermaid
+erDiagram
+    dtb_customer ||--o{ dtb_cart : "customer_id"
+    dtb_cart ||--o{ dtb_cart_item : "cart_id"
+    dtb_cart {
+        int id PK
+        int customer_id FK
+        string cart_key "ブラウザ: セッションID / MCP: mcp:<会員ID>"
+    }
+```
+
+| 観点 | 評価 |
+| --- | --- |
+| スキーマ変更 | 不要（既存テーブル流用） |
+| ブラウザのカートとの混在 | **起きる**。同じ会員がブラウザでログインしていると `dtb_cart` に 2 行でき、「どちらが本当のカートか」が画面に出る |
+| 実装 | `CartService` はセッション前提なので使えず、`CartRepository` を直接叩く自前実装になる（在庫・送料・税の計算を自作することになる） |
+| 後片付け | 途中離脱したドラフトが永久に残る（TTL の仕組みが要る） |
+| 長所 | 「商品を 1 つずつ足す」会話ができる |
+
+### 案 B: 1 回の呼び出しで確定する（ドラフトを持たない）
+
+```mermaid
+erDiagram
+    dtb_customer ||--o{ dtb_order : "customer_id"
+    dtb_order ||--o{ dtb_order_item : "order_id"
+    dtb_order ||--o{ dtb_shipping : "order_id"
+```
+
+新規テーブルも無し。`place_order(items[], shipping, payment)` が
+`dtb_order` / `dtb_order_item` / `dtb_shipping` を 1 トランザクション
+で作る。
+
+| 観点 | 評価 |
+| --- | --- |
+| スキーマ変更 | 不要 |
+| 原子性 | 最も強い（途中状態が存在しない） |
+| 検証の集約 | 金額上限・銀行振込限定・在庫を 1 箇所に書ける |
+| 確認 UX | **弱い**。1 回の呼び出しがそのまま発注になる。ChatGPT が引数を組み立て間違えると、確認画面なしで注文が確定する |
+| 長所 | 実装が小さく、失敗しても何も残らない |
+
+---
+
+## 4. 推奨: 案 C（2 段階 + 専用ドラフトテーブル）
+
+案 A の「途中で積める」と案 B の「確定は 1 トランザクション」を、
+**専用テーブルで分離して**両立させる。
+
+```mermaid
+erDiagram
+    dtb_customer ||--o{ plg_ai_chat_assistant_order_draft : "customer_id"
+    plg_ai_chat_assistant_order_draft ||--o{ plg_ai_chat_assistant_order_draft_item : "draft_id"
+    dtb_product_class ||--o{ plg_ai_chat_assistant_order_draft_item : "product_class_id"
+    plg_ai_chat_assistant_order_draft ||--o| dtb_order : "確定時に生成"
+
+    plg_ai_chat_assistant_order_draft {
+        int id PK
+        int customer_id FK "OAuth トークンの会員"
+        string token_hash "AI に返す一度きりの鍵（SHA-256）"
+        smallint payment_id FK "銀行振込のみ許可"
+        smallint pref_id FK
+        string addr01
+        string addr02
+        numeric subtotal "prepare 時点の提示額"
+        numeric delivery_fee_total
+        numeric total
+        datetime expires_at "15 分"
+        smallint status "prepared / placed / expired"
+        datetime create_date
+        datetime update_date
+    }
+    plg_ai_chat_assistant_order_draft_item {
+        int id PK
+        int draft_id FK
+        int product_class_id FK
+        numeric quantity
+        numeric unit_price "prepare 時点の提示額"
+    }
+```
+
+流れ:
+
+```mermaid
+stateDiagram-v2
+    [*] --> prepared: prepare_order(明細・届け先)
+    prepared --> prepared: prepare_order やり直し（同じ会員の古い行は失効）
+    prepared --> placed: place_order(token)
+    prepared --> expired: 15 分経過
+    placed --> [*]
+    expired --> [*]
+```
+
+### なぜ専用テーブルか
+
+| 判断 | 理由 |
+| --- | --- |
+| `dtb_cart` を使わない | ブラウザのカートと混ざらない。`CartService` のセッション前提にも縛られない |
+| 金額を draft に保存する | 提示した金額と発注金額を一致させる。`place_order` 時に再計算して差があれば**エラーで作り直させる**（金額のすり替えを防ぐ） |
+| `token_hash` を持つ | AI に返すのは生の token だけ。二重実行は「同じ token は 1 回だけ」で防ぐ（冪等性） |
+| `expires_at` を持つ | 途中離脱したドラフトを 15 分で失効させ、行が溜まらないようにする |
+| 在庫をここで押さえない | EC-CUBE 本体と同じ規則（在庫の減算は確定時の `PurchaseFlow`）。押さえると「カートに入れたまま在庫が消える」別の問題が増える |
+
+### `place_order` がやること（1 トランザクション）
+
+1. `token_hash` と `customer_id` で draft を引く（他人の token は引けない）
+2. `status = prepared` かつ `expires_at > now` を確認
+3. 商品クラスの在庫・販売制限・公開状態を再検証
+4. 送料・税・合計を再計算し、draft の提示額と一致するか確認
+5. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る（`order_no` はここで採番）
+   - `Payment` は銀行振込（`method_class = Eccube\Service\Payment\Method\Cash`）のみ許可
+6. draft を `placed` にする
+
+金額上限（5 万円）と「銀行振込のみ」の検証は、この 5 の手前 1 箇所
+（`place_order` の入口）に集約する。`prepare_order` でも同じ検証を
+して早めに失敗させるが、**確定時の再検証が正**。
+
+---
+
+## 5. 実装前に見つかった不具合（修正済み）
+
+`get_order_history` を実注文で確認したところ、`order_no = ''`・
+`order_status_id = 8`（購入処理中）の受注が履歴に並んでいた。
+
+- 原因: `OrderRepository::findBy(['Customer' => ...])` をそのまま使っていた
+- EC-CUBE 本体の規則: マイページは `incomplete_order_status_hidden`
+  （`Eccube\Doctrine\Filter\OrderStatusFilter`）を有効化して隠す
+- 修正: 同じフィルタを取得中だけ有効化し、終わったら元に戻す
+  （`ProductToolExecutor::withoutIncompleteOrders`）
+
+マスキングではない点が重要で、購入処理中の受注は**そもそも注文番号を
+持たない**ため、`get_order_detail` でも引けない。
+
+---
+
+## 6. 未決事項（実装前に決めたい）
+
+1. **複数配送**: 1 回の発注で複数の届け先に分けるか。EC-CUBE の
+   `dtb_order_item.shipping_id` は配送ごとに明細を持つので、スキーマ上は
+   可能。一方で AI が組み立てる引数は一気に複雑になる。
+2. **ポイント利用**: `dtb_order.use_point` / `add_point`。ポイントは
+   「その時点の残高」に依存するので、prepare と place の間に残高が
+   変わると確定できない。当面は**利用しない**（0 固定）を提案。
+3. **クーポン・値引き**: `dtb_order.discount` は現在 0 固定。
+4. **会員の既定の届け先**: `dtb_customer` に住所が無い会員は
+   `prepare_order` で弾く（`dtb_shipping` の必須項目が埋まらないため）。
+5. **`add_to_cart` を出すか**: 案 C ではドラフトが `prepare_order` の
+   1 回で作られるので、`add_to_cart` は「prepare を呼び直す」で代替できる。
+   会話で 1 品ずつ足したい場合だけ、draft を更新する別ツールを足す。

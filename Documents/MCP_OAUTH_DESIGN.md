@@ -332,9 +332,9 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 ### 12.3 未確認として残したこと
 
 - 実機 ChatGPT（Pro）からの接続と、その際の `client_id` / `redirect_uri` の実値（公開ドキュメントの値とは一致を確認済み）
-- **注文明細の実データでの確認**。検証環境で作った合成の注文では ORM が明細をロードせず `items: []` になった（`isProduct()` は `order_item_type_id` を厳密比較する）。実注文は `PurchaseFlow` 経由で作る必要があるため、明細の整形は Unit（スタブ）での担保にとどまる
+- ~~注文明細の実データでの確認~~ → **確認済み**。ブラウザで実際に購入（`PurchaseFlow` 経由）して作った注文で、明細・送料・支払方法が返ることを確認した。あわせて購入処理中（`order_no` 未採番）の受注が履歴に混ざる不具合を見つけ、マイページと同じ `incomplete_order_status_hidden` フィルタを適用して修正した
 - MCP Inspector からの接続（公式 MCP SDK のクライアントでの接続・`tools/list`・`tools/call` で代替）
-- 注文の書き込み系（カート投入・注文確定）。`orders.write` はまだどのツールにも割り当てていない
+- 注文の書き込み系（カート投入・注文確定）。`orders.write` はまだどのツールにも割り当てていない。設計判断（ドラフトの持ち方）は `Documents/ORDER_TOOLS_DESIGN.md` に ER 付きで整理した
 
 ---
 

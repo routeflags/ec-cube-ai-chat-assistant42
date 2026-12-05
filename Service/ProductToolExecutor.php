@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Repository\OrderRepository;
 use InvalidArgumentException;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
@@ -64,6 +65,16 @@ class ProductToolExecutor
      */
     private const ORDER_NOT_FOUND = 'Order not found.';
 
+    /**
+     * 購入処理中・決済処理中（注文番号が未採番のドラフト）を隠す
+     * Doctrine フィルタ。
+     *
+     * マイページの購入履歴と同じ規則（MypageController も同じ
+     * フィルタを有効化している）。フィルタ名と既定の有効/無効は
+     * app/config/eccube/packages/doctrine.yaml が正本。
+     */
+    private const INCOMPLETE_ORDER_FILTER = 'incomplete_order_status_hidden';
+
     /** get_order_history の既定件数・上限。 */
     private const ORDER_HISTORY_DEFAULT_LIMIT = 5;
     private const ORDER_HISTORY_MAX_LIMIT = 20;
@@ -79,7 +90,8 @@ class ProductToolExecutor
 
     public function __construct(
         private ProductRepository $productRepository,
-        private ?OrderRepository $orderRepository = null
+        private ?OrderRepository $orderRepository = null,
+        private ?EntityManagerInterface $entityManager = null
     ) {
     }
 
@@ -223,14 +235,19 @@ class ProductToolExecutor
      */
     private function executeGetOrderHistory(array $args, int $customerId): array
     {
-        if ($this->orderRepository === null) {
+        if ($this->orderRepository === null || $this->entityManager === null) {
             return ['error' => self::ORDER_FEATURE_UNAVAILABLE];
         }
 
-        $orders = $this->orderRepository->findBy(
-            ['Customer' => $customerId],
-            ['order_date' => 'DESC'],
-            $this->normalizeOrderLimit($args['limit'] ?? null)
+        // 注文番号が未採番のドラフト（購入手続きの途中で作られる受注）は
+        // マイページ同様に履歴へ出さない。素の findBy のままだと、
+        // 途中離脱したカートが「注文番号なし・購入処理中」で並ぶ。
+        $orders = $this->withoutIncompleteOrders(
+            fn (): array => $this->orderRepository->findBy(
+                ['Customer' => $customerId],
+                ['order_date' => 'DESC'],
+                $this->normalizeOrderLimit($args['limit'] ?? null)
+            )
         );
 
         $history = [];
@@ -253,20 +270,56 @@ class ProductToolExecutor
      */
     private function executeGetOrderDetail(array $args, int $customerId): array
     {
-        if ($this->orderRepository === null) {
+        if ($this->orderRepository === null || $this->entityManager === null) {
             return ['error' => self::ORDER_FEATURE_UNAVAILABLE];
         }
 
-        $order = $this->orderRepository->findOneBy([
-            'order_no' => trim((string) $args['order_no']),
-            'Customer' => $customerId,
-        ]);
+        $orderNo = trim((string) $args['order_no']);
+        if ($orderNo === '') {
+            return ['error' => self::ORDER_NOT_FOUND];
+        }
+
+        $order = $this->withoutIncompleteOrders(
+            fn (): ?object => $this->orderRepository->findOneBy([
+                'order_no' => $orderNo,
+                'Customer' => $customerId,
+            ])
+        );
 
         if (!is_object($order)) {
             return ['error' => self::ORDER_NOT_FOUND];
         }
 
         return $this->orderDetail($order);
+    }
+
+    /**
+     * 購入処理中・決済処理中の受注を除いてクエリを実行する。
+     *
+     * フィルタはリクエスト全体に効くため、呼び出し前に有効だったかを
+     * 覚えておき、呼び出し後に元へ戻す（他のクエリの挙動は変えない）。
+     *
+     * @template T
+     *
+     * @param callable(): T $query
+     *
+     * @return T
+     */
+    private function withoutIncompleteOrders(callable $query)
+    {
+        $filters = $this->entityManager->getFilters();
+        $wasEnabled = $filters->isEnabled(self::INCOMPLETE_ORDER_FILTER);
+        if (!$wasEnabled) {
+            $filters->enable(self::INCOMPLETE_ORDER_FILTER);
+        }
+
+        try {
+            return $query();
+        } finally {
+            if (!$wasEnabled) {
+                $filters->disable(self::INCOMPLETE_ORDER_FILTER);
+            }
+        }
     }
 
     /**

@@ -15,6 +15,8 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query\FilterCollection;
 use PHPUnit\Framework\TestCase;
 use Eccube\Repository\OrderRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
@@ -291,9 +293,22 @@ class McpHttpServiceTest extends TestCase
 
     /**
      * OrderRepository まで配線したサービスを作る。
+     *
+     * 注文ツールは購入処理中・決済処理中の受注を隠す Doctrine フィルタを
+     * 有効化するため、EntityManager も渡す。
      */
-    private function createServiceWithOrderRepository(OrderRepository $orderRepository): McpHttpService
-    {
+    private function createServiceWithOrderRepository(
+        OrderRepository $orderRepository,
+        ?EntityManagerInterface $entityManager = null
+    ): McpHttpService {
+        if ($entityManager === null) {
+            $filters = $this->createMock(FilterCollection::class);
+            $filters->method('isEnabled')->willReturn(false);
+
+            $entityManager = $this->createMock(EntityManagerInterface::class);
+            $entityManager->method('getFilters')->willReturn($filters);
+        }
+
         $repository = $this->createMock(ProductRepository::class);
         $repository->method('getToolDefinitions')->willReturn(ProductToolDefinition::all());
 
@@ -301,7 +316,45 @@ class McpHttpServiceTest extends TestCase
             $repository,
             null,
             null,
-            new ProductToolExecutor($repository, $orderRepository)
+            new ProductToolExecutor($repository, $orderRepository, $entityManager)
+        );
+    }
+
+    /**
+     * 履歴・詳細の取得中だけ購入処理中（ドラフト）を隠す。
+     *
+     * 注文番号が未採番のまま残った受注を履歴に並べないこと、および
+     * フィルタを呼び出し前の状態へ戻すことの 2 点を固定する。
+     */
+    public function testOrderLookupHidesIncompleteOrdersOnlyWhileQuerying(): void
+    {
+        $orderRepository = $this->createMock(OrderRepository::class);
+        $orderRepository->method('findBy')->willReturn([]);
+
+        $filters = $this->createMock(FilterCollection::class);
+        $filters->method('isEnabled')->willReturn(false);
+        $filters->expects(self::exactly(2))
+            ->method('enable')
+            ->with('incomplete_order_status_hidden');
+        $filters->expects(self::exactly(2))
+            ->method('disable')
+            ->with('incomplete_order_status_hidden');
+
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getFilters')->willReturn($filters);
+
+        $service = $this->createServiceWithOrderRepository($orderRepository, $entityManager);
+        $service->handleToolsCall(
+            ['params' => ['name' => 'get_order_history', 'arguments' => []]],
+            1,
+            null,
+            42
+        );
+        $service->handleToolsCall(
+            ['params' => ['name' => 'get_order_detail', 'arguments' => ['order_no' => '1000-1']]],
+            2,
+            null,
+            42
         );
     }
 

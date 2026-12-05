@@ -19,6 +19,8 @@ use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Eccube\Repository\OrderRepository;
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query\FilterCollection;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpHttpController;
 use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
@@ -126,6 +128,23 @@ SQL;
     }
 
     /**
+     * 注文ツールが有効化する Doctrine フィルタを受け止める EntityManager。
+     *
+     * フィルタ名・条件の正本は EC-CUBE 側の設定なので、ここでは
+     * 「isEnabled / enable / disable を呼べる」ことだけ用意する。
+     */
+    private function createEntityManagerWithFilters(): EntityManagerInterface
+    {
+        $filters = $this->createMock(FilterCollection::class);
+        $filters->method('isEnabled')->willReturn(false);
+
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getFilters')->willReturn($filters);
+
+        return $entityManager;
+    }
+
+    /**
      * POST /mcp を実行し、応答と（属性を見るための）リクエストを返す。
      *
      * @param array<string, mixed> $payload
@@ -151,7 +170,8 @@ SQL;
             $productRepository,
             new McpHttpService($productRepository, null, null, new ProductToolExecutor(
                 $productRepository,
-                $this->orderRepository
+                $this->orderRepository,
+                $this->createEntityManagerWithFilters()
             )),
             $this->createMock(RateLimitService::class),
             $shopContext,

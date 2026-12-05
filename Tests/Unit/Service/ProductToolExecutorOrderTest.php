@@ -16,6 +16,8 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 
 use DateTimeImmutable;
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query\FilterCollection;
 use Eccube\Entity\Master\OrderStatus;
 use Eccube\Entity\Master\Pref;
 use Eccube\Entity\Order;
@@ -56,7 +58,16 @@ class ProductToolExecutorOrderTest extends TestCase
     {
         $this->productRepository = $this->createMock(ProductRepository::class);
         $this->orderRepository = $this->createMock(OrderRepository::class);
-        $this->executor = new ProductToolExecutor($this->productRepository, $this->orderRepository);
+
+        // 注文ツールは購入処理中・決済処理中の受注を隠す Doctrine フィルタを
+        // 有効化するため、EntityManager も渡す（フィルタ条件そのものは
+        // EC-CUBE 側の設定が正本なので、ここでは呼び出しだけを許す）。
+        $filters = $this->createMock(FilterCollection::class);
+        $filters->method('isEnabled')->willReturn(false);
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getFilters')->willReturn($filters);
+
+        $this->executor = new ProductToolExecutor($this->productRepository, $this->orderRepository, $entityManager);
     }
 
     // ================================================================
