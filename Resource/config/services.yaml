@@ -39,6 +39,31 @@ services:
     # 注文ツールは「未設定」を返す。
     Plugin\AiChatAssistant42\Service\ProductToolExecutor: ~
 
+    # 注文書き込み（prepare_order / place_order）。
+    Plugin\AiChatAssistant42\Service\OrderCatalogService: ~
+    Plugin\AiChatAssistant42\Service\OrderFactory: ~
+    Plugin\AiChatAssistant42\Service\OrderPaymentResolver: ~
+    Plugin\AiChatAssistant42\Service\OrderPaymentSettings: ~
+    Plugin\AiChatAssistant42\Service\OrderPreparationService: ~
+
+    # 注文完了メールは EC-CUBE の MailService を使う。プラグインだけを入れた環境で
+    # サービスが見つからなくてもコンテナを壊さないよう、任意参照（@?）にする。
+    Plugin\AiChatAssistant42\Service\OrderPlacementService:
+        arguments:
+            $mailService: '@?Eccube\Service\MailService'
+
+    # 購入フローはサービス ID で注入する。クラス型（PurchaseFlow）での autowire は
+    # cart / shopping / order の 3 つが同じ型なので曖昧になる。
+    Plugin\AiChatAssistant42\Service\PurchaseFlowOrderFlow:
+        arguments:
+            $purchaseFlow: '@eccube.purchase.flow.shopping'
+
+    # 注文の確定・見積りはこのインタフェース越しに呼ぶ。実装は EC-CUBE の
+    # PurchaseFlow を使う 1 つだけ（本番の差し替えが起きないことを
+    # Tests/Integration/ServiceWiringTest が固定する）。
+    Plugin\AiChatAssistant42\Service\OrderFlowInterface:
+        alias: Plugin\AiChatAssistant42\Service\PurchaseFlowOrderFlow
+
     Plugin\AiChatAssistant42\Service\RateLimitService:
         arguments:
             - '@cache.app'

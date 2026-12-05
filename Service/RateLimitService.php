@@ -22,7 +22,10 @@ use Psr\Cache\CacheItemPoolInterface;
  *
  * CacheItemPoolInterface (cache.app) に mcp.ratelimit.{ip}.{tool}.{slot} キーでカウントを保存する。
  * バケットの幅は既定 60 秒（分単位）。WINDOW_SECONDS に載っているツールだけその秒数になる。
- * get_stock と authorize は 60/min、register（DCR）は 10/hour、他は 120/min。
+ * get_stock と authorize は 60/min、register（DCR）は 10/hour、
+ * prepare_order は 20/min、place_order は 5/min、他は 120/min。
+ *
+ * キーは IP 単位のまま（会員単位化は follow-up）。
  */
 class RateLimitService
 {
@@ -37,6 +40,10 @@ class RateLimitService
         'revoke' => 60,
         // クライアント登録（DCR）は書き込みを伴う。1 IP あたり 10 回/時。
         'register' => 10,
+        // 注文の下見は現実的な会話の回数に合わせる（既定 120/分では発注の連打を止められない）。
+        'prepare_order' => 20,
+        // 確定は取り消せない。1 分 5 回を超える連打は操作ミスとみなす。
+        'place_order' => 5,
         'default' => 120,
     ];
 

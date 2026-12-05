@@ -56,16 +56,19 @@ class McpToolScopeMapTest extends TestCase
         }
     }
 
-    public function testCatalogToolsRequireCatalogReadAndOrderToolsRequireOrdersRead(): void
+    public function testCatalogToolsRequireCatalogReadAndOrderToolsRequireOrdersScope(): void
     {
-        $this->assertCount(9, McpToolScopeMap::all());
+        $this->assertCount(11, McpToolScopeMap::all());
 
-        $orderTools = ['get_order_history', 'get_order_detail'];
+        $ordersRead = ['get_order_history', 'get_order_detail'];
+        $ordersWrite = ['prepare_order', 'place_order'];
 
         foreach ($this->definedToolNames() as $name) {
-            $expected = in_array($name, $orderTools, true)
-                ? McpOAuthScopes::ORDERS_READ
-                : McpOAuthScopes::CATALOG_READ;
+            $expected = match (true) {
+                in_array($name, $ordersWrite, true) => McpOAuthScopes::ORDERS_WRITE,
+                in_array($name, $ordersRead, true) => McpOAuthScopes::ORDERS_READ,
+                default => McpOAuthScopes::CATALOG_READ,
+            };
 
             $this->assertSame($expected, McpToolScopeMap::forTool($name), $name);
         }
@@ -98,7 +101,11 @@ class McpToolScopeMapTest extends TestCase
             );
         }
 
-        $this->assertSame(['get_order_history', 'get_order_detail'], $oauthTools, 'OAuth を要求するのは注文系 2 ツールだけ');
+        $this->assertSame(
+            ['get_order_history', 'get_order_detail', 'prepare_order', 'place_order'],
+            $oauthTools,
+            'OAuth を要求するのは会員本人の注文系 4 ツールだけ（参照 2 + 書き込み 2）'
+        );
     }
 
     public function testOnlyToolsCallRequiresToolScope(): void

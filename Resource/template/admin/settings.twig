@@ -159,6 +159,20 @@
                    placeholder="未設定なら全てのオリジンを許可（*）">
             <small class="text-muted">ブラウザから直接呼ぶ場合のみ設定します。カンマ区切り（例: <code>https://shop.example.com</code>）。ChatGPT / Claude はサーバー間通信のため影響を受けません。</small>
           </div>
+          <div class="form-group">
+            <label for="mcp_order_payment_id">注文ツールの支払方法</label>
+            <select name="mcp_order_payment_id" id="mcp_order_payment_id" class="form-control">
+              <option value=""{% if not order_payment_selected %} selected{% endif %}>未設定（AI からの注文を無効にする）</option>
+              {% for choice in order_payment_options.choices %}
+                <option value="{{ choice.id }}"{% if order_payment_selected == choice.id %} selected{% endif %}>{{ choice.label }}</option>
+              {% endfor %}
+            </select>
+            <small class="text-muted d-block">
+              AI（ChatGPT / Claude）からの注文が使われる支払方法です。候補は「注文後に店舗が入金確認する」現金系（銀行振込・代引など）の支払方法だけで、配送に紐づくものに限ります。<br>
+              未設定のあいだは <code>prepare_order</code> / <code>place_order</code> は<strong>必ず失敗</strong>します（注文の金額上限は 50,000 円）。<br>
+              <strong>注意:</strong> 代金引換を選ぶと、入金前に発送される運用になります。銀行振込を選ぶ場合は「入金確認後に発送する」運用と組み合わせてください。
+            </small>
+          </div>
         </div>
       </div>
 

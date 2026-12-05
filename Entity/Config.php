@@ -101,6 +101,17 @@ class Config extends \Eccube\Entity\AbstractEntity
     private ?string $mcp_allowed_origins = null;
 
     /**
+     * 注文系ツール（prepare_order / place_order）が使う支払方法の ID。
+     *
+     * dtb_payment の 4 件はすべて同じ決済クラス（Cash）なので、クラスや名前から
+     * 銀行振込を特定できない。実行時の判断が文字列に依存しないよう、管理者が選んだ
+     * ID を正本として保存する。未設定なら注文系ツールは閉じる。
+     *
+     * @ORM\Column(name="mcp_order_payment_id", type="integer", options={"unsigned":true}, nullable=true)
+     */
+    private ?int $mcp_order_payment_id = null;
+
+    /**
      * @ORM\Column(type="datetimetz")
      */
     private ?\DateTimeInterface $create_date = null;
@@ -291,6 +302,26 @@ class Config extends \Eccube\Entity\AbstractEntity
     {
         $trimmed = $mcpAllowedOrigins === null ? '' : trim($mcpAllowedOrigins);
         $this->mcp_allowed_origins = ($trimmed === '') ? null : $trimmed;
+        return $this;
+    }
+
+    /**
+     * 注文系ツールが使う支払方法の ID（未設定なら null）。
+     */
+    public function getMcpOrderPaymentId(): ?int
+    {
+        return $this->mcp_order_payment_id;
+    }
+
+    /**
+     * 支払方法の ID を設定する。0 以下は「未設定」として null に寄せる。
+     */
+    public function setMcpOrderPaymentId(?int $mcpOrderPaymentId): self
+    {
+        $this->mcp_order_payment_id = ($mcpOrderPaymentId === null || $mcpOrderPaymentId <= 0)
+            ? null
+            : $mcpOrderPaymentId;
+
         return $this;
     }
 

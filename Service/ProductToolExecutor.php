@@ -29,10 +29,10 @@ use Plugin\AiChatAssistant42\Repository\ProductRepository;
  * DBAL QueryBuilder の詳細はリポジトリ側に留め、
  * サービス層へ漏らさない。
  *
- * 注文系ツール（get_order_history / get_order_detail）だけは「誰の注文か」を
- * 呼び出し元から受け取る必要があるため、execute() の第 3 引数 $customerId を使う。
+ * 注文系ツール（get_order_history / get_order_detail / prepare_order / place_order）だけは
+ * 「誰の注文か」を呼び出し元から受け取る必要があるため、execute() の第 3 引数 $customerId を使う。
  * 会員 ID は OAuth トークンに紐づく値であり、ツール引数からは受け取らない
- * （AI が他人の会員 ID を指定できてしまうため）。
+ * （AI が他人の会員 ID を指定できてしまうため。引数 `customer_id` は黙って無視する）。
  */
 class ProductToolExecutor
 {
@@ -46,16 +46,22 @@ class ProductToolExecutor
         'tag_id' => ' Call get_tags first to obtain available tag IDs.',
     ];
 
-    /** 会員本人のデータを返すツール。会員 ID が無い呼び出しでは実行しない。 */
-    private const MEMBER_REQUIRED_TOOLS = ['get_order_history', 'get_order_detail'];
+    /** 会員本人のデータを返すツール・会員本人の注文を作るツール。会員 ID が無い呼び出しでは実行しない。 */
+    private const MEMBER_REQUIRED_TOOLS = [
+        'get_order_history',
+        'get_order_detail',
+        'prepare_order',
+        'place_order',
+    ];
 
     /** 会員を特定できない（静的トークン・無認証）場合の応答。 */
-    private const MEMBER_LOGIN_REQUIRED = 'This tool requires member login (OAuth).'
-        . ' Connect with OAuth so the shop can identify the member;'
-        . ' a static MCP token cannot name a member.';
+    private const MEMBER_LOGIN_REQUIRED = OrderToolMessages::MEMBER_LOGIN_REQUIRED;
 
     /** OrderRepository 未注入時の応答（商品カタログだけで動く構成）。 */
     private const ORDER_FEATURE_UNAVAILABLE = 'Order lookup is not configured on this server.';
+
+    /** 注文書き込みサービスが未注入時の応答（カタログだけで動く構成）。 */
+    private const ORDER_WRITE_UNAVAILABLE = OrderToolMessages::ORDER_FEATURE_UNAVAILABLE;
 
     /**
      * 他人の注文番号・存在しない注文番号の共通応答。
@@ -91,7 +97,9 @@ class ProductToolExecutor
     public function __construct(
         private ProductRepository $productRepository,
         private ?OrderRepository $orderRepository = null,
-        private ?EntityManagerInterface $entityManager = null
+        private ?EntityManagerInterface $entityManager = null,
+        private ?OrderPreparationService $orderPreparationService = null,
+        private ?OrderPlacementService $orderPlacementService = null,
     ) {
     }
 
@@ -128,6 +136,8 @@ class ProductToolExecutor
             'search_by_tag' => $this->executeSearchByTag($args),
             'get_order_history' => $this->executeGetOrderHistory($args, (int) $customerId),
             'get_order_detail' => $this->executeGetOrderDetail($args, (int) $customerId),
+            'prepare_order' => $this->executePrepareOrder($args, (int) $customerId),
+            'place_order' => $this->executePlaceOrder($args, (int) $customerId),
             default => throw new InvalidArgumentException(sprintf('Unknown tool: %s', $name)),
         };
     }
@@ -291,6 +301,47 @@ class ProductToolExecutor
         }
 
         return $this->orderDetail($order);
+    }
+
+    // ================================================================
+    //  注文（会員本人の書き込み）
+    // ================================================================
+
+    /**
+     * 注文の下見（まだ注文しない）。
+     *
+     * 会員は OAuth トークンの `$customerId` だけで決まる。引数に `customer_id` が
+     * 入っていても読まない（他人の注文を作れる経路を残さない）。
+     *
+     * @param array<string, mixed> $args
+     *
+     * @return array<mixed>
+     */
+    private function executePrepareOrder(array $args, int $customerId): array
+    {
+        if ($this->orderPreparationService === null) {
+            return ['error' => self::ORDER_WRITE_UNAVAILABLE];
+        }
+
+        return $this->orderPreparationService->prepare($customerId, $args);
+    }
+
+    /**
+     * 注文の確定（取り消せない）。
+     *
+     * `prepare_order` と同じく、会員はトークンで決まる。
+     *
+     * @param array<string, mixed> $args
+     *
+     * @return array<mixed>
+     */
+    private function executePlaceOrder(array $args, int $customerId): array
+    {
+        if ($this->orderPlacementService === null) {
+            return ['error' => self::ORDER_WRITE_UNAVAILABLE];
+        }
+
+        return $this->orderPlacementService->place($customerId, $args);
     }
 
     /**

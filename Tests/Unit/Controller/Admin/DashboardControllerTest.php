@@ -19,11 +19,17 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Result;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
+use Eccube\Entity\Delivery;
+use Eccube\Entity\Payment;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\Admin\DashboardController;
 use Plugin\AiChatAssistant42\Entity\Config;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
+use Eccube\Repository\DeliveryRepository;
+use Eccube\Repository\PaymentRepository;
+use Plugin\AiChatAssistant42\Service\OrderPaymentResolver;
+use Plugin\AiChatAssistant42\Service\OrderPaymentSettings;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -607,6 +613,227 @@ class DashboardControllerTest extends TestCase
         $ref = new \ReflectionProperty(DashboardController::class, 'mcpOAuthRepository');
         $ref->setAccessible(true);
         $ref->setValue($controller, $repository);
+    }
+
+    // ================================================================
+    //  注文ツールの支払方法（計画 T-04b の 3・4）
+    // ================================================================
+
+    public function testSettingsPassesOrderPaymentChoicesAndSavedId(): void
+    {
+        $config = (new Config())->setMcpOrderPaymentId(4);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([
+            3 => '銀行振込',
+            4 => '代金引換',
+        ]));
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame(
+                [['id' => 3, 'label' => '銀行振込'], ['id' => 4, 'label' => '代金引換']],
+                $params['order_payment_options']['choices']
+            );
+            $this->assertSame(4, $params['order_payment_selected'], '保存済みの ID を選択状態にする');
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testSettingsSelectsDefaultOnlyWhenNothingIsSaved(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn(new Config());
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([
+            3 => '銀行振込',
+            4 => '代金引換',
+        ]));
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame(3, $params['order_payment_options']['default']);
+            $this->assertSame(3, $params['order_payment_selected'], '未設定のときだけ初期選択');
+
+            return new Response('rendered');
+        });
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+    }
+
+    public function testSettingsSelectsNothingWhenBankTransferIsAmbiguous(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn(new Config());
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([
+            1 => '郵便振替',
+            4 => '代金引換',
+        ]));
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertNull($params['order_payment_options']['default'], '該当 0 件なら未選択');
+            $this->assertNull($params['order_payment_selected']);
+
+            return new Response('rendered');
+        });
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+    }
+
+    public function testSettingsKeepsChoicesEmptyWhenPaymentsCannotBeLoaded(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn(new Config());
+
+        $deliveryRepository = $this->createMock(DeliveryRepository::class);
+        $deliveryRepository->method('findBy')->willThrowException(new \RuntimeException('table missing'));
+        $settings = new OrderPaymentSettings(
+            $this->createMock(PaymentRepository::class),
+            $deliveryRepository
+        );
+
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->once())->method('warning');
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $settings);
+        $this->injectLogger($controller, $logger);
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame([], $params['order_payment_options']['choices']);
+            $this->assertNull($params['order_payment_selected']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode(), '支払方法が引けなくても画面は出す');
+    }
+
+    public function testSettingsPostSavesAllowedOrderPaymentId(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([
+            3 => '銀行振込',
+            4 => '代金引換',
+        ]));
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_order_payment_id' => '4',
+        ]));
+
+        $this->assertSame(4, $config->getMcpOrderPaymentId());
+    }
+
+    public function testSettingsPostRejectsOrderPaymentIdOutsideTheChoices(): void
+    {
+        $config = (new Config())->setMcpOrderPaymentId(3);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([3 => '銀行振込']));
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())
+            ->method('addError')
+            ->with('注文ツールの支払方法の選択が不正です。', 'admin');
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_order_payment_id' => '999',
+        ]));
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame(3, $config->getMcpOrderPaymentId(), '不正な値では既存値を保つ');
+    }
+
+    public function testSettingsPostRejectsNonNumericOrderPaymentId(): void
+    {
+        $config = (new Config())->setMcpOrderPaymentId(3);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([3 => '銀行振込']));
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())->method('addError');
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_order_payment_id' => '3 OR 1=1',
+        ]));
+
+        $this->assertSame(3, $config->getMcpOrderPaymentId());
+    }
+
+    public function testSettingsPostClearsOrderPaymentId(): void
+    {
+        $config = (new Config())->setMcpOrderPaymentId(3);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $this->injectOrderPaymentSettings($controller, $this->orderPaymentSettings([3 => '銀行振込']));
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_order_payment_id' => '',
+        ]));
+
+        $this->assertNull($config->getMcpOrderPaymentId(), '空文字は未設定（注文ツールを閉じる）');
+    }
+
+    /**
+     * 実際の OrderPaymentSettings に、スタブのリポジトリを組み合わせる。
+     *
+     * サービスは final なのでモックできない。振る舞いをモックすると
+     * 「候補が Cash だけか」「初期選択の条件」を検証できなくなるため、本物を使う。
+     *
+     * @param array<int, string> $payments 支払方法 ID => 表示名
+     */
+    private function orderPaymentSettings(array $payments): OrderPaymentSettings
+    {
+        $allowed = [];
+        foreach ($payments as $id => $label) {
+            $payment = $this->createMock(Payment::class);
+            $payment->method('getId')->willReturn($id);
+            $payment->method('getMethod')->willReturn($label);
+            $payment->method('isVisible')->willReturn(true);
+            $payment->method('getMethodClass')->willReturn(OrderPaymentResolver::CASH_METHOD_CLASS);
+            $allowed[$id] = $payment;
+        }
+
+        $paymentRepository = $this->createMock(PaymentRepository::class);
+        $paymentRepository->method('findAllowedPayments')->willReturn($allowed);
+
+        $deliveryRepository = $this->createMock(DeliveryRepository::class);
+        $deliveryRepository->method('findBy')->willReturn([$this->createMock(Delivery::class)]);
+
+        return new OrderPaymentSettings($paymentRepository, $deliveryRepository);
+    }
+
+    private function injectOrderPaymentSettings(DashboardController $controller, OrderPaymentSettings $settings): void
+    {
+        $ref = new \ReflectionProperty(DashboardController::class, 'orderPaymentSettings');
+        $ref->setAccessible(true);
+        $ref->setValue($controller, $settings);
+    }
+
+    private function injectLogger(DashboardController $controller, \Psr\Log\LoggerInterface $logger): void
+    {
+        $ref = new \ReflectionProperty(DashboardController::class, 'logger');
+        $ref->setAccessible(true);
+        $ref->setValue($controller, $logger);
     }
 
     private function buildDashboardControllerMock($chatLogRepo, $syncService, $logger): DashboardController

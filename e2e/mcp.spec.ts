@@ -64,10 +64,10 @@ function expectCorsHeaders(headers: Record<string, string>) {
 }
 
 // ---------------------------------------------------------------------------
-// T-01: GET /.well-known/mcp.json → 200 + application/json + 9 tools + CORS + Cache
+// T-01: GET /.well-known/mcp.json → 200 + application/json + 11 tools + CORS + Cache
 // ---------------------------------------------------------------------------
 test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
-  test('returns 200 + json + 9 tools + transport + CORS + Cache-Control + Vary', async () => {
+  test('returns 200 + json + 11 tools + transport + CORS + Cache-Control + Vary', async () => {
     const api = await request.newContext();
     const res = await api.get(`${baseURL}/.well-known/mcp.json`, {
       headers: { Origin: 'https://evil.com', Accept: '*/*' },
@@ -90,14 +90,18 @@ test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
     expect(body.transport?.type).toBe('streamable-http');
     expect(body.transport?.url).toMatch(/\/mcp$/);
     expect(Array.isArray(body.tools)).toBeTruthy();
-    expect(body.tools.length).toBe(9);
+    expect(body.tools.length).toBe(11);
     const names = body.tools.map((t: { name: string }) => t.name).sort();
     expect(names).toEqual([
       'get_categories',
       'get_category_products',
+      'get_order_detail',
+      'get_order_history',
       'get_product_detail',
       'get_stock',
       'get_tags',
+      'place_order',
+      'prepare_order',
       'search_by_tag',
       'search_products',
     ]);
@@ -113,7 +117,7 @@ test.describe('T-01 Discovery GET /.well-known/mcp.json', () => {
     expect(res.status()).toBe(200);
     expect(res.headers()['content-type']).toMatch(/application\/json/i);
     const body = await res.json();
-    expect(body.tools.length).toBe(9);
+    expect(body.tools.length).toBe(11);
     await api.dispose();
   });
 });
@@ -178,10 +182,10 @@ test.describe('T-02 Connection POST /mcp initialize', () => {
 });
 
 // ---------------------------------------------------------------------------
-// T-03: POST /mcp tools/list → 200 + 9件 + wellKnown と一致 (diff)
+// T-03: POST /mcp tools/list → 200 + 11件 + wellKnown と一致 (diff)
 // ---------------------------------------------------------------------------
 test.describe('T-03 POST /mcp tools/list', () => {
-  test('returns 9 tools and matches wellKnown', async () => {
+  test('returns 11 tools and matches wellKnown', async () => {
     const api = await request.newContext();
 
     const wellKnownRes = await api.get(`${baseURL}/.well-known/mcp.json`);
@@ -193,7 +197,7 @@ test.describe('T-03 POST /mcp tools/list', () => {
     const listRes = await postMcp(api, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(listRes.status()).toBe(200);
     const listBody = await listRes.json();
-    expect(listBody.result?.tools?.length).toBe(9);
+    expect(listBody.result?.tools?.length).toBe(11);
 
     const listTools = [...listBody.result.tools].sort((a: { name: string }, b: { name: string }) =>
       a.name.localeCompare(b.name),
@@ -209,18 +213,22 @@ test.describe('T-03 POST /mcp tools/list', () => {
     }
 
     // ChatGPT / Claude の登録審査で見られるメタデータ（title / annotations）
+    const writeTools = ['prepare_order', 'place_order'];
     for (const tool of listTools as Array<{
       name: string;
       title?: string;
       annotations?: Record<string, unknown>;
       _meta?: { securitySchemes?: Array<{ type: string }> };
     }>) {
+      const isWrite = writeTools.includes(tool.name);
       expect(tool.title, `${tool.name}: title`).toBeTruthy();
-      expect(tool.annotations?.readOnlyHint, `${tool.name}: readOnlyHint`).toBe(true);
-      expect(tool.annotations?.destructiveHint, `${tool.name}: destructiveHint`).toBe(false);
+      expect(tool.annotations?.readOnlyHint, `${tool.name}: readOnlyHint`).toBe(!isWrite);
+      expect(tool.annotations?.destructiveHint, `${tool.name}: destructiveHint`).toBe(
+        tool.name === 'place_order',
+      );
       expect(tool.annotations?.openWorldHint, `${tool.name}: openWorldHint`).toBe(false);
-      // 商品カタログは無認証、注文履歴だけ OAuth（orders.read）
-      const expectedScheme = tool.name.startsWith('get_order_') ? 'oauth2' : 'noauth';
+      // 商品カタログは無認証、注文系（参照 2 + 書き込み 2）は OAuth
+      const expectedScheme = tool.name.includes('order') ? 'oauth2' : 'noauth';
       expect(tool._meta?.securitySchemes?.[0]?.type, `${tool.name}: securitySchemes`).toBe(expectedScheme);
     }
 
@@ -232,9 +240,9 @@ test.describe('T-03 POST /mcp tools/list', () => {
 });
 
 // ---------------------------------------------------------------------------
-// T-04: POST /mcp tools/call x7 → 200 + content[0].type==text
+// T-04: POST /mcp tools/call（カタログ 7 ツール）→ 200 + content[0].type==text
 // ---------------------------------------------------------------------------
-test.describe('T-04 POST /mcp tools/call x7', () => {
+test.describe('T-04 POST /mcp tools/call (catalog tools)', () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [
     { name: 'search_products', args: { keyword: 'CBD', limit: 2 } },
     { name: 'get_product_detail', args: { product_id: 1 } },

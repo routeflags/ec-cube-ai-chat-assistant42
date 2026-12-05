@@ -18,6 +18,9 @@ namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
+use Plugin\AiChatAssistant42\Service\OrderPlacementService;
+use Plugin\AiChatAssistant42\Service\OrderPreparationService;
+use Plugin\AiChatAssistant42\Service\OrderToolMessages;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 
@@ -293,6 +296,137 @@ class ProductToolExecutorTest extends TestCase
     // ================================================================
     //  異常系
     // ================================================================
+
+    // ================================================================
+    //  書き込み系（prepare_order / place_order）
+    // ================================================================
+
+    /**
+     * 会員はトークンで決まる。引数の `customer_id` は無視する。
+     *
+     * ここが揺れると、AI が他人の会員 ID を指定して他人の注文を作れてしまう。
+     * 検証は「サービスが受け取る会員 ID が常にトークンの会員」であることと、
+     * 引数に `customer_id` を足しても結果が変わらないことの 2 点で行う。
+     */
+    public function testPrepareOrderIgnoresCustomerIdArgument(): void
+    {
+        $preparation = $this->createMock(OrderPreparationService::class);
+        $preparation->expects(self::exactly(2))
+            ->method('prepare')
+            // 第 1 引数は常にトークンの会員（7）。999 は決して渡らない。
+            ->with(7, $this->anything())
+            ->willReturn(['prepared' => true]);
+
+        $executor = new ProductToolExecutor(
+            $this->createMock(ProductRepository::class),
+            null,
+            null,
+            $preparation
+        );
+
+        $items = ['items' => [['product_class_id' => 1, 'quantity' => 1]]];
+        $withOtherMember = $executor->execute('prepare_order', $items + ['customer_id' => 999], 7);
+        $without = $executor->execute('prepare_order', $items, 7);
+
+        self::assertSame($without, $withOtherMember, 'customer_id 引数は結果に影響しない');
+    }
+
+    public function testPlaceOrderIgnoresCustomerIdArgument(): void
+    {
+        $placement = $this->createMock(OrderPlacementService::class);
+        $placement->expects(self::exactly(2))
+            ->method('place')
+            ->with(7, $this->anything())
+            ->willReturn(['placed' => true]);
+
+        $executor = new ProductToolExecutor(
+            $this->createMock(ProductRepository::class),
+            null,
+            null,
+            null,
+            $placement
+        );
+
+        $args = ['token' => 'token-value'];
+        $withOtherMember = $executor->execute('place_order', $args + ['customer_id' => 999], 7);
+        $without = $executor->execute('place_order', $args, 7);
+
+        self::assertSame($without, $withOtherMember, 'customer_id 引数は結果に影響しない');
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: array<string, mixed>}>
+     */
+    public function provideWriteToolCalls(): iterable
+    {
+        yield 'prepare_order' => ['prepare_order', ['items' => [['product_class_id' => 1, 'quantity' => 1]]]];
+        yield 'place_order' => ['place_order', ['token' => 'token-value']];
+    }
+
+    /**
+     * 未ログイン（静的トークン・無認証）では 1 件も実行しない。
+     *
+     * @dataProvider provideWriteToolCalls
+     *
+     * @param array<string, mixed> $args
+     */
+    public function testWriteToolsAreNotExecutedWithoutMember(string $name, array $args): void
+    {
+        $preparation = $this->createMock(OrderPreparationService::class);
+        $preparation->expects(self::never())->method('prepare');
+        $placement = $this->createMock(OrderPlacementService::class);
+        $placement->expects(self::never())->method('place');
+
+        $executor = new ProductToolExecutor(
+            $this->createMock(ProductRepository::class),
+            null,
+            null,
+            $preparation,
+            $placement
+        );
+
+        $result = $executor->execute($name, $args);
+
+        self::assertArrayHasKey('error', $result);
+        self::assertSame(OrderToolMessages::MEMBER_LOGIN_REQUIRED, $result['error']);
+    }
+
+    /**
+     * @dataProvider provideWriteToolCalls
+     *
+     * @param array<string, mixed> $args
+     */
+    public function testWriteToolsReportUnconfiguredWhenServicesAreMissing(string $name, array $args): void
+    {
+        $executor = new ProductToolExecutor($this->createMock(ProductRepository::class));
+
+        $result = $executor->execute($name, $args, 7);
+
+        self::assertSame(
+            ['error' => OrderToolMessages::ORDER_FEATURE_UNAVAILABLE],
+            $result,
+            'カタログだけの構成でも例外にしない'
+        );
+    }
+
+    /**
+     * 必須引数の検証は会員の検証より先（全ツール共通の規則）。
+     */
+    public function testPlaceOrderReportsMissingTokenWithoutMember(): void
+    {
+        self::assertSame(
+            ['error' => 'token is required.'],
+            $this->executor->execute('place_order', [])
+        );
+    }
+
+    public function testPrepareOrderReportsMissingItemsWithoutMember(): void
+    {
+        self::assertSame(
+            ['error' => 'items is required.'],
+            $this->executor->execute('prepare_order', [])
+        );
+    }
 
     public function testUnknownToolThrowsInvalidArgumentException(): void
     {

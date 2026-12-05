@@ -114,22 +114,38 @@ class McpHttpServiceTest extends TestCase
         $service = $this->createService(ProductToolDefinition::all());
         $catalog = $service->buildToolCatalog();
 
-        $this->assertCount(9, $catalog);
+        $this->assertCount(11, $catalog);
+        // 読み取り系は readOnly。注文の書き込み 2 ツールだけが状態を変える。
+        $writeTools = ['prepare_order', 'place_order'];
+
         foreach ($catalog as $tool) {
             $this->assertNotSame('', $tool['title']);
-            $this->assertTrue($tool['annotations']['readOnlyHint'], $tool['name']);
-            $this->assertFalse($tool['annotations']['destructiveHint'], $tool['name']);
             $this->assertFalse($tool['annotations']['openWorldHint'], $tool['name']);
             $this->assertArrayHasKey('type', $tool['inputSchema']);
+
+            if (in_array($tool['name'], $writeTools, true)) {
+                $this->assertFalse($tool['annotations']['readOnlyHint'], $tool['name'] . ' は書き込み');
+                continue;
+            }
+
+            $this->assertTrue($tool['annotations']['readOnlyHint'], $tool['name']);
+            $this->assertFalse($tool['annotations']['destructiveHint'], $tool['name']);
         }
+
+        $destructive = array_values(array_filter(
+            $catalog,
+            static fn (array $tool): bool => ($tool['annotations']['destructiveHint'] ?? false) === true
+        ));
+        $this->assertSame(['place_order'], array_column($destructive, 'name'), '取り消せないのは確定だけ');
     }
 
     /**
      * ツール単位の認可宣言。
      *
-     * 商品カタログは無認証（noauth）、会員本人の注文を返す 2 ツールだけ oauth2 +
-     * orders.read を宣言する。クライアントはこの値を見て接続（OAuth）を促すため、
-     * ここが 9 件すべて noauth に戻ると注文ツールが正しく表示されない。
+     * 商品カタログは無認証（noauth）、会員本人の注文を読む 2 ツールは oauth2 +
+     * orders.read、注文を書く 2 ツールは oauth2 + orders.write を宣言する。
+     * クライアントはこの値を見て接続（OAuth）を促すため、ここが noauth に戻ると
+     * 注文ツールが正しく表示されない。
      */
     public function testOrderToolsDeclareOAuthAndCatalogStaysNoauth(): void
     {
@@ -142,6 +158,10 @@ class McpHttpServiceTest extends TestCase
 
         foreach (['get_order_history', 'get_order_detail'] as $name) {
             $this->assertSame([['type' => 'oauth2', 'scopes' => [McpOAuthScopes::ORDERS_READ]]], $schemes[$name], $name);
+        }
+
+        foreach (['prepare_order', 'place_order'] as $name) {
+            $this->assertSame([['type' => 'oauth2', 'scopes' => [McpOAuthScopes::ORDERS_WRITE]]], $schemes[$name], $name);
         }
 
         foreach (['search_products', 'get_tags', 'search_by_tag'] as $name) {
@@ -163,6 +183,8 @@ class McpHttpServiceTest extends TestCase
 
         $this->assertContains('get_order_history', $names);
         $this->assertContains('get_order_detail', $names);
+        $this->assertContains('prepare_order', $names);
+        $this->assertContains('place_order', $names);
     }
 
     public function testToolsListAndDiscoveryShareOneCatalog(): void

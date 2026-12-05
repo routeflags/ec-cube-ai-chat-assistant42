@@ -221,6 +221,103 @@ class ServiceWiringTest extends TestCase
         );
     }
 
+    /**
+     * 注文の確定はインタフェース越しに呼ぶ。実装は必ず本番の 1 つを指す。
+     *
+     * テスト用の差し替え（フェイク）が services.yaml に漏れると、本番で注文が
+     * 作られない（あるいは検証されない）まま青くなる。ここで実装の位置まで固定する。
+     */
+    public function testOrderFlowInterfaceAliasPointsToTheProductionImplementation(): void
+    {
+        $services = $this->loadAllServices();
+        $interface = 'Plugin\AiChatAssistant42\Service\OrderFlowInterface';
+        $target = $services[$interface]['alias'] ?? null;
+
+        self::assertSame(
+            'Plugin\AiChatAssistant42\Service\PurchaseFlowOrderFlow',
+            $target,
+            "{$interface} の alias が本番の実装を指していません"
+        );
+        self::assertTrue(class_exists($target));
+        self::assertContains($interface, class_implements($target));
+
+        // 実装が Service/ にあること（Tests/ のフェイクではないこと）
+        $file = str_replace('\\', '/', (string) (new \ReflectionClass($target))->getFileName());
+        self::assertStringEndsWith('/Service/PurchaseFlowOrderFlow.php', $file, "{$target} が Service/ にありません");
+    }
+
+    /**
+     * 購入フローはサービス ID で注入する。
+     *
+     * `Eccube\Service\PurchaseFlow\PurchaseFlow` は cart / shopping / order の 3 つが
+     * 同じ型なので、クラス型で autowire すると意図しないフローが入り得る。
+     */
+    public function testShoppingPurchaseFlowIsInjectedByServiceId(): void
+    {
+        $services = $this->loadAllServices();
+        $id = 'Plugin\AiChatAssistant42\Service\PurchaseFlowOrderFlow';
+        $arguments = $services[$id]['arguments'] ?? [];
+
+        self::assertSame(
+            '@eccube.purchase.flow.shopping',
+            $arguments['$purchaseFlow'] ?? null,
+            "{$id} の \$purchaseFlow が shopping フローのサービス ID を指していません（cart / order が入ると別の規則で検証されます）"
+        );
+
+        $params = [];
+        foreach ((new \ReflectionClass($id))->getConstructor()?->getParameters() ?? [] as $param) {
+            $params['$' . $param->getName()] = true;
+        }
+        self::assertArrayHasKey('$purchaseFlow', $params, "{$id} のコンストラクタに \$purchaseFlow がありません");
+    }
+
+    /**
+     * 注文書き込みのサービスが services.yaml に登録されていること。
+     */
+    public function testOrderWriteServicesAreRegistered(): void
+    {
+        $services = $this->loadAllServices();
+        $ids = [
+            'Plugin\AiChatAssistant42\Service\OrderCatalogService',
+            'Plugin\AiChatAssistant42\Service\OrderFactory',
+            'Plugin\AiChatAssistant42\Service\OrderPaymentResolver',
+            'Plugin\AiChatAssistant42\Service\OrderPaymentSettings',
+            'Plugin\AiChatAssistant42\Service\OrderPreparationService',
+            'Plugin\AiChatAssistant42\Service\OrderPlacementService',
+        ];
+
+        foreach ($ids as $id) {
+            self::assertTrue(class_exists($id), "{$id} が見つかりません");
+            self::assertArrayHasKey($id, $services, "{$id} が services.yaml に定義されていません");
+        }
+    }
+
+    /**
+     * 実行層（ProductToolExecutor）が注文書き込みのサービスを受け取れること。
+     *
+     * 名前付き注入ではなく autowire に任せているので、引数名と型が正しいことが条件。
+     * 型がずれると「注文ツールは未設定」が静かに返るだけになる（例外にならない）。
+     */
+    public function testToolExecutorCanReceiveOrderWriteServices(): void
+    {
+        $id = 'Plugin\AiChatAssistant42\Service\ProductToolExecutor';
+        $params = [];
+        foreach ((new \ReflectionClass($id))->getConstructor()?->getParameters() ?? [] as $param) {
+            $params['$' . $param->getName()] = $param;
+        }
+
+        foreach (
+            [
+            '$orderPreparationService' => 'Plugin\AiChatAssistant42\Service\OrderPreparationService',
+            '$orderPlacementService' => 'Plugin\AiChatAssistant42\Service\OrderPlacementService',
+            ] as $name => $type
+        ) {
+            self::assertArrayHasKey($name, $params, "{$id} に {$name} がありません");
+            self::assertSame($type, $params[$name]->getType()?->getName(), "{$name} の型");
+            self::assertTrue($params[$name]->allowsNull(), "{$name} は nullable（カタログだけの構成でも起動できる）");
+        }
+    }
+
     private function loadAllServices(): array
     {
         $raw = Yaml::parseFile(self::SERVICES_YAML);

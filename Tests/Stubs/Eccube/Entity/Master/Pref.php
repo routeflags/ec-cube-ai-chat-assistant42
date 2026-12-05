@@ -7,6 +7,11 @@ namespace Eccube\Entity\Master;
  */
 class Pref
 {
+    public function getId()
+    {
+        return null;
+    }
+
     public function getName()
     {
         return null;

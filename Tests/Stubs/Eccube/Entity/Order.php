@@ -14,6 +14,11 @@ namespace Eccube\Entity;
  */
 class Order
 {
+    public function getId()
+    {
+        return null;
+    }
+
     public function getOrderNo()
     {
         return null;
@@ -45,6 +50,11 @@ class Order
     }
 
     public function getDiscount()
+    {
+        return 0;
+    }
+
+    public function getTax()
     {
         return 0;
     }

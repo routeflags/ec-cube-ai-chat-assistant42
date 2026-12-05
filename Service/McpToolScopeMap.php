@@ -15,6 +15,8 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
+
 /**
  * MCP ツール / JSON-RPC メソッドごとの必要 scope。
  *
@@ -23,8 +25,9 @@ namespace Plugin\AiChatAssistant42\Service;
  * ツールを追加したら必ず 1 行足すこと。足し忘れは
  * Tests/Unit/Service/McpToolScopeMapTest.php が検出する。
  *
- * 注文系の書き込み（カート投入・注文確定）を追加する場合は
- * ORDERS_WRITE を割り当てる（本バージョンでは未実装）。
+ * 注文の読み取り（`get_order_history` / `get_order_detail`）は `orders.read`、
+ * 注文の書き込み（`prepare_order` / `place_order`）は `orders.write`。
+ * 参照だけの同意で発注まで通らないように分けている。
  */
 final class McpToolScopeMap
 {
@@ -39,7 +42,10 @@ final class McpToolScopeMap
         'search_by_tag' => McpOAuthScopes::CATALOG_READ,
         'get_order_history' => McpOAuthScopes::ORDERS_READ,
         'get_order_detail' => McpOAuthScopes::ORDERS_READ,
+        'prepare_order' => McpOAuthScopes::ORDERS_WRITE,
+        'place_order' => McpOAuthScopes::ORDERS_WRITE,
     ];
+
 
     /**
      * ツール 1 件に必要な scope。未知のツール名は null を返す。

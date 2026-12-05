@@ -24,6 +24,7 @@ use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\AiModelRegistry;
 use Plugin\AiChatAssistant42\Service\AiModelSyncService;
 use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
+use Plugin\AiChatAssistant42\Service\OrderPaymentSettings;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -60,6 +61,7 @@ class DashboardController extends AbstractController
         private ?AiModelSyncService $syncService = null,
         private ?LoggerInterface $logger = null,
         private ?McpOAuthRepository $mcpOAuthRepository = null,
+        private ?OrderPaymentSettings $orderPaymentSettings = null,
     ) {
     }
 
@@ -241,6 +243,9 @@ class DashboardController extends AbstractController
             'gemini' => $this->getMaskedApiKey($config->getApiKeyGemini()),
         ];
 
+        // 支払方法の候補は 1 回だけ引く（候補と選択状態で 2 回引くとクエリが二重になる）。
+        $orderPaymentOptions = $this->orderPaymentOptions();
+
         return $this->render('@AiChatAssistant42/admin/settings.twig', [
             'menus' => ['setting', 'ai_chat_assistant', 'ai_chat_assistant_settings'],
             'config' => $config,
@@ -249,6 +254,9 @@ class DashboardController extends AbstractController
             'maskedKeys' => $maskedKeys,
             'maskedMcpToken' => $config->getMaskedMcpAccessToken(),
             'oauth_connections' => $this->fetchOAuthConnections(),
+            'order_payment_options' => $orderPaymentOptions,
+            // 保存済みの ID が最優先。未保存のときだけ入力補助の初期値を選ぶ。
+            'order_payment_selected' => $config->getMcpOrderPaymentId() ?? $orderPaymentOptions['default'],
         ]);
     }
 
@@ -412,8 +420,70 @@ class DashboardController extends AbstractController
         if ($mcpTokenResponse !== null) {
             return $mcpTokenResponse;
         }
+        $orderPaymentResponse = $this->validateOrderPaymentOrRedirect($request);
+        if ($orderPaymentResponse !== null) {
+            return $orderPaymentResponse;
+        }
 
         return $this->persistSettingsAndRedirect($request, $config, $provider, $model);
+    }
+
+    /**
+     * 注文ツールの支払方法の選択肢と初期値を返す。
+     *
+     * 候補は「実行時に使える可能性があるもの」（visible な配送に紐づく Cash クラスの
+     * 支払方法）だけ。ここで候補を引けない場合は空にして、画面を落とさない。
+     *
+     * @return array{choices: array<int, array{id: int, label: string}>, default: int|null}
+     */
+    private function orderPaymentOptions(): array
+    {
+        if ($this->orderPaymentSettings === null) {
+            return ['choices' => [], 'default' => null];
+        }
+
+        try {
+            return $this->orderPaymentSettings->formOptions();
+        } catch (\Throwable $e) {
+            if ($this->logger !== null) {
+                $this->logger->warning('AiChatAssistant42: order payment choices unavailable', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            return ['choices' => [], 'default' => null];
+        }
+    }
+
+    /**
+     * 注文ツールの支払方法の検証。
+     *
+     * フォームから送られた ID を信用せず、現在の候補を引き直して確かめる。
+     * 空文字は「未設定」として許可する（注文ツールを閉じる）。
+     */
+    private function validateOrderPaymentOrRedirect(Request $request): ?Response
+    {
+        if (!$request->request->has('mcp_order_payment_id')) {
+            return null;
+        }
+
+        $raw = trim((string) $request->request->get('mcp_order_payment_id', ''));
+        if ($raw === '') {
+            return null;
+        }
+
+        $paymentId = filter_var($raw, FILTER_VALIDATE_INT);
+        $allowed = $this->orderPaymentSettings !== null
+            && is_int($paymentId)
+            && $this->orderPaymentSettings->isAllowedChoice($paymentId);
+
+        if (!$allowed) {
+            $this->addError('注文ツールの支払方法の選択が不正です。', 'admin');
+
+            return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+        }
+
+        return null;
     }
 
     /**
@@ -649,6 +719,12 @@ class DashboardController extends AbstractController
 
         if ($request->request->has('mcp_allowed_origins')) {
             $config->setMcpAllowedOrigins((string) $request->request->get('mcp_allowed_origins', ''));
+        }
+
+        // 検証済みの支払方法 ID。空文字は「未設定」（注文ツールを閉じる）。
+        if ($request->request->has('mcp_order_payment_id')) {
+            $raw = trim((string) $request->request->get('mcp_order_payment_id', ''));
+            $config->setMcpOrderPaymentId($raw === '' ? null : (int) $raw);
         }
     }
 

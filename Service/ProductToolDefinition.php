@@ -22,7 +22,8 @@ namespace Plugin\AiChatAssistant42\Service;
  * 重複定義を排除して単一の正本とする。
  * Claude / OpenAI 互換のツール定義を返す。
  *
- * 商品カタログ 7 ツール（無認証）と、会員本人の注文を返す 2 ツール（OAuth）で構成する。
+ * 商品カタログ 7 ツール（無認証）と、会員本人の注文を読む 2 ツール（OAuth `orders.read`）、
+ * 注文を書く 2 ツール（OAuth `orders.write`）で構成する。
  */
 final class ProductToolDefinition
 {
@@ -62,12 +63,46 @@ final class ProductToolDefinition
     ]];
 
     /**
+     * 注文を書くツールの認可要件（`orders.write`）。
+     *
+     * 読み取り（`orders.read`）と分けるのは、注文履歴を見せるだけの同意で
+     * 発注まで通ってしまうことを防ぐため。
+     */
+    private const ORDERS_WRITE_SECURITY = [[
+        'type' => 'oauth2',
+        'scopes' => [McpOAuthScopes::ORDERS_WRITE],
+    ]];
+
+    /**
+     * 状態を変えるが取り消せる道具（下見）の注釈。
+     *
+     * `prepare_order` は DB のドラフトを作るだけで、注文は作らない。
+     */
+    private const PREPARE_ANNOTATIONS = [
+        'readOnlyHint' => false,
+        'destructiveHint' => false,
+        'openWorldHint' => false,
+    ];
+
+    /**
+     * 状態を変え、取り消せない道具（注文確定）の注釈。
+     *
+     * 同じ token で 2 回目は失敗する（単発）ので idempotent でもない。
+     */
+    private const PLACE_ANNOTATIONS = [
+        'readOnlyHint' => false,
+        'destructiveHint' => true,
+        'idempotentHint' => false,
+        'openWorldHint' => false,
+    ];
+
+    /**
      * @var array<int, array{
      *     type: string,
      *     name: string,
      *     title: string,
      *     description: string,
-     *     annotations: array{readOnlyHint: bool, destructiveHint: bool, openWorldHint: bool},
+     *     annotations: array{readOnlyHint: bool, destructiveHint: bool, openWorldHint: bool, idempotentHint?: bool},
      *     security_schemes: array,
      *     input_schema: array
      * }>
@@ -226,6 +261,72 @@ final class ProductToolDefinition
                 'required' => ['order_no'],
             ],
         ],
+        [
+            'type' => 'function',
+            'name' => 'prepare_order',
+            'title' => '注文内容を確かめる（まだ注文しない）',
+            'description' => '注文の明細・届け先・金額（税込・日本円、送料と手数料を含む）を確かめ、'
+                . '確定用の一度きりの token を返します。この時点ではまだ注文は成立しません。'
+                . '注文は OAuth で認証した会員本人のものとして扱い、会員 ID は引数では受け取りません。'
+                . '返った token を place_order に渡すと注文が確定します。token は 15 分で失効し、1 回だけ使えます。'
+                . '商品は規格（product_class）単位で指定し、配送は 1 つだけです。',
+            'annotations' => self::PREPARE_ANNOTATIONS,
+            'security_schemes' => self::ORDERS_WRITE_SECURITY,
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'items' => [
+                        'type' => 'array',
+                        'description' => '注文する明細（1 件以上）',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'product_class_id' => [
+                                    'type' => 'integer',
+                                    'description' => '規格（product_class）の ID。get_stock が返す class_id',
+                                ],
+                                'quantity' => [
+                                    'type' => 'integer',
+                                    'description' => '数量（1 以上の整数）',
+                                ],
+                            ],
+                            'required' => ['product_class_id', 'quantity'],
+                        ],
+                    ],
+                    'shipping' => [
+                        'type' => 'object',
+                        'description' => '届け先。省略した項目は会員の既定の届け先を使います',
+                        'properties' => [
+                            'pref_id' => ['type' => 'integer', 'description' => '都道府県 ID'],
+                            'addr01' => ['type' => 'string', 'description' => '住所1'],
+                            'addr02' => ['type' => 'string', 'description' => '住所2（建物名など、任意）'],
+                        ],
+                    ],
+                ],
+                'required' => ['items'],
+            ],
+        ],
+        [
+            'type' => 'function',
+            'name' => 'place_order',
+            'title' => '注文を確定する',
+            'description' => 'prepare_order が返した token で注文を確定します。取り消せません。'
+                . 'token は 1 回だけ使え、15 分で失効します。注文は OAuth で認証した会員本人のものとなり、'
+                . '会員 ID は引数では受け取りません。'
+                . '金額が prepare_order の提示額と変わっていた場合は確定せず、やり直しを求めます。',
+            'annotations' => self::PLACE_ANNOTATIONS,
+            'security_schemes' => self::ORDERS_WRITE_SECURITY,
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'token' => [
+                        'type' => 'string',
+                        'description' => 'prepare_order が返した token（15 分で失効、1 回だけ）',
+                    ],
+                ],
+                'required' => ['token'],
+            ],
+        ],
     ];
 
     private function __construct()
@@ -238,7 +339,7 @@ final class ProductToolDefinition
      *     name: string,
      *     title: string,
      *     description: string,
-     *     annotations: array{readOnlyHint: bool, destructiveHint: bool, openWorldHint: bool},
+     *     annotations: array{readOnlyHint: bool, destructiveHint: bool, openWorldHint: bool, idempotentHint?: bool},
      *     security_schemes: array,
      *     input_schema: array
      * }>
