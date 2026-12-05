@@ -4,8 +4,8 @@
 **追跡対象として**記録する。作業計画 `Documents/plans/dev/chat-usecase-tests.md` は
 `/Documents/plans` が gitignore 対象のため、恒久記録は本ファイルを正本とする。
 
-- 対象バージョン: プラグイン 1.1.3（EC-CUBE 4.2）
-- 検証: `vendor/bin/phpunit Tests/Unit`（333 件）/ `vendor/bin/phpunit Tests/Integration`（26 件）/ `make verify`（5 項目）
+- 対象バージョン: プラグイン 1.3.0（EC-CUBE 4.2）
+- 検証: `vendor/bin/phpunit Tests/Unit`（541 + 注文書き込み分）/ `vendor/bin/phpunit Tests/Integration`（40）/ `make verify`（6 項目、PHPCS 含む）
 
 ## 一覧
 
@@ -134,6 +134,9 @@ PHPUnit は警告を例外に変換するため、単体テストでは見かけ
 を送信し、`ChatLog.session_id` が送信値と異なる（v4）こと。
 
 ## 共通の残る制約
+
+- **PHPMD は `make verify` に入れていない。** 既存コードがしきい値を超えており（例: `Service/ProductToolExecutor.php` のクラス循環的複雑度 66 > 65）、ゲートにすると新しい変更と無関係な失敗で常時赤になる。`make lint-phpmd` で単体実行できる。しきい値見直しか既存違反の解消は別タスク。
+- **注文系ツールのレート制限は IP 単位。** `prepare_order` 20/分、`place_order` 5/分を IP キーで数えるため、NAT 配下の複数利用者が上限を共有する。会員単位キーへの変更は follow-up（token は単回使用・15 分で、`prepare_order` 自体にも制限があるため実害は小さい）。
 
 - 外部 AI API・ネットワーク・`sleep` に依存するテストは追加していない（決定論のみ）。
 - `Tests/Matrix`（SQLite / MySQL / PostgreSQL）と `Tests/Functional`（EC-CUBE
