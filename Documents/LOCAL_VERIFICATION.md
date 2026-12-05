@@ -94,6 +94,11 @@ Apache は compose の `environment:` を PHP へ渡さない（`$_SERVER` に�
 プラグインのコードを差し替えたら `cache:clear --no-warmup` までを 1 組で行う
 （prod で動かしている場合は `cache:warmup --env=prod` も）。
 
+> `Tests/Docker/dbs/docker-compose.dbs.yml` は 2026-12-05 以降、起動時に
+> `/var/www/html/.env` を `.env.dist` と各サービスの `environment:` から自動生成する
+> （既存の `.env` は壊さない）。なお compose の `environment:` が PHP に渡らない
+> ことは変わらず、実効値は生成された `.env` 側である。
+
 ---
 
 ## 3. 管理画面の確認
@@ -182,6 +187,34 @@ docker compose -f docker-compose.verify.yml exec eccube php bin/console doctrine
 docker compose -f docker-compose.verify.yml exec eccube php bin/console doctrine:schema:validate
 docker compose -f docker-compose.verify.yml exec eccube sqlite3 var/eccube.db "PRAGMA table_info(plg_ai_chat_assistant_log);" | grep client_ip
 ```
+
+### 5.1 プラグインのマイグレーションだけを流す
+
+プラグインのマイグレーションは**アプリ本体とは別の履歴テーブル**
+（`migration_aichatassistant42`）を使う（`Eccube\Plugin\AbstractPluginManager::migration()` が正本）。
+`doctrine:migrations:migrate` を素で叩くとアプリ本体の分だけが対象になるので、
+プラグインの分は `--configuration` でパスと履歴テーブルを指定する。
+
+```yaml
+# /tmp/mig-plugin.yaml（コンテナ内に置く）
+migrations_paths:
+  'Plugin\AiChatAssistant42\DoctrineMigrations': '/var/www/html/app/Plugin/AiChatAssistant42/DoctrineMigrations'
+table_storage:
+  table_name: migration_aichatassistant42
+all_or_nothing: false
+check_database_platform: false
+```
+
+```bash
+# 適用 / 1 つ戻す / 再適用
+docker exec <container> php bin/console doctrine:migrations:migrate --configuration=/tmp/mig-plugin.yaml -n
+docker exec <container> php bin/console doctrine:migrations:migrate prev --configuration=/tmp/mig-plugin.yaml -n
+```
+
+2026-12-05 に SQLite / MySQL / PostgreSQL の 3 DB で `up` → `down` → `up` が通ることを
+確認済み（DDL は `PlatformDdl` 経由なので方言差はない）。
+なお SQLite は履歴が空だと 13 件まとめて適用されるが、`IF NOT EXISTS` と
+`hasColumn` ガードにより冪等であることも同時に確認した。
 
 ---
 

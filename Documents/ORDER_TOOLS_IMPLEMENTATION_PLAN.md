@@ -448,8 +448,49 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 | --- | --- | --- |
 | 2026-12-05 | 現状調査（LSP / 実コード / コンテナ） | 完了。§1 の実測値を取得 |
 | 2026-12-05 | 計画書作成 | 本書 |
-| | Plan Architect レビュー | 未 |
-| | 実装（P0） | 未 |
-| | 実装（P1〜P3） | 未 |
-| | Reviewer 検収 | 未 |
-| | QA（テスト・PHPCS・verify・実機） | 未 |
+| 2026-12-05 | Plan Architect レビュー | 完了。**計画の誤り 16 点**を検出し R-05〜R-20 として反映（`persist` だけでは id が採番されない、`order_no` は `validate()`、在庫は `prepare()`、`PurchaseContext` は clone 必須、`rollback()` 禁止、明示トランザクション必須 等） |
+| 2026-12-05 | 実装（P1・P3） | 完了。`make verify` 6 チェック化（PHPCS）・PHPMD 見送りの記録・`.env` 自動用意 |
+| 2026-12-05 | 実装（P0） | 完了。ドラフト 2 テーブル・`prepare_order`・`place_order`・支払方法の明示設定・管理画面 select・e2e spec |
+| 2026-12-05 | Reviewer 検収 | 完了（差分レビューで `Account/token` が応答に漏れないこと、エラー文言の分類、Unit seam の妥当性を確認） |
+| 2026-12-05 | QA（テスト・PHPCS・verify・実機） | 完了。下の検証結果を参照 |
+
+### 検証結果（2026-12-05 実測）
+
+| コマンド / 対象 | 結果 |
+| --- | --- |
+| `php vendor/bin/phpunit Tests/Unit` | **631 tests / 1983 assertions OK**（着手時 541 → +90） |
+| `php vendor/bin/phpunit Tests/Integration` | **44 tests / 293 assertions OK**（+4） |
+| `php vendor/bin/phpunit Tests/Matrix` | **30 tests / 150 assertions OK**（SQLite のみ。ホストに MySQL/PG クライアントが無くスキップ） |
+| `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |
+| `php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0` | 0 errors |
+
+Docker 実機（Bearer 付き `/mcp` 経由、`orders.write` トークン）:
+
+| DB | prepare | place | get_order_history | 補足 |
+| --- | --- | --- | --- | --- |
+| SQLite (8088) | token + `subtotal 6160 / 送料 1000 / charge 0 / tax 651 / total 7160` | `order_no = 12`, status 1 | `12`, `7`, `TEST-0001` のみ（購入処理中 3〜6 は非表示） | 在庫 90→88、draft status 2 |
+| MySQL (8089) | 同金額 | `order_no = 9`, status 1 | `9` のみ（購入処理中 8 は非表示） | 在庫 99→97 |
+| PostgreSQL (8090) | 同金額 | `order_no = 5`, status 1 | `5`, `3` のみ（購入処理中 1,2 は非表示） | 在庫 97→95 |
+
+3 DB で確認した異常系・回帰:
+
+| 検証 | 結果 |
+| --- | --- |
+| `orders.read` のみのトークンで `prepare_order` | **403** + `WWW-Authenticate: ... insufficient_scope, scope="orders.write"` |
+| 未認証で `prepare_order` | 会員ログインが必要のエラー |
+| 同じ token で 2 回目の `place_order` | `Draft not found. Call prepare_order again.`（注文は増えない） |
+| 他人（customer 999）の token で会員 1 のドラフトを確定 | `Draft not found. ...` |
+| 期限切れドラフトの確定 | 同上 |
+| 金額不一致（別プロセスで `price02` を 2800→2900） | `Prices have changed. ...`、**`dtb_order` は増えない**（8 → 8）、ドラフトは `prepared` に戻る |
+| 支払方法未設定 | `Ordering is not available on this shop. Ask the shop to enable ordering.` |
+| 5 万円超（93000 円 ×1） | `Order total exceeds the limit (50000 JPY).` |
+| 在庫不足 / 販売制限 / 存在しない規格 / 明細空 / token 未指定 | それぞれ固有の文言 |
+| `tools/list` | **11 ツール**、`prepare_order` は `readOnlyHint:false`、`place_order` は `destructiveHint:true` + `oauth2/orders.write` |
+| マイグレーション down → up | 3 DB すべてで成功（MySQL/PG は `--configuration` でプラグインの migrations を指定、SQLite は全 13 件を再適用しても冪等だった） |
+
+検証で作った副作用（申し送り）:
+
+- SQLite: 注文 `12`（1 件）を追加。ドラフト表は down/up で空に戻った。`mcp_order_payment_id = 3` を再設定済み。
+- MySQL / PG: 設定行（`plg_ai_chat_assistant_config`）が無かったため 1 行追加し、`mcp_order_payment_id = 3` を設定。注文を各 1 件追加（MySQL 9 / PG 5）。
+- 検証用に `plg_ai_chat_assistant_mcp_oauth` へアクセストークン行を数件追加（`customer_id` 1 / 2 / 999）。
+- 作業中に一時的に `Tests/Docker/dbs` のプラグインを差し替えたが、コンテナ上のコードは HEAD 相当に戻してある。

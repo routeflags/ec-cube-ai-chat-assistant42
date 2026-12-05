@@ -75,7 +75,7 @@ DB 依存の検証は含まれない。
 | `Tests/Unit/Controller/Api/ChatApiControllerTest.php` | 26 | HTTP ステータス（403 / 429 / 400 / 500 / 200）、共同作業者への引数、シナリオ即答（`response_type`）、メール返信依頼、セッション ID 正規化、ツール実行の委譲 |
 
 不具合 A〜E の修正で追加したテストは **33 件**（既存 1 件を新しい仕様の検証に置き換え）。
-`Tests/Unit` 全体は **301 → 333 件**（本 README が対象とするチャット関連の追加分）。その後 OAuth の認可サーバー（`/authorize`・メタデータ・DCR/CIMD・`/mcp` の Bearer 受理・注文履歴ツール・移植可能なマイグレーション）で 207 件増え、現在は **540 件**（Integration は 40 件）。OAuth 側の内訳は [MCP_OAUTH_DESIGN.md](MCP_OAUTH_DESIGN.md) 9 章に置いている。
+`Tests/Unit` 全体は **301 → 333 件**（本 README が対象とするチャット関連の追加分）。その後 OAuth の認可サーバー（`/authorize`・メタデータ・DCR/CIMD・`/mcp` の Bearer 受理・注文履歴ツール・移植可能なマイグレーション）で 207 件増え、注文書き込みツール（`prepare_order` / `place_order`、ドラフト 2 テーブル、支払方法の明示設定）で 91 件増えて、現在は **631 件**（Integration は 44 件、Matrix は 30 件）。OAuth 側の内訳は [MCP_OAUTH_DESIGN.md](MCP_OAUTH_DESIGN.md) 9 章、注文書き込み側は [ORDER_TOOLS_IMPLEMENTATION_PLAN.md](Documents/ORDER_TOOLS_IMPLEMENTATION_PLAN.md) 7 章に置いている。
 
 `Tests/Stubs/Eccube/Controller/AbstractController.php` には Symfony 6.4 `AbstractController::json` と
 同一シグネチャの `json()` を追加している（EC-CUBE 4.2 は `json()` を定義しないため、スタブは
