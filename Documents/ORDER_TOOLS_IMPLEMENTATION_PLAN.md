@@ -1,0 +1,370 @@
+# 注文書き込みツール（`orders.write`）実装計画
+
+作成日: 2026-12-05 / 対象: main `f77458b`（1.2.0）
+
+## 0. この文書の位置づけ
+
+- **設計判断の正本は `Documents/ORDER_TOOLS_DESIGN.md`**（案 C = 2 段階 + 専用ドラフトテーブル、
+  1 配送のみ、ポイント 0 固定、値引きなし、`add_to_cart` を出さない）。本書はその決定を
+  変更せず、**Bdd のタスク・受け入れ条件・検証手順**に落とすための文書である。
+- 実装中に出た「設計書に書かれていない小さな判断」は §5 に追記し、親の判断待ちと
+  「こちらで決めた」を分けて残す。
+
+---
+
+## 1. 着手時点の実測（推測ではなく実行結果）
+
+| 項目 | 実測 | 確認方法 |
+| --- | --- | --- |
+| Unit | 541 tests / 1699 assertions OK | `php vendor/bin/phpunit Tests/Unit` |
+| Integration | 40 tests / 269 assertions OK | `php vendor/bin/phpunit Tests/Integration` |
+| `make verify` | 5 チェック緑（route 40 >= 28） | `./bin/verify-plugin.sh` |
+| PHPCS | **243 errors / 14 files**（うち 231 は `Tests/Stubs`、残り 2 件は `bin/bump-version.php` と `McpOAuthAuthorizeControllerTest.php`） | `php vendor/bin/phpcs --standard=phpcs.xml.dist --report=summary` |
+| PHPMD | 既存違反あり（例: `ProductToolExecutor` クラス複雑度 66 > 65、`PageContextService::parse` 循環 12） | `php vendor/bin/phpmd Service,Repository,Entity,Controller text phpmd.xml` |
+| e2e | **既に 9 tools**（`T-01`/`T-03` が `body.tools.length === 9`）。「7 ツールのまま」は古い前提。残作業は OAuth 注文系 spec のみ | `grep -n "toBe(9)" e2e/mcp.spec.ts` |
+| Matrix | ホストに `mysqladmin` / `pg_isready` が無く、MySQL / PG は skip（SQLite のみ実行） | `which mysqladmin psql pg_isready` → 空 / `brew services list` → 該当なし |
+| 検証コンテナ | `eccube-verify-dbs-eccube-{sqlite,mysql,pg}-1` 稼働、8088/8089/8090 いずれも 200。マウント元は**親 worktree の `Tests/Docker/dbs/{sqlite,mysql,pg}`** | `docker inspect` |
+| テスト実行環境 | 自 worktree に `vendor/` が無い。親 worktree の `vendor` をコピー + `composer dump-autoload` で 541/40 が再現できた（§6） | 実行結果 |
+| PHP | 8.2.33（ホスト） / コンテナは php:8.1 | `php -v` / `docker exec ... php -v` |
+
+EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
+
+- `Eccube\Service\PurchaseFlow\PurchaseFlow::validate()/commit()`。`calculateAll()` が
+  subtotal / total / tax / charge / delivery_fee を再計算する（`src/Eccube/Service/PurchaseFlow/PurchaseFlow.php`）。
+- `shopping` フローの登録内容（`app/config/eccube/packages/purchaseflow.yaml`）:
+  itemValidators = Delivery/ProductStatus/PriceChange/ClassCategory、
+  holderValidators = StockMultiple/SaleLimitMultiple/EmptyItems、
+  holderPreprocessors = Tax / **OrderNoProcessor** / DeliveryFee / DeliveryFeeFreeByShipping / PaymentCharge / Tax、
+  postValidators = PointRate/AddPoint/Payment/PaymentTotalLimit/PaymentTotalNegative/PaymentChargeChange/DeliveryFeeChange/TaxRateChange、
+  purchase = PreOrderId/Point/StockReduce/CustomerPurchaseInfo/OrderUpdate。
+- `OrderNoProcessor` は **`$Order->getId()` が null だと何もしない** → 確定時は「一度 persist して id を採番 → validate → commit」の順が必須。
+- `Payment` は `method_class` / `visible` / `charge` を持つ。`Eccube\Service\Payment\Method\Cash` が銀行振込・代引の実装クラス。
+- `Customer` は `name01/name02/addr01/addr02/phone_number/Pref` を持つ（既定届け先の判定に使う）。
+- `ProductClass` は `stock/stock_unlimited/sale_limit/price02` を持つ。
+
+---
+
+## 2. スコープ
+
+| 優先 | 内容 | 状態 |
+| --- | --- | --- |
+| P0 | `prepare_order` / `place_order`（`orders.write`）+ ドラフト 2 テーブル + テスト | 本計画の主対象 |
+| P1 | `make verify` に PHPCS 組込み、Matrix 追加、CI は**親の承認待ち** | 実施（CI 以外） |
+| P2 | ドキュメント整合（5 本） | 実施 |
+| P3 | `.env` 自動用意、`make package`、実機 ChatGPT は不可 | 一部実施 |
+
+非スコープ（設計書 §6 で確定済み・触らない）: 複数配送、ポイント利用、クーポン/値引き、`add_to_cart`、
+会員 ID のツール引数受け取り、外部 HTTPS 公開に依存する実機 ChatGPT 接続。
+
+---
+
+## 3. BDD タスク一覧
+
+記法: **Given**（前提） / **When**（操作） / **Then**（期待する振る舞い）。
+「対象」は触るファイル。
+
+### T-01 ドラフトテーブル 2 つとマイグレーション
+
+- **Given** 3 DB（MySQL / PostgreSQL / SQLite）のいずれかで未適用のプラグイン
+- **When** `bin/console doctrine:migrations:migrate` を流す
+- **Then** 2 テーブルが同じ意味のスキーマで作られ、`down` で両方消える
+
+| テーブル | 列 | 制約 |
+| --- | --- | --- |
+| `plg_ai_chat_assistant_order_draft` | `id`, `customer_id`, `token_hash`(64), `payment_id`, `pref_id`, `addr01`(255), `addr02`(255), `subtotal`, `delivery_fee_total`, `charge`, `tax`, `total`, `expires_at`, `status`(smallint), `create_date`, `update_date` | UNIQUE(`token_hash`), INDEX(`customer_id`) |
+| `plg_ai_chat_assistant_order_draft_item` | `id`, `draft_id`, `product_class_id`, `quantity`, `unit_price` | INDEX(`draft_id`) |
+
+- 期待する振る舞い
+  - DDL は `DoctrineMigrations/PlatformDdl.php` の既存 API（`createTable` / `unsignedInt` / `datetime` / `dropTable`）だけを使い、DB 分岐を書かない。
+  - **設計書 §4 の ER に対する追加列は `charge` と `tax` の 2 つ**。理由: 提示額と確定額の一致検証（`place_order` 手順 4）で `total` だけを見ると、手数料や税の内訳が変わったケースを「一致」と誤判定するため。設計書側にも同じ理由を 1 行追記する。
+  - 氏名・電話番号はドラフトに持たない（確定時に `Customer` から取る）。個人情報の複製を増やさないため。
+
+### T-02 エンティティ / リポジトリ
+
+- **Given** プラグインの Entity / Repository 構成（`Entity/ChatLog.php`、`Repository/ChatLogRepository.php` の流儀）
+- **When** `OrderDraft` / `OrderDraftItem` と `OrderDraftRepository` を追加する
+- **Then** 既存の流儀（`declare(strict_types=1)`、`@ORM\` アノテーション、`LifecycleCallbacks` で `create_date`/`update_date`）に揃う
+
+- 振る舞い
+  - `OrderDraft::STATUS_PREPARED = 1` / `STATUS_PLACED = 2` / `STATUS_EXPIRED = 3`（設計書の `prepared / placed / expired` に対応）
+  - `OrderDraftRepository::findByTokenHashForCustomer(string $hash, int $customerId): ?OrderDraft` — **会員条件を必ずクエリに入れる**（他人の token を引けない）。
+  - `OrderDraftRepository::expirePreparedForCustomer(int $customerId): int` — 同会員の `prepared` を `expired` に倒す。
+  - `OrderDraftRepository::claimForPlacement(...)` — `status=prepared` かつ `expires_at > now` を条件にした原子的更新（二重実行対策）。UPDATE の affected rows = 1 を「取れた」と判定する。
+
+### T-03 `prepare_order` 正常系（既定の届け先）
+
+- **Given** OAuth トークン（`orders.write`）で認証済みの会員。既定届け先（Pref + addr01）あり。商品 A（`product_class_id=1`, 在庫 5, 販売制限なし, 公開）
+- **When** `prepare_order` に `{items:[{product_class_id:1, quantity:2}]}` を渡す
+- **Then** 金額内訳・明細・届け先・支払方法と**一度きりの token** が返り、DB には SHA-256 だけが入る
+
+- 期待する振る舞い
+  - 返る `token` は生値。DB の `token_hash` は `hash('sha256', $token)`。生値は DB・ログ・監査に残さない。
+  - `expires_at` は作成 + 15 分。`note` で「15 分以内に `place_order`、token は 1 回だけ」を AI に伝える。
+  - 金額は EC-CUBE 本体と同じ計算（`PurchaseFlow` の shopping フロー `validate` を一時 `Order` に対して実行して得た値）をスナップショットする。
+  - 同会員の古い `prepared` ドラフトは `expired` に倒す（行は消さない。監査のため）。
+  - 応答に `customer_id` は含めない。
+
+### T-04 `prepare_order` 異常系
+
+| シナリオ | Given / When | Then（応答 `error`） |
+| --- | --- | --- |
+| 未ログイン | 会員 ID なしで呼ぶ | `This tool requires member login (OAuth). ...`（既存 `MEMBER_LOGIN_REQUIRED` と同一文言） |
+| 明細なし | `items: []` | `items must not be empty.` |
+| 明細の形が不正 | `items: [{quantity:1}]` | `items[i].product_class_id is required.` |
+| 数量不正 | `quantity: 0` / `-1` / 小数 | `items[i].quantity must be a positive integer.` |
+| 存在しない規格 | `product_class_id: 999999` | `Product class 999999 is not available.` |
+| 非公開 | 商品の `ProductStatus` が公開以外 | `Product is not on sale.`（商品名は返す） |
+| 在庫不足 | 在庫 1 に数量 2 | `Not enough stock for "<商品名>". Available: 1.` |
+| 販売制限超過 | `sale_limit = 2` に数量 3 | `Quantity exceeds the sale limit for "<商品名>". Limit: 2.` |
+| 届け先なし | 会員に Pref / addr01 が無い | `This member has no shipping address. Ask the shop to register one.` |
+| 銀行振込以外 | 有効な振込 Payment が無い | `Bank transfer is not available on this shop.` |
+| 上限超過 | 合計 50,001 円 | `Order total exceeds the limit (50000 JPY).` |
+
+- 共通の振る舞い
+  - 検証順は「引数 → 会員 → 明細 → 商品/在庫 → 届け先 → 支払方法 → 合計上限」。
+    上限判定は税・送料・手数料込みの `total` で行う。
+  - 検証に失敗したときは**ドラフトを作らない**（途中状態を残さない）。
+  - 例外にせず `['error' => ...]` を返す（既存 9 ツールと同じ。AI が読み返して修正できる）。
+    想定外の例外だけが `isError: true` になる。
+
+### T-05 token の発行と保存
+
+- **Given** 正常な `prepare_order` 呼び出し
+- **When** 2 回連続で呼ぶ
+- **Then** 2 回目の token だけが有効で、1 回目のドラフトは `expired`
+
+- 期待する振る舞い
+  - token は `random_bytes(32)` の base64url（43 文字）。推測不能であること。
+  - DB には SHA-256 hex（64 文字）のみ。**生 token で引くクエリは書かない**（常に hash してから引く）。
+  - TTL は 15 分固定（定数 `DRAFT_TTL_MINUTES = 15`）。
+
+### T-06 `place_order` 正常系
+
+- **Given** T-03 で得た有効な token（同一会員・期限内・金額未変更・在庫あり）
+- **When** `place_order` に `{token: ...}` を渡す
+- **Then** `dtb_order` / `dtb_order_item` / `dtb_shipping` が 1 トランザクションで作られ、`order_no` が採番され、ドラフトが `placed` になる
+
+- 期待する振る舞い
+  - 手順は設計書 §4 の 6 ステップの通り。実装上の順序は
+    `draft 取得（status/期限）→ 状態を原子的に確保 → 商品/在庫/制限を再検証 →
+     一時 `Order` を組み立てて persist（id 採番）→ `PurchaseFlow::validate` → 金額一致検証 →
+     `PurchaseFlow::commit`（在庫減算・`order_no`・`OrderStatus` 更新）→ `flush` → ドラフト `placed` → `commit`。
+  - 金額一致検証は `subtotal / delivery_fee_total / charge / tax / total` の 5 つを突き合わせる。
+  - 応答は `order_no`, `order_date`, `amounts`, `items`, `placed: true`, `note`。
+  - 注文完了メールは EC-CUBE 店頭と同じ `MailService::sendOrderMail()` を**コミット後**に呼び、
+    失敗しても注文は成立させる（ログのみ）。`try/catch` で握る理由: メール設定不備で
+    確定済み注文を巻き戻さないため（§5 の決定 D-03）。
+
+### T-07 `place_order` 異常系
+
+| シナリオ | Given / When | Then |
+| --- | --- | --- |
+| token 不正 | ランダム文字列 | `Draft not found. Call prepare_order again.`（存在しない/他人の token を区別しない） |
+| 期限切れ | `expires_at` を過去にした draft | `Draft not found. ...`（同上。期限切れと不在を区別しない） |
+| 二重実行 | 同じ token で 2 回目 | 1 回目は成功、2 回目は `Draft not found. ...`、注文は 1 件だけ |
+| 金額不一致 | prepare 後に商品価格を変更 | `Prices have changed. Call prepare_order again.`、注文は作られない |
+| 在庫不足 | prepare 後に在庫を減らす | `Not enough stock ...`、注文は作られない |
+| 上限超過（再検証） | prepare 後に価格が上がり 5 万円超 | `Order total exceeds the limit (50000 JPY).` |
+| 未ログイン | 会員 ID なし | `MEMBER_LOGIN_REQUIRED` |
+| 引数なし | `{}` | `token is required.`（`input_schema.required` 経由） |
+
+- 例外を投げた場合も**トランザクションをロールバック**し、ドラフトを `prepared` のまま残す
+  （利用者がやり直せるようにする）。`placed` に倒すのは注文作成が成功したときだけ。
+
+### T-08 ツール定義・scope・ディスパッチ・DI
+
+- **Given** 既存 9 ツールの定義・scope・配線
+- **When** 2 ツールを追加する
+- **Then** `tools/list` が 11 件を返し、`orders.write` 無しのトークンでは 403 `insufficient_scope`、
+  静的トークンでは「会員ログインが必要」が返る
+
+| 変更点 | 期待する振る舞い |
+| --- | --- |
+| `ProductToolDefinition` | `prepare_order` / `place_order` を追加。`security_schemes` は `[{type: oauth2, scopes: [orders.write]}]`。`prepare_order` は `readOnlyHint: false, destructiveHint: false`、`place_order` は `destructiveHint: true, idempotentHint: false` |
+| `McpToolScopeMap` | 2 ツールに `McpOAuthScopes::ORDERS_WRITE` を割当（既存の「ツールを追加したら 1 行足す」契約） |
+| `ProductToolExecutor` | `MEMBER_REQUIRED_TOOLS` に 2 ツールを追加し、`match` に分岐追加。**引数 `customer_id` は無視**する（`$customerId` 引数のみが正） |
+| `McpHttpService` | 変更不要（`ProductToolExecutor` へ委譲済み）。ツール数のハードコードがあれば 11 に |
+| `Resource/config/services.yaml` | 新サービスを明示定義（`$productRepository` 等の名前付き注入）。`ProductToolExecutor` のコンストラクタに新サービスを nullable で追加 |
+
+- ツール説明文（AI が読む）に必ず含めること
+  - 「注文は会員本人のもの。会員 ID は OAuth トークンから決まる」
+  - `prepare_order` は「まだ注文しない。金額と token を返すだけ」
+  - `place_order` は「取り消せない。token は 1 回だけ、15 分で失効」
+
+### T-09 Unit テスト
+
+| ファイル | ケース（期待する振る舞い） |
+| --- | --- |
+| `Tests/Unit/Service/OrderWriteToolsTest.php` | T-03 正常系、T-04 の 11 異常系、token が SHA-256 で保存される、TTL 15 分、古いドラフト失効 |
+| `Tests/Unit/Service/OrderPlacementTest.php` | T-06 正常系（`order_no` 反映・`placed`）、T-07 の 8 異常系、二重実行で注文が 1 件、金額不一致で注文が作られない |
+| `Tests/Unit/Service/ProductToolDefinitionTest.php`（更新） | 11 ツール、`orders.write` 宣言、`place_order` が destructive |
+| `Tests/Unit/Service/McpToolScopeMapTest.php`（更新） | 全ツールが scope 表に載る（漏れ検知） |
+| `Tests/Unit/Service/ProductToolExecutorTest.php`（更新） | `customer_id` 引数を無視、未ログインで拒否 |
+
+- EC-CUBE の `Order` / `ProductClass` / `Payment` / `PurchaseFlow` は既存 `Tests/Stubs` の流儀でスタブ化する。
+  本体クラスを組み立てられないものは `Tests/Stubs/Eccube/...` に追加し、**実装クラスではなくインタフェース越しに呼ぶ**。
+
+### T-10 Integration（DI 配線）
+
+- **Given** `Tests/Integration/ServiceWiringTest.php` の静的配線検証
+- **When** 新サービス・新引数を追加
+- **Then** `services.yaml` の `arguments` とコンストラクタの名前・型・必須数が一致する
+
+### T-11 Matrix（3 DB）
+
+- **Given** 3 DB のいずれか
+- **When** ドラフト用マイグレーションを適用し、`OrderDraftRepository` の各クエリを実行
+- **Then** token hash の UNIQUE、会員条件つき取得、期限切れ判定、`expired` への倒し込みが 3 DB で同じ結果になる
+
+- 注記: `incomplete_order_status_hidden`（EC-CUBE の Doctrine フィルタ）は EC-CUBE カーネルが要るため
+  Matrix（プラグイン単体）では再現できない。**この点は Matrix の対象を我々のスキーマに限定し、
+  フィルタの効きは Docker 実機（T-16）で確認する**。理由を `Tests/README.md` に残す。
+
+### T-12 e2e（OAuth 注文系 spec）
+
+- **Given** Docker の EC-CUBE（会員・商品・銀行振込が投入済み）
+- **When** `e2e/mcp-orders.spec.ts` を実行
+- **Then** 同意 → `/token`（PKCE）→ Bearer 付き `/mcp` で `prepare_order` → `place_order` → `get_order_history` に反映、が HTTP で通る
+
+- 期待する振る舞い
+  - 既存 `e2e/mcp.spec.ts` は触らない（9 tools のまま）。
+  - 環境変数（`E2E_MCP_ORDERS_BASE_URL` 等）が無い場合は `test.skip` で graceful skip（既存流儀に合わせる）。
+  - 実注文を作るため、実行は明示フラグ時のみ。
+  - e2e の tool 数検証を 11 に更新するのは `mcp.spec.ts` 側の 1 行（`toBe(9)` → `toBe(11)`）だが、
+    **P0 のツール追加と同じコミットで行う**（片方だけ古くならないように）。
+
+### T-13 `make verify` に PHPCS を組込む
+
+- **Given** `bin/verify-plugin.sh` は 5 チェック
+- **When** 6 チェック目に PHPCS を追加
+- **Then** プラグイン本体コードの PHPCS エラー 0 で緑、違反を入れると赤
+
+- 前提として必要な整備（実測に基づく）
+  - `phpcs.xml.dist` に `Tests/Stubs` の除外を追加（EC-CUBE コアからの移設スタブで、本プラグインのコードではない）。
+  - `bin/bump-version.php` の 1 件（ヘッダ空行）を `phpcbf` で修正。
+  - `Tests/Unit/Controller/McpOAuthAuthorizeControllerTest.php` の「1 ファイル 1 クラス」違反は、
+    テスト用ヘルパクラスを許容する規則除外（`Tests/*` に対して `PSR1.Classes.ClassDeclaration.MultipleClasses` を除外）で解消し、理由を config にコメント。
+  - 実行は `--warning-severity=0`（エラーのみ）。警告は既存に 56 件あり、緑条件に入れない。
+
+### T-14 PHPMD は見送り（理由を残す）
+
+- **Given** `phpmd.xml` と既存違反（`ProductToolExecutor` クラス複雑度 66 など）
+- **When** `make verify` への組込みを検討
+- **Then** 見送り、理由を `Documents/KNOWN_ISSUES.md` と Makefile のコメントに残す
+
+- 理由: 既存コードが閾値超過しており、ゲートにすると「新規変更と無関係な失敗」で常時赤になる。
+  循環的複雑度の低減は別タスク（リファクタ）として切り出す。
+
+### T-15 ドキュメント整合（P2）
+
+| ファイル | 何を直すか |
+| --- | --- |
+| `Documents/MCP_OAUTH_DESIGN.md` | 状態表の「`/register` 未実装」「注文ツール本体は未実装」を実態へ。§6 のツール表を 11 ツールへ。§8 PR 表の 5 を完了に |
+| `Documents/CHATGPT_PLUGIN_PLAN.md` | ステータス「計画（コード変更は未着手）」→ 実態 |
+| `Documents/KNOWN_ISSUES.md` | 「Unit 333 / Integration 26」「対象 1.1.3」→ 実測値・現行バージョン。PHPMD 見送りの理由を追記 |
+| `Tests/README.md` §4 | 保留リストの 14〜19 を実装状況へ（14/15 実装済み、16/17 実装、18/19 は設計で決着） |
+| `Documents/CHANGELOG.md` | 1.2.0 に追記（リリース済みのため、必要なら 1.2.1 を切る — §5 判断依頼） |
+| `Documents/ORDER_TOOLS_DESIGN.md` | §4 ER に `charge`/`tax` 列、§6 に実装済みの注記 |
+| `e2e/README.md` | 9 tools → 11 tools、OAuth 注文 spec の追記 |
+
+### T-16 Docker 実機検証
+
+- **Given** 稼働中の 3 コンテナ（SQLite / MySQL / PG）
+- **When** 自分のプラグインを `docker cp` で入れ、`cache:clear --no-warmup` してから
+  同意 → `/token` → `prepare_order` → `place_order` → `get_order_history` を叩く
+- **Then** 3 DB で注文が作られ、履歴に出て、購入処理中の受注が混ざらない
+
+- 注意: コンテナは**親 worktree** をマウントしている共有物。検証は 1 本ずつ直列に実行し、
+  終わったら元のファイルへ戻す（他者の作業を壊さない）。
+
+### T-17 検証コンテナの `.env` 自動用意（P3）
+
+- **Given** Apache は compose の `environment:` を PHP に渡さず、実効値はコンテナ内 `/var/www/html/.env`
+- **When** `.env` が無い
+- **Then** `index.php` が `.env.install` を読み `APP_ENV=install` になり `/` がインストーラーへ 302 する
+
+- 期待する振る舞い: `Tests/Docker/dbs/docker-compose.dbs.yml` の起動コマンドで
+  `.env.dist` から `.env` を用意し、各サービスに `APP_ENV` / `DATABASE_URL` を書く（既存があれば触らない）。
+
+### T-18 パッケージ（P3）
+
+- **Given** `make package`
+- **When** 1.2.0（または §5 で決めた版）の tarball を作る
+- **Then** `Documents/` と `Tests/` を除いた配布物になり、`app/Plugin/AiChatAssistant42` に展開できる
+
+- 管理画面アップロードはブラウザ操作が要るため、**tarball の中身検証まで**を本作業の完了条件とする。
+
+---
+
+## 4. 受け入れ条件（検収チェックリスト）
+
+1. `php vendor/bin/phpunit Tests/Unit` が全件 OK（541 + 追加分）
+2. `php vendor/bin/phpunit Tests/Integration` が全件 OK
+3. `./bin/verify-plugin.sh` が 6 チェック緑（PHPCS 込み）
+4. `php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0` が 0 errors
+5. `tools/list` が 11 件、`_meta.securitySchemes` が `orders.write` を宣言
+6. `orders.write` 無しトークンで 403、静的トークンで「会員ログインが必要」
+7. ツール引数に `customer_id` を入れても他人の注文を操作できない（Unit で固定）
+8. 5 万円超・代引・住所なし・在庫不足・期限切れ・二重実行・金額不一致のすべてで注文が作られない
+9. 正常系で `order_no` が採番され、`get_order_history` に出る（Docker 実機）
+10. 3 DB でマイグレーションが通り、`down` で戻る
+11. ドキュメントの古い記述（未実装・旧テスト件数）が残っていない
+
+---
+
+## 5. 判断（こちらで決めた / 親の判断待ち）
+
+### こちらで決めた（設計書の範囲内の実装詳細）
+
+| # | 決定 | 理由 |
+| --- | --- | --- |
+| D-01 | ドラフトに `charge` と `tax` を追加 | 提示額と確定額の一致検証を `total` だけで行うと誤判定するため（T-01） |
+| D-02 | 氏名・電話はドラフトに保存せず、確定時に `Customer` から取る | 個人情報の複製を増やさない（T-01） |
+| D-03 | 注文完了メールはコミット後に送り、失敗しても注文は成立させる | 店頭と同じ通知を保ちつつ、メール不備で確定済み注文を巻き戻さない |
+| D-04 | 期限切れと token 不在は同じ文言 | 区別しても利用者の次の行動（`prepare_order` やり直し）が変わらないため |
+| D-05 | PHPCS は「Tests/Stubs 除外 + エラーのみ」でゲート化 | 231 件は EC-CUBE コアの移設スタブで、本プラグインの品質指標にならない |
+| D-06 | PHPMD はゲート化しない | 既存違反が閾値超過。混ぜると無関係な失敗で常時赤（T-14） |
+| D-07 | Matrix の注文テストは「ドラフトのスキーマ/リポジトリ」に限定 | `incomplete_order_status_hidden` はカーネル依存でプラグイン単体では再現できない（T-11） |
+| D-08 | e2e の注文 spec は明示フラグ時のみ実行 | 実注文を作るため、通常の検証で副作用を出さない |
+
+### 親の判断待ち（回答があるまでスコープを広げない）
+
+| # | 論点 | 選択肢 | 推奨 |
+| --- | --- | --- | --- |
+| Q-01 | バージョン | (a) 1.2.1 patch（バグ修正扱い）/ (b) 1.3.0 minor（ツール追加は機能追加）/ (c) 据え置き | **(b)** ツール 2 本追加は後方互換の機能追加 |
+| Q-02 | `.github/workflows`（CI） | (a) 追加する / (b) 今回は追加しない | **(b)** 未追跡で親の管理下。内容は別途相談 |
+| Q-03 | 実機 ChatGPT 接続 | (a) 今回は不可として文書に残す / (b) 公開 HTTPS を用意 | **(a)** この環境では不可（設計書 13 章の確定値を維持） |
+| Q-04 | `place_order` 成功時のメール送信（D-03） | (a) 送る / (b) 送らない | **(a)** 店頭の注文と挙動を揃える（外すのは 1 行） |
+
+---
+
+## 6. 検証コマンド（実行したもの / するもの）
+
+```bash
+# 自 worktree に vendor が無い場合（親 worktree の vendor を複製して autoload を張り直す）
+cp -a <親worktree>/vendor ./vendor && composer dump-autoload --no-interaction
+
+php vendor/bin/phpunit Tests/Unit
+php vendor/bin/phpunit Tests/Integration
+php vendor/bin/phpunit Tests/Matrix          # SQLite のみ（ホストに MySQL/PG クライアント無し）
+./bin/verify-plugin.sh
+php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0
+
+# Docker 実機（共有コンテナ。直列に実行し、終わったら戻す）
+docker cp ./Plugin  eccube-verify-dbs-eccube-sqlite-1:/var/www/html/app/Plugin/AiChatAssistant42
+docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php bin/console cache:clear --no-warmup'
+```
+
+---
+
+## 7. 進捗ログ
+
+| 日付 | 段階 | 結果 |
+| --- | --- | --- |
+| 2026-12-05 | 現状調査（LSP / 実コード / コンテナ） | 完了。§1 の実測値を取得 |
+| 2026-12-05 | 計画書作成 | 本書 |
+| | Plan Architect レビュー | 未 |
+| | 実装（P0） | 未 |
+| | 実装（P1〜P3） | 未 |
+| | Reviewer 検収 | 未 |
+| | QA（テスト・PHPCS・verify・実機） | 未 |
