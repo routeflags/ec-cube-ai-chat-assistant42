@@ -2,8 +2,8 @@
 
 本プラグインが提供する MCP サーバー（`POST /mcp`）を、ChatGPT のプラグイン（旧コネクター / 旧 Apps SDK）および Claude のコネクターとして登録・公開するための計画。
 
-- ステータス: **計画（コード変更は未着手）**
-- 対象バージョン: 1.1.3（`Service/McpHttpService.php` の `SERVER_VERSION`）
+- ステータス: **実装済み（1.3.0）** — MCP サーバー、OAuth 2.1（DCR / PKCE / 同意 / token / revoke / メタデータ 2 本）、注文ツール（読み取り 2 + 書き込み 2）までコード完了・テスト緑。残るのは登録・公開の**運用**（Phase 1 のセルフ接続手順、Phase 2/3）だけ。実機 ChatGPT 接続は公開 HTTPS URL が要るため未実施（`Documents/MCP_OAUTH_DESIGN.md` 13 章に確定値と手順を記載）
+- 対象バージョン: 1.3.0（`Service/McpHttpService.php` の `SERVER_VERSION`）
 - 調査根拠: 本リポジトリ最終更新時点で公開されていた OpenAI / Anthropic の開発者ドキュメント（末尾「参考」）。両社とも名称・要件の変更が速いため、着手時に再確認する。
 
 ---
@@ -24,7 +24,7 @@
 | エンドポイント | `POST /mcp`（Streamable HTTP, JSON 応答）、`GET /.well-known/mcp.json`（独自 Discovery）、`GET /.well-known/mcp`（エイリアス） | `Resource/config/routes.yaml`, `Controller/McpHttpController.php` |
 | トランスポート | Streamable HTTP。`GET /mcp` は 405（SSE 不提供を明示）。batch 非対応 | `Controller/McpHttpController.php` |
 | プロトコル | クライアント要求の `protocolVersion` を交渉して返す（2025-11-25 / 2025-06-18 / 2025-03-26 / 2024-11-05、未指定・未対応時は 2025-06-18） | `Service/McpHttpService.php` |
-| ツール | 7 種・すべて読み取り専用: `search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag` | `Service/ProductToolDefinition.php`, `Service/ProductToolExecutor.php` |
+| ツール | 11 種: 商品カタログ 7（無認証）+ 注文読み取り 2（`orders.read`）+ 注文書き込み 2（`orders.write`） | `Service/ProductToolDefinition.php`, `Service/ProductToolExecutor.php`, `Documents/ORDER_TOOLS_DESIGN.md` |
 | メタデータ | `name` / `title` / `description` / `inputSchema` / `annotations` とサーバー `instructions` を返す。`outputSchema` / `structuredContent` は未対応 | `Service/McpHttpService.php`, `Service/ProductToolDefinition.php` |
 | 認証 | 任意の接続トークン（`Authorization: Bearer` / `X-MCP-Token`）を設定可能。未設定なら無認証 | `Service/McpAccessPolicy.php`, `Entity/Config.php` |
 | レート制限 | 120 req/min（`get_stock` は 60）。トークン提示時はトークン単位、未提示時は IP 単位。`cache.app` に PSR-6 保存 | `Service/RateLimitService.php`, `Service/McpAccessPolicy.php` |

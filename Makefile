@@ -10,7 +10,8 @@
 #   make test-matrix        # 1コード×3DBのマトリクステスト
 #   make test-matrix-chaos  # カオスモード（3DBからランダムに1つ）
 #   make test-unit           # 既存の高速suite（DB不要）
-#   make verify             # verify-plugin.sh（5 checks）
+#   make verify             # verify-plugin.sh（6 checks、phpcs 含む）
+#   make lint-phpmd        # PHPMD を単体で実行（verify には入れていない。下のコメント参照）
 #   make package            # Store提出用tarballを作成（PACKAGE_OUTで上書き可）
 #   make dbs-fetch          # 検証用EC-CUBE実体が無い場合のみ取得（git clone -b 4.2 --depth 1 ×3。dbs/{sqlite,mysql,pg}/ はgit管理外）
 #   make dbs-up             # 検証用DB別環境（sqlite/mysql/pg）を起動
@@ -33,7 +34,7 @@ DBS_COMPOSE ?= docker-compose.dbs.yml
 DBS_PROJECT ?= eccube-verify-dbs
 DBS_SERVICES ?= eccube-sqlite eccube-mysql eccube-pg
 
-.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify package dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install ship bump tag
+.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install ship bump tag
 
 db-up:
 	brew services start $(MYSQL_SVC)
@@ -73,6 +74,13 @@ test-unit:
 
 verify:
 	./bin/verify-plugin.sh
+
+# PHPMD は意図的に verify に含めていない。既存の違反がしきい値を超えており
+# ゲートにすると新しい変更と無関係な理由で失敗するため（例:
+# Service/ProductToolExecutor.php のクラス循環的複雑度 66 > 65）。
+# しきい値の見直しか既存違反の解消が済むまでは opt-in のまま残す。
+lint-phpmd:
+	php vendor/bin/phpmd . text phpmd.xml
 
 package:
 	./bin/package.sh --output $(PACKAGE_OUT)

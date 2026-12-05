@@ -9,7 +9,7 @@
 # Unit テスト（DB・AI API 不要。vendor/ があれば動く）
 vendor/bin/phpunit Tests/Unit
 
-# プラグインとしての 5 チェック（composer validate / php -l / ハードコード / EA 依存 / ルート数）
+# プラグインとしての 6 チェック（composer validate / php -l / ハードコード / EA 依存 / ルート数 / PHPCS）
 make verify
 
 # 1 コード × 3 DB（SQLite / MySQL / PostgreSQL）のマトリクス。DB 起動が必要
@@ -100,21 +100,19 @@ Symfony 側に合わせる）。
 | `Tests/Functional/Repository/ProductRepositoryTest.php` の `executeTool` ルーティング | 重複しない | Functional 側は実 DB で各ツールの結果形を確認する。Unit 側はリポジトリをモックし、引数・既定値・型変換と無加工返却の契約を固定する |
 | `ChatFlowServiceTest::testBuildSystemPromptKnowledgeOnlyFallbackWhenEmpty` との一部重複 | 意図的 | 既存は `Connection` をモックしており、ナレッジ 0 件時のフォールバック文のみを確認している。`ChatFlowScenarioTest` 側は SQLite in-memory の実テーブルで `is_active` 絞り込みを含む SQL 経路を通し、かつメール誘導文まで確認するため、検証内容は同一でない |
 
-## 4. 保留リスト: 注文系ユースケース（14〜19）
+## 4. 注文系ユースケース（14〜19）の扱い
 
-以下は**未実装であり、テスト対象外**。ツール（MCP）追加と、会員固有データを扱うための
-OAuth 認可（`ProductToolDefinition::PUBLIC_SECURITY` を `oauth2` に変える設計）が前提になる。
-今回は実装しない。
+旧版の「保留リスト」は解消済み。現状は次のとおり。
 
-| # | ユースケース | 前提となる未実装要素 |
-|---|---|---|
-| 14 | 会員の注文履歴を見る | 会員認証付きの `get_orders` 相当ツール |
-| 15 | 特定注文の状況を確認する | 注文 ID + 会員所有権の検証 |
-| 16 | 商品をカートに入れる | 書き込み系ツール（現行 7 ツールは read-only） |
-| 17 | 注文確認・注文確定 | 書き込み系ツールと CSRF 相当の保護 |
-| 18 | 銀行振込の案内 | 支払方法（`dtb_payment`）参照ツール |
-| 19 | 上限超過・対象外支払方法の拒否 | 与信・支払制約のルールエンジン |
+| # | ユースケース | 状態 | 根拠 |
+|---|---|---|---|
+| 14 | 会員の注文履歴を見る | **実装済み** | `get_order_history`（`orders.read`、会員はトークンで決まる） |
+| 15 | 特定注文の状況を確認する | **実装済み** | `get_order_detail`（他人の注文番号は「存在しない」と同じ応答） |
+| 16 | 商品をカートに入れる | **別の形で実装** | `add_to_cart` は出さない。`prepare_order` 1 回でドラフトを作り、やり直しで代替する（`Documents/ORDER_TOOLS_DESIGN.md` 6 章） |
+| 17 | 注文確認・注文確定 | **実装済み（1.3.0）** | `prepare_order`（金額と一度きりの token、TTL 15 分）→ `place_order`（1 トランザクション、二重実行防止、金額・在庫の再検証） |
+| 18 | 銀行振込の案内 | **別の形で実装** | 支払方法の案内ツールは出さない。管理者が設定した 1 件の `Payment` を `prepare_order` の応答に含める |
+| 19 | 上限超過・対象外支払方法の拒否 | **実装済み** | 5 万円上限、`rule_max`、`Cash` クラス以外の拒否、`findAllowedPayments()` 対象外の拒否。設定不備は汎用文言で閉じる |
 
-実装する際は、`ProductToolDefinition` にツールを追加 → `ProductToolExecutor` にディスパッチを追加 →
-本 README の対応表を更新、の順で進める。OAuth スコープは `ProductToolDefinition` のコメントに従い
-ツール単位で宣言する。
+ツールを追加するときは、`ProductToolDefinition` → `McpToolScopeMap` → `ProductToolExecutor` の
+3 か所を揃え、本 README の対応表と `Tests/Unit/Service/McpToolScopeMapTest.php` を更新する
+（scope の漏れは同テストが検出する）。

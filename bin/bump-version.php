@@ -1,5 +1,6 @@
 #!/usr/bin/env php
 <?php
+
 // バージョン同期スクリプト（AGENTS.md「Version sync」5箇所）。
 // Usage:
 //   php bin/bump-version.php 1.1.3            # 明示指定

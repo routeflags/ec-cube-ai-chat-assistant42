@@ -51,11 +51,11 @@ sequenceDiagram
 | --- | --- | --- | --- | --- |
 | GET | `/.well-known/oauth-protected-resource` | 公開 | `resource`, `authorization_servers`, `scopes_supported`, `resource_documentation` | 実装済み |
 | GET | `/.well-known/oauth-protected-resource/mcp` | 公開 | 同上（RFC 9728 3.1 のパス挿入形） | 実装済み |
-| GET | `/.well-known/oauth-authorization-server` | 公開 | `issuer`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `scopes_supported` | 実装済み（`registration_endpoint` は DCR 実装後に追加） |
+| GET | `/.well-known/oauth-authorization-server` | 公開 | `issuer`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `scopes_supported` | 実装済み |
 | GET | `/ai-chat-assistant/oauth/authorize` | 会員ログイン必須 | 同意画面（Twig）またはエラーリダイレクト | 実装済み |
 | POST | `/ai-chat-assistant/oauth/authorize` | 会員ログイン + CSRF | `redirect_uri?code=...&state=...` | 実装済み（`iss` は未付与 — 11.1） |
 | POST | `/ai-chat-assistant/oauth/token` | クライアント認証（PKCE） | `access_token`, `token_type`, `expires_in`, `refresh_token`, `scope` | 実装済み |
-| POST | `/ai-chat-assistant/oauth/register` | 公開（DCR） | `client_id`（CIMD 非対応クライアント用） | **未実装**（PR 4） |
+| POST | `/ai-chat-assistant/oauth/register` | 公開（DCR） | `client_id`（CIMD 非対応クライアント用） | 実装済み（RFC 7591） |
 | POST | `/ai-chat-assistant/oauth/revoke` | クライアント | 204 | 実装済み |
 
 パスを `/ai-chat-assistant/` 下に置くのは、EC-CUBE 本体や他プラグインのルートと衝突しないため。メタデータだけは `.well-known` に固定。
@@ -124,13 +124,16 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 
 | ツール | 認可 | スコープ |
 | --- | --- | --- |
-| 既存 7 ツール（商品・在庫） | 無認証 | — （`_meta.securitySchemes: [{type: noauth}]` として宣言済み） |
-| `get_my_orders` / `get_order_detail`（新規） | OAuth | `orders.read` |
-| `add_to_cart`（新規） | OAuth | `orders.write` |
-| `place_order`（新規） | OAuth | `orders.write` |
-| `get_profile`（新規, `_meta["openai/profile"]: true`） | OAuth | `orders.read` |
+| 商品カタログ 7 ツール（`search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`） | 無認証 | — （`_meta.securitySchemes: [{type: noauth}]` として宣言済み） |
+| `get_order_history` / `get_order_detail` | OAuth | `orders.read` |
+| `prepare_order` / `place_order` | OAuth | `orders.write` |
 
-宣言はツール単位（`_meta.securitySchemes`）。サーバー全体の既定値には依存しない。
+`add_to_cart` は出さない（`Documents/ORDER_TOOLS_DESIGN.md` 6 章）。`get_profile`（`_meta["openai/profile"]`）は保留。
+
+支払方法はツール引数で選ばせず、**管理者が設定した 1 件**（`Config::mcp_order_payment_id`）を使う（同書 6 章）。
+
+宣言はツール単位（`_meta.securitySchemes`）。サーバー全体の既定値には依存しない
+。
 
 ---
 
@@ -166,7 +169,7 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | 2 | テーブル + リポジトリ + トークン発行 / 検証（純粋ロジック + Unit） | **完了**。SQLite の Unit 12 ケース（単回使用、PKCE、期限、リフレッシュローテーション、resource 不一致） |
 | 3 | `/authorize`（GET/POST）+ 同意画面 + 会員ログイン誘導 | **コード完了**。検証ロジック Unit 20 + コントローラ分岐 Unit 10 ケース。ログイン誘導・Twig 描画・CSRF は Docker で検証する（11.3） |
 | 4 | `/token`（code 交換・refresh・revoke）+ CIMD/DCR | **完了**。`/token`・`/revoke` に加え、`/register`（RFC 7591）と CIMD 取得（キャッシュ 1 時間）を実装。クライアントの正本は `McpOAuthClientRegistry::resolve()`（既定 → DCR → CIMD） |
-| 5 | `/mcp` の Bearer 受理 + ツール単位の scope + ツール実装（履歴→カート→注文） | **認可までは完了**。`/mcp` は静的トークンと OAuth アクセストークンの両方を受け付け、scope と `resource` を強制する。注文系ツール本体は未実装 |
+| 5 | `/mcp` の Bearer 受理 + ツール単位の scope + ツール実装（履歴→カート→注文） | **完了**（1.3.0）。`/mcp` は静的トークンと OAuth アクセストークンの両方を受け付け、scope と `resource` を強制する。注文の読み取り 2 ツール（`orders.read`）と書き込み 2 ツール（`orders.write`）を実装。`add_to_cart` は設計判断により出さない |
 
 各 PR は **Docker の実機確認を必須**とする。認可コード・PKCE・単回使用は Unit だけでは不十分。
 
@@ -179,7 +182,9 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
   - コントローラ分岐: `Tests/Unit/Controller/McpOAuthAuthorizeControllerTest.php`（10）— 同意→コード発行→交換、拒否、改竄された hidden、未ログイン時の戻り先、429
   - メタデータ: `Tests/Unit/Controller/McpOAuthMetadataControllerTest.php`（5）、店舗オリジン: `Tests/Unit/Service/ShopContextServiceTest.php`（7）
 - テンプレート: Twig 2.16（EC-CUBE 4.2 の `^2.15`）で構文コンパイルを確認済み。テーマを継承した実際の描画は Docker（11.3 C）。
-- e2e（Playwright, Docker）: `/authorize` 未ログイン → ログイン誘導、同意 → コード、`/token` → アクセストークン、`/mcp` に Bearer で `tools/list`。**未実装**（11.3）。
+- e2e（Playwright, Docker）: `e2e/mcp.spec.ts`（9 ツール、エラー・CORS・レート制限・非破壊）は実装済み。
+  OAuth 注文系は `e2e/mcp-orders.spec.ts`（同意 → `/token` → Bearer `/mcp` → `prepare_order` → `place_order` → 履歴）に分離し、
+  実注文を作るため明示フラグ時のみ実行する。
 - 手動: MCP Inspector の Auth 設定でフローを通す。実機 ChatGPT（Pro）で接続。
 - 異常系: `code_verifier` 不一致、コード再利用、期限切れコード、他店の `resource`。
 

@@ -229,11 +229,16 @@ erDiagram
 stateDiagram-v2
     [*] --> prepared: prepare_order(明細・届け先)
     prepared --> prepared: prepare_order やり直し（同じ会員の古い行は失効）
-    prepared --> placed: place_order(token)
-    prepared --> expired: 15 分経過
+    prepared --> placing: place_order(token) が排他を取る
+    placing --> placed: 注文作成が成功
+    placing --> prepared: 失敗（ロールバックしてやり直せる）
+    prepared --> expired: 15 分経過（または新しい prepare）
     placed --> [*]
     expired --> [*]
 ```
+
+`placing` は実装上の排他フラグ（条件付き UPDATE で 1 行取れた側だけが続行する）。
+並行リクエストで注文が 2 件できるのを防ぐために追加した。
 
 ### なぜ専用テーブルか
 
@@ -253,10 +258,15 @@ stateDiagram-v2
 2. `status = prepared` かつ `expires_at > now` を確認
 3. 商品クラスの在庫・販売制限・公開状態を再検証
 4. 送料・税・合計を再計算し、draft の提示額と一致するか確認
-5. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る（`order_no` はここで採番）
+5. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る
    - `Payment` は **管理者が設定した 1 件**（`plg_ai_chat_assistant_config.mcp_order_payment_id`）を使う。
      未設定・非表示・`Cash` クラスでない・その配送の `findAllowedPayments()` 対象外なら注文を作らない（§6 の決定を参照）
-6. draft を `placed` にする
+   - **`order_no` は `PurchaseFlow::validate()`（`OrderNoProcessor`）が採番する。そのため id が必要で、
+     `persist()` だけでは足りない（`Order` の id は IDENTITY 採番で `flush()` 時に確定する）。
+     在庫減算は `prepare()`、状態更新は `commit()` で、いずれも `validate()` の後。
+   - `pre_order_id` は設定しない（UNIQUE 列に空文字を入れると 2 件目で衝突する）
+   - 1 注文の明細は **同じ販売種別（SaleType）** に限る（店頭も販売種別ごとに配送を作るため）
+6. draft を `placed` にする（失敗時は `prepared` に戻し、部分書き込みをロールバックする）
 
 金額上限（5 万円）と支払方法の検証は、この 5 の手前 1 箇所
 （`place_order` の入口）に集約する。`prepare_order` でも同じ検証を
@@ -296,6 +306,10 @@ stateDiagram-v2
 | 支払方法の実行時検証 | `prepare` / `place` の両方で、①設定済み ②`Payment` が取得でき `visible` ③`method_class` が `Cash` ④`findAllowedPayments()` 対象 ⑤`rule_max` 以下 ⑥5 万円以下 — すべてを満たすこと | place は prepare 後に設定が変わる場合に備えて必須。上限はプラグインの 5 万円と `rule_max` の**両方**を満たす必要がある |
 | 代引 | **管理者が明示的に選べば許可**（名前で除外しない） | 実行時の判断から名前推定を排除する。危険性（発送が先、入金前出荷）は `Documents/ADMIN_MANUAL.md` の警告で伝える |
 | 支払方法の設定不備の応答 | 汎用文言（`Ordering is not available on this shop.`）+ 詳細はログのみ | 設定ミスを AI 経由で晒さない。在庫・上限・金額変更は区別できる文言を返す（次の行動が違うため） |
+| 支払方法の上限 | `rule_min` / `rule_max` は **`total + charge`** で判定する | 店頭（`OrderType::filterPayments`）と同じ式。`findAllowedPayments()` は金額を見ないため、ここで見ないと店頭では選べない支払方法で注文できてしまう |
+| 販売種別 | **1 注文 1 SaleType**（混在は `prepare_order` で弾く） | `OrderHelper` は SaleType ごとに `Shipping` を作る。混在を許すと「1 配送のみ」の前提が崩れる |
+| 外部キー | 張らない（`PlatformDdl` に手段が無く、既存マイグレーションも張っていない） | 孤児行は `customer_id` 条件で無害。DB 間の差分を増やさない |
+| ドラフトの `placing` 状態 | 追加する（4 状態） | 並行リクエストで注文が 2 件できるのを条件付き UPDATE で防ぐ。失敗時は `prepared` に戻す |
 
 保留（実装後に判断）:
 

@@ -14,6 +14,13 @@
     <!-- Coding Standard -->
     <rule ref="PSR12"/>
 
+    <!-- 1ファイル1クラス: Tests 配下のみ緩和する。テストはそのファイル専用の
+         小さなヘルパ（スタブ・フェイク）を同居させる方が読みやすく、
+         分割するとフィクスチャが散らばるため。本体コードの判定は維持する。 -->
+    <rule ref="PSR1.Classes.ClassDeclaration.MultipleClasses">
+        <exclude-pattern>*/Tests/*</exclude-pattern>
+    </rule>
+
     <!-- 行長: 120 まで許容、150 でエラー。DoctrineMigrations / Tests は除外（自動生成・フィクスチャで長行が不可避） -->
     <rule ref="Generic.Files.LineLength">
         <properties>
@@ -41,6 +48,10 @@
 
     <!-- 除外 -->
     <exclude-pattern>vendor/*</exclude-pattern>
+    <!-- Tests/Stubs は EC-CUBE 本体クラスの代替（テストダブル）。
+         中身は本体からのほぼ転記で本プラグインのコードではないため、
+         第三者コード相当として対象外にする（整形すると差分追従が壊れる）。 -->
+    <exclude-pattern>*/Tests/Stubs/*</exclude-pattern>
     <exclude-pattern>var/*</exclude-pattern>
     <exclude-pattern>node_modules/*</exclude-pattern>
     <exclude-pattern>artifacts/*</exclude-pattern>

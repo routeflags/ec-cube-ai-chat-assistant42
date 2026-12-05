@@ -180,12 +180,11 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **Then** `dtb_order` / `dtb_order_item` / `dtb_shipping` が 1 トランザクションで作られ、`order_no` が採番され、ドラフトが `placed` になる
 
 - 期待する振る舞い
-  - 手順は設計書 §4 の 6 ステップの通り。実装上の順序は
-    `draft 取得（status/期限）→ 状態を原子的に確保 → 商品/在庫/制限を再検証 →
-     支払方法を Config から引き直して T-04b の 6 条件を再検証 →
-     一時 `Order` を組み立てて persist（id 採番）→ `PurchaseFlow::validate` → 金額一致検証 →
-     `PurchaseFlow::prepare`（在庫減算）→ `PurchaseFlow::commit`（`order_no`・`OrderStatus`・会員の購買情報）
-     → `flush` → ドラフト `placed` → `commit`。
+  - 手順は設計書 §4 の 6 ステップの通り。実装上の順序は（R-05〜R-18 反映済み）
+    `draft 取得（status/期限）→ 条件付き UPDATE で確保 → 商品/在庫/制限・SaleType 単一・支払方法（`draft.payment_id` 一致含む）を再検証 →
+     一時 `Order` を組み立てて **persist + flush**（id 採番）→ `validate()`（再計算と `order_no`）→ 金額一致検証 →
+     `prepare()`（在庫減算）→ `commit()`（`OrderStatus`・`order_date`・購買情報）→ `flush` → ドラフト `placed` → `commit`。
+     失敗時は `setRollbackOnly()` + ドラフトを `prepared` に戻す。
   - **支払方法はツール引数から受け取らない**。ドラフトの `payment_id` も Config の現在値と一致することを確かめる。
   - 金額一致検証は `subtotal / delivery_fee_total / charge / tax / total` の 5 つを突き合わせる。
   - 応答は `order_no`, `order_date`, `amounts`, `items`, `placed: true`, `note`。
@@ -400,6 +399,27 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | R-02 | `place_order` は **persist が validate より前**（`OrderNoProcessor` の前提）。順序をコード上のコメントでも明示する |
 | R-03 | 二重実行の排他は**条件付き UPDATE**（`SET status = placing WHERE id = ? AND status = prepared AND expires_at > now`）で affected rows = 1 を取った側だけ続行。失敗時は `prepared` に戻す。SQLite でも動く形にする |
 | R-04 | `RateLimitService::LIMITS` に `prepare_order` 20/分、`place_order` 5/分を追加。キーは **IP 単位のまま**（会員単位化は follow-up）とし、その制約を `Documents/KNOWN_ISSUES.md` に 1 行追加 |
+
+### Plan Architect のレースで判明した計画の誤り（実コード根拠、2026-12-05）
+
+| # | 誤 → 正 | 根拠 |
+| --- | --- | --- |
+| R-05 | 「persist で id 採番」→ **`persist` + `flush`** で採番 | `Order::$id` は `strategy="IDENTITY"`（`src/Eccube/Entity/Order.php:327-329`）。flush しないと id は null |
+| R-06 | 「commit で `order_no`・在庫減算」→ **`order_no` は `validate()`、在庫は `prepare()`、commit は status/日付/購買情報** | `purchaseflow.yaml` の holder_preprocessors、`StockReduceProcessor::prepare()`、`OrderUpdateProcessor` |
+| R-07 | `PurchaseContext` は **`new PurchaseContext(clone $Order, $Customer)`** | 無引数だと `PaymentChargeChangeValidator` 等が `getOriginHolder()` で fatal |
+| R-08 | **`PurchaseFlow::rollback()` は呼ばない** | `PreOrderIdValidator::rollback()` がセッション（`CartService`）前提で例外 |
+| R-09 | `pre_order_id` は **設定しない**（`''` も不可） | `dtb_order.pre_order_id` は UNIQUE。2 件目で衝突 |
+| R-10 | 商品・支払・配送・都道府県は**リポジトリから取得した managed entity** を使う | `StockMultipleValidator` 等が `find()` し直す |
+| R-11 | `OrderItem::price` は `getPrice02()`。**`getPrice02IncTax()` は使わない** | 後者は非永続の transient プロパティで null |
+| R-12 | **1 注文 1 SaleType** を検証して弾く | `OrderHelper` は SaleType ごとに Shipping を作る（構造が変わる） |
+| R-13 | `rule_max` は **`total + charge`** で比較、`rule_min` も検査 | `OrderType::filterPayments` の式と同し |
+| R-14 | place 時に **`draft.payment_id` と現在の設定値の一致**も検証 | prepare 後の設定変更を金額以外でも検出 |
+| R-15 | 金額比較は **`(int)` に正規化**してから | PG は `"1500.00"`、SQLite は数値を返す |
+| R-16 | `token_hash` の列は **`utf8mb4_bin`**、保存は小文字 hex 固定 | MySQL の既定照合は大文字小文字を無視する |
+| R-17 | 索引名は **63 バイト未満**、FK は張らない | PG は長い識別子を黙って切り詰め、`down()` が壊れる |
+| R-18 | 明示トランザクション + **失敗時 `setRollbackOnly()`** | EC-CUBE のリクエストトランザクションは terminate で commit。エラー配列で返すと部分書き込みが残る |
+| R-19 | Unit では実金額を検証しない（**インタフェースで差し替え**） | `Eccube\` はスタブに置換されるため、自前スタブを検証してしまう |
+| R-20 | ツール説明は**中立**にする（「注文できる」と約束しない） | 支払方法未設定の店舗では常に閉じる |
 
 ---
 
