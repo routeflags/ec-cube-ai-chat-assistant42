@@ -71,7 +71,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 
 | テーブル | 列 | 制約 |
 | --- | --- | --- |
-| `plg_ai_chat_assistant_order_draft` | `id`, `customer_id`, `token_hash`(64), `payment_id`, `pref_id`, `addr01`(255), `addr02`(255), `subtotal`, `delivery_fee_total`, `charge`, `tax`, `total`, `expires_at`, `status`(smallint), `create_date`, `update_date` | UNIQUE(`token_hash`), INDEX(`customer_id`) |
+| `plg_ai_chat_assistant_order_draft` | `id`, `customer_id`, `token_hash`(64), `payment_id`(管理者設定の支払方法), `pref_id`, `addr01`(255), `addr02`(255), `subtotal`, `delivery_fee_total`, `charge`, `tax`, `total`, `expires_at`, `status`(smallint), `create_date`, `update_date` | UNIQUE(`token_hash`), INDEX(`customer_id`) |
 | `plg_ai_chat_assistant_order_draft_item` | `id`, `draft_id`, `product_class_id`, `quantity`, `unit_price` | INDEX(`draft_id`) |
 
 - 期待する振る舞い
@@ -117,8 +117,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | 在庫不足 | 在庫 1 に数量 2 | `Not enough stock for "<商品名>". Available: 1.` |
 | 販売制限超過 | `sale_limit = 2` に数量 3 | `Quantity exceeds the sale limit for "<商品名>". Limit: 2.` |
 | 届け先なし | 会員に Pref / addr01 が無い | `This member has no shipping address. Ask the shop to register one.` |
-| 銀行振込以外 | 有効な振込 Payment が無い | `Bank transfer is not available on this shop.` |
-| 上限超過 | 合計 50,001 円 | `Order total exceeds the limit (50000 JPY).` |
+| 支払方法 | 管理者が設定した 1 件（`Config::mcp_order_payment_id`）。未設定・不正なら注文系ツールを閉じる | `Ordering is not available on this shop.` |
+| 上限超過 | 合計 50,001 円、または `rule_max` 超過 | `Order total exceeds the limit (50000 JPY).` / `Order total exceeds the payment limit.` |
 
 - 共通の振る舞い
   - 検証順は「引数 → 会員 → 明細 → 商品/在庫 → 届け先 → 支払方法 → 合計上限」。
@@ -126,6 +126,40 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
   - 検証に失敗したときは**ドラフトを作らない**（途中状態を残さない）。
   - 例外にせず `['error' => ...]` を返す（既存 9 ツールと同じ。AI が読み返して修正できる）。
     想定外の例外だけが `isError: true` になる。
+
+### T-04b 支払方法は「管理者の明示設定 + 実行時の検証」（2026-12-05 決定）
+
+（T-04 の支払方法の行を独立したタスクに切り出したもの）
+
+**名前・並び順による推定は行わない。** AI にも決めさせない（ツール引数に payment を足さない）。
+理由: 実測で `dtb_payment` は 4 件とも `method_class = Eccube\Service\Payment\Method\Cash`（郵便振替・現金書留・銀行振込・代金引換）で、**クラスでは銀行振込を特定できない**。
+名前で推定すると実行時の判断に文字列依存が戻るため、**保存された ID** を正本にする。
+
+| # | 振る舞い |
+| --- | --- |
+| 1 | `Entity/Config` に `mcp_order_payment_id`（`integer`, `unsigned`, nullable）を追加。既存の `mcp_access_token` / `mcp_allowed_origins` と同じ流儀（getter/setter 付き） |
+| 2 | マイグレーションで `plg_ai_chat_assistant_config` に列追加（3 DB、`hasColumn` ガード、`down` で削除）— 既存 `Version20260910000000` のパターンに合わせる |
+| 3 | 管理画面（`settings.twig` の MCP カード + `DashboardController`）に select を 1 つ追加。候補は **`Cash` クラスの可視支払方法のみ** |
+| 4 | 初期値の自動選択は「`payment_method` が銀行振込に一致するものが**ちょうど 1 件**のときだけ」（入力補助。保存されるのは ID で、実行時に名前は見ない）。0 件・複数件は未選択のまま |
+| 5 | `prepare_order` と `place_order` の**両方**で同じ検証を通す（place は prepare 後に設定が変わった場合に備えて必須） |
+
+実行時の検証（1 か所に集約し、prepare / place で共有する）:
+
+1. `mcp_order_payment_id` が設定されている（未設定 → 閉じる）
+2. その ID の `Payment` が取得でき、`visible` が真
+3. `method_class` が `Eccube\Service\Payment\Method\Cash`（将来カード等が設定されたら拒否）
+4. `PaymentRepository::findAllowedPayments($deliveries, true)` の結果に含まれる（販売種別・配送の制約を満たす）
+5. `rule_max` が非 null なら合計 ≤ `rule_max`
+6. 合計 ≤ 50,000 円（プラグインの上限。**5 と 6 の両方**を満たす必要がある）
+
+- 代引は **管理者が明示的に選べば許可する**（名前で除外しない）。「代引は発送が先になり、入金前に出荷される」旨を
+  `Documents/ADMIN_MANUAL.md` と設計書に警告として書く。
+- テスト（T-09 の一部）: `Tests/Unit/Controller/Admin/DashboardControllerTest.php` に
+  「候補が `Cash` クラスのみ」「自動選択は該当 1 件のときだけ」「保存されるのは ID」「0/複数件は未選択」を追加。
+  マイグレーションは `Tests/Unit/DoctrineMigrations/` の既存パターン（方言テスト）に 1 件追加。
+- エラー応答: 未設定・取得不可・非表示・クラス違い・`findAllowedPayments` 対象外は**ユーザー向けに同一の汎用文言**
+  （`Ordering is not available on this shop.`）を返し、**理由の詳細はログにだけ**出す（設定ミスを AI 経由で晒さない）。
+  在庫不足・上限超過・`rule_max` 超過・金額変更は区別できる文言を返す（利用者の次の行動が違うため）。
 
 ### T-05 token の発行と保存
 
@@ -147,8 +181,11 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - 期待する振る舞い
   - 手順は設計書 §4 の 6 ステップの通り。実装上の順序は
     `draft 取得（status/期限）→ 状態を原子的に確保 → 商品/在庫/制限を再検証 →
+     支払方法を Config から引き直して T-04b の 6 条件を再検証 →
      一時 `Order` を組み立てて persist（id 採番）→ `PurchaseFlow::validate` → 金額一致検証 →
-     `PurchaseFlow::commit`（在庫減算・`order_no`・`OrderStatus` 更新）→ `flush` → ドラフト `placed` → `commit`。
+     `PurchaseFlow::prepare`（在庫減算）→ `PurchaseFlow::commit`（`order_no`・`OrderStatus`・会員の購買情報）
+     → `flush` → ドラフト `placed` → `commit`。
+  - **支払方法はツール引数から受け取らない**。ドラフトの `payment_id` も Config の現在値と一致することを確かめる。
   - 金額一致検証は `subtotal / delivery_fee_total / charge / tax / total` の 5 つを突き合わせる。
   - 応答は `order_no`, `order_date`, `amounts`, `items`, `placed: true`, `note`。
   - 注文完了メールは EC-CUBE 店頭と同じ `MailService::sendOrderMail()` を**コミット後**に呼び、
@@ -165,6 +202,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | 金額不一致 | prepare 後に商品価格を変更 | `Prices have changed. Call prepare_order again.`、注文は作られない |
 | 在庫不足 | prepare 後に在庫を減らす | `Not enough stock ...`、注文は作られない |
 | 上限超過（再検証） | prepare 後に価格が上がり 5 万円超 | `Order total exceeds the limit (50000 JPY).` |
+| 支払方法が変わった（T-04b の 5 条件） | prepare 後に `mcp_order_payment_id` を未設定/非表示/クラス違いに変更 | `Ordering is not available on this shop.`（理由の詳細はログのみ） |
+| `rule_max` 超過 | prepare 後に `rule_max` を下回る合計になった | `Order total exceeds the payment limit.` |
 | 未ログイン | 会員 ID なし | `MEMBER_LOGIN_REQUIRED` |
 | 引数なし | `{}` | `token is required.`（`input_schema.required` 経由） |
 
@@ -195,8 +234,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 
 | ファイル | ケース（期待する振る舞い） |
 | --- | --- |
-| `Tests/Unit/Service/OrderWriteToolsTest.php` | T-03 正常系、T-04 の 11 異常系、token が SHA-256 で保存される、TTL 15 分、古いドラフト失効 |
-| `Tests/Unit/Service/OrderPlacementTest.php` | T-06 正常系（`order_no` 反映・`placed`）、T-07 の 8 異常系、二重実行で注文が 1 件、金額不一致で注文が作られない |
+| `Tests/Unit/Service/OrderWriteToolsTest.php` | T-03 正常系、T-04 の 9 異常系、T-04b の支払方法検証 6 件（未設定 / 削除済み ID / 非表示 / `Cash` でないクラス / `findAllowedPayments` 対象外 / `rule_max` 超過）、token が SHA-256 で保存される、TTL 15 分、古いドラフト失効 |
+| `Tests/Unit/Service/OrderPlacementTest.php` | T-06 正常系（`order_no` 反映・`placed`）、T-07 の 10 異常系、二重実行で注文が 1 件、金額不一致で注文が作られない、支払方法が prepare 後に変更された場合 |
 | `Tests/Unit/Service/ProductToolDefinitionTest.php`（更新） | 11 ツール、`orders.write` 宣言、`place_order` が destructive |
 | `Tests/Unit/Service/McpToolScopeMapTest.php`（更新） | 全ツールが scope 表に載る（漏れ検知） |
 | `Tests/Unit/Service/ProductToolExecutorTest.php`（更新） | `customer_id` 引数を無視、未ログインで拒否 |
@@ -305,7 +344,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 5. `tools/list` が 11 件、`_meta.securitySchemes` が `orders.write` を宣言
 6. `orders.write` 無しトークンで 403、静的トークンで「会員ログインが必要」
 7. ツール引数に `customer_id` を入れても他人の注文を操作できない（Unit で固定）
-8. 5 万円超・代引・住所なし・在庫不足・期限切れ・二重実行・金額不一致のすべてで注文が作られない
+8. 5 万円超・`rule_max` 超・支払方法の未設定/不正・住所なし・在庫不足・期限切れ・二重実行・金額不一致のすべてで注文が作られない
 9. 正常系で `order_no` が採番され、`get_order_history` に出る（Docker 実機）
 10. 3 DB でマイグレーションが通り、`down` で戻る
 11. ドキュメントの古い記述（未実装・旧テスト件数）が残っていない
@@ -326,6 +365,9 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | D-06 | PHPMD はゲート化しない | 既存違反が閾値超過。混ぜると無関係な失敗で常時赤（T-14） |
 | D-07 | Matrix の注文テストは「ドラフトのスキーマ/リポジトリ」に限定 | `incomplete_order_status_hidden` はカーネル依存でプラグイン単体では再現できない（T-11） |
 | D-08 | e2e の注文 spec は明示フラグ時のみ実行 | 実注文を作るため、通常の検証で副作用を出さない |
+| D-09 | 支払方法は**管理者の明示設定（ID）+ 実行時検証**。名前・並び順で推定しない | 実測で `dtb_payment` の 4 件はすべて `Cash` クラスで、クラスでは銀行振込を特定できない。名前照合を実行時の判断に戻さないため（T-04b） |
+| D-10 | 代引も管理者が選べば許可（警告を文書に書く） | 実行時の判断から名前推定を排除するため。危険性は運用文書で伝える |
+| D-11 | 支払方法の設定不備はユーザー向けに汎用文言、詳細はログのみ | 設定ミスを AI 経由で晒さない（在庫・上限は区別する） |
 
 ### 親の判断待ち（回答があるまでスコープを広げない）
 
@@ -335,6 +377,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | Q-02 | `.github/workflows`（CI） | (a) 追加する / (b) 今回は追加しない | **(b)** 未追跡で親の管理下。内容は別途相談 |
 | Q-03 | 実機 ChatGPT 接続 | (a) 今回は不可として文書に残す / (b) 公開 HTTPS を用意 | **(a)** この環境では不可（設計書 13 章の確定値を維持） |
 | Q-04 | `place_order` 成功時のメール送信（D-03） | (a) 送る / (b) 送らない | **(a)** 店頭の注文と挙動を揃える（外すのは 1 行） |
+| Q-05 | 支払方法の設定 UI の置き場所 | (a) 既存の MCP カード内（T-04b の通り）/ (b) 別タブ | **(a)** 既存の設定画面の流儀に合わせる（追加タスクなし） |
 
 ---
 

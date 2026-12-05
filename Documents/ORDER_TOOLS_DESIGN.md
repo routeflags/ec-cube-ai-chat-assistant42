@@ -1,6 +1,7 @@
 # 注文の書き込み系ツール（`orders.write`）の設計
 
-対象: `add_to_cart` / `place_order`（現時点では未実装）。
+対象: `prepare_order` / `place_order`（`add_to_cart` は §6 の決定により出さない）。
+実装タスク・受け入れ条件・検証手順は `Documents/ORDER_TOOLS_IMPLEMENTATION_PLAN.md` が正本。
 
 読み取り系（`get_order_history` / `get_order_detail`）は実装済みで、
 会員 ID は OAuth トークンからのみ取り、ツール引数では受け取らない。
@@ -205,6 +206,8 @@ erDiagram
         string addr02
         numeric subtotal "prepare 時点の提示額"
         numeric delivery_fee_total
+        numeric charge "決済手数料（提示額の一致検証に必要）"
+        numeric tax "税額（同上）"
         numeric total
         datetime expires_at "15 分"
         smallint status "prepared / placed / expired"
@@ -241,6 +244,8 @@ stateDiagram-v2
 | `token_hash` を持つ | AI に返すのは生の token だけ。二重実行は「同じ token は 1 回だけ」で防ぐ（冪等性） |
 | `expires_at` を持つ | 途中離脱したドラフトを 15 分で失効させ、行が溜まらないようにする |
 | 在庫をここで押さえない | EC-CUBE 本体と同じ規則（在庫の減算は確定時の `PurchaseFlow`）。押さえると「カートに入れたまま在庫が消える」別の問題が増える |
+| `charge` / `tax` も保存する | `place_order` の金額一致検証を `total` だけで行うと、手数料や税の内訳が変わったケースを「一致」と誤判定する。5 つの金額（`subtotal` / `delivery_fee_total` / `charge` / `tax` / `total`）を突き合わせる |
+| 氏名・電話番号はドラフトに持たない | 確定時に `Customer` から取る。個人情報の複製を増やさない |
 
 ### `place_order` がやること（1 トランザクション）
 
@@ -249,10 +254,11 @@ stateDiagram-v2
 3. 商品クラスの在庫・販売制限・公開状態を再検証
 4. 送料・税・合計を再計算し、draft の提示額と一致するか確認
 5. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る（`order_no` はここで採番）
-   - `Payment` は銀行振込（`method_class = Eccube\Service\Payment\Method\Cash`）のみ許可
+   - `Payment` は **管理者が設定した 1 件**（`plg_ai_chat_assistant_config.mcp_order_payment_id`）を使う。
+     未設定・非表示・`Cash` クラスでない・その配送の `findAllowedPayments()` 対象外なら注文を作らない（§6 の決定を参照）
 6. draft を `placed` にする
 
-金額上限（5 万円）と「銀行振込のみ」の検証は、この 5 の手前 1 箇所
+金額上限（5 万円）と支払方法の検証は、この 5 の手前 1 箇所
 （`place_order` の入口）に集約する。`prepare_order` でも同じ検証を
 して早めに失敗させるが、**確定時の再検証が正**。
 
@@ -286,8 +292,13 @@ stateDiagram-v2
 | クーポン・値引き | **なし**（`discount` は 0） | 割引の適用条件を AI に決めさせない |
 | 届け先 | 会員の既定の届け先を使う。無い会員は `prepare_order` で弾く | `dtb_shipping` の必須項目が埋まらないため |
 | `add_to_cart` | **出さない** | 案 C では `prepare_order` 1 回でドラフトができる。会話で 1 品ずつ足したい場合だけ、draft を更新するツールを後から足す |
+| 支払方法 | **管理者が設定した 1 件**（`Config::mcp_order_payment_id`）。AI にも名前推定にも決めさせない | 検証環境の `dtb_payment` は 4 件とも `method_class = Eccube\Service\Payment\Method\Cash`（郵便振替・現金書留・銀行振込・代金引換）で、**クラスでは銀行振込を特定できない**。名前照合を実行時の判断に戻さないため、保存された ID を正本にする |
+| 支払方法の実行時検証 | `prepare` / `place` の両方で、①設定済み ②`Payment` が取得でき `visible` ③`method_class` が `Cash` ④`findAllowedPayments()` 対象 ⑤`rule_max` 以下 ⑥5 万円以下 — すべてを満たすこと | place は prepare 後に設定が変わる場合に備えて必須。上限はプラグインの 5 万円と `rule_max` の**両方**を満たす必要がある |
+| 代引 | **管理者が明示的に選べば許可**（名前で除外しない） | 実行時の判断から名前推定を排除する。危険性（発送が先、入金前出荷）は `Documents/ADMIN_MANUAL.md` の警告で伝える |
+| 支払方法の設定不備の応答 | 汎用文言（`Ordering is not available on this shop.`）+ 詳細はログのみ | 設定ミスを AI 経由で晒さない。在庫・上限・金額変更は区別できる文言を返す（次の行動が違うため） |
 
 保留（実装後に判断）:
 
 - 複数配送・ポイント利用を解禁するか
 - ドラフトの保持期間（15 分）が実際の会話の長さに足りるか
+- 支払方法の設定を店舗ごとの複数（例: 振込と代引を両方許可）に広げるか。現状は 1 件固定
