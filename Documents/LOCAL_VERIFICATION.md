@@ -79,6 +79,21 @@ docker compose -f docker-compose.verify.yml exec eccube cat var/log/dev.log | ta
 docker compose -f docker-compose.verify.yml exec eccube php bin/console eccube:plugin:list
 ```
 
+### 2.1 フロントがインストーラーへ飛ぶ / 500 になる（環境変数の落とし穴）
+
+Apache は compose の `environment:` を PHP へ渡さない（`$_SERVER` に入らない）。
+実際に効くのは**コンテナ内の `/var/www/html/.env`** なので、ここが期待と違うと
+プラグインではなく環境の問題で詰まる。
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| `/` が `/install/step1` へ 302 | `.env` が無く、`index.php` が `.env.install` を読んで `APP_ENV=install` になる | `.env.dist` から `.env` を作る |
+| 500（`cache` 関連 / prod の DI 不整合） | `.env` が `APP_ENV=prod` なのに prod キャッシュが無い | `php bin/console cache:warmup --env=prod`、または開発中は `APP_ENV=dev` |
+| MySQL/PG コンテナなのに sqlite を見ている（`var/eccube.db` ができる） | `.env` の `DATABASE_URL` が `sqlite:///...` のまま | `.env` の `DATABASE_URL` を各 DB の DSN に合わせる |
+
+プラグインのコードを差し替えたら `cache:clear --no-warmup` までを 1 組で行う
+（prod で動かしている場合は `cache:warmup --env=prod` も）。
+
 ---
 
 ## 3. 管理画面の確認

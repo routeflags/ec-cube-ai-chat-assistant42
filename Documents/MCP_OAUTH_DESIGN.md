@@ -4,7 +4,7 @@
 
 - 前提: [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md) 第 7 章、[接続手順](CHATGPT_CONNECT.md)
 - ステータス: **認可サーバー一式を実装済み**。`/authorize`（GET/POST）・同意画面・会員ログイン誘導・`/token`・`/revoke`・`/register`（DCR）・CIMD・メタデータ 2 本・`/mcp` の Bearer 受理・管理画面の接続一覧と解除まで入っている。残りは注文系ツール（PR 5）と実機 ChatGPT での接続確認。
-- 検証: Unit 492 / Integration 39 / `make verify` 緑。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
+- 検証: Unit 541 / Integration 40 / `make verify` 緑。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
 
 ---
 

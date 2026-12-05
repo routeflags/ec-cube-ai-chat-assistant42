@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.2.0] - 2026-12-05
+
+### Added
+- MCP サーバー（`POST /mcp`、Streamable HTTP）を追加。商品カタログ 7 ツールに加え、注文読み取りの `get_order_history` / `get_order_detail` を提供（計 9 ツール）
+- OAuth 2.1 対応: 動的クライアント登録（`/register`）、PKCE、同意画面（`/authorize`）、トークン（`/token`）、失効（`/revoke`）、保護リソースメタデータ（`/.well-known/oauth-protected-resource/mcp`）、認可サーバーメタデータ（`/.well-known/oauth-authorization-server`）、Discovery 文書（`/.well-known/mcp.json`）
+- スコープ `catalog.read` / `orders.read` を導入。注文ツールは `orders.read` を要求し、**会員 ID は OAuth トークンからのみ**決まる（ツール引数では受け取らない）
+- 管理画面に MCP の接続一覧と解除を追加
+
+### Changed
+- マイグレーションの DB 方言差を `DoctrineMigrations/PlatformDdl.php` に集約し、MySQL / PostgreSQL / SQLite で同じスキーマになるようにした
+- レート制限を追加（`/authorize` 60/分、`/token`・`/revoke` 60/分、`/register` 10/時）
+- ツール定義の `input_schema.properties` が空のとき `[]`（配列）になっていたのを `{}`（空 map）に正規化。公式 MCP SDK のクライアントが `tools/list` をスキーマ検証で拒否していた
+
+### Fixed
+- 同意画面が実テーマで 500 になっていたのを修正（`default_frame.twig` 継承をやめて自己完結 HTML に変更。`dtb_page` 未登録のルートでは `Page.url` が空でテーマの `meta.twig` が失敗していた）
+- 注文履歴に購入処理中（`order_no` 未採番）の受注が混ざっていたのを修正。マイページと同じ `incomplete_order_status_hidden` フィルタを照会中だけ有効化する
+- `bin/verify-plugin.sh` がリポジトリ内の `.delta`（Delta の worktree 複製）を数えて EasyArticle チェックが誤って NG になっていたのを修正
+
 ## [1.1.3] - 2026-09-09
 
 ### Fixed

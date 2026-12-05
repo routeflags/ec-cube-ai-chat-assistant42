@@ -62,7 +62,7 @@ class McpHttpService
     public const SERVER_NAME = 'ec-mcp';
 
     /** サーバーバージョン — eccube-plugin.yaml と同期 */
-    public const SERVER_VERSION = '1.1.3';
+    public const SERVER_VERSION = '1.2.0';
 
     /**
      * Discovery 文書の表示名フォールバック。
