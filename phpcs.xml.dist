@@ -52,6 +52,11 @@
          中身は本体からのほぼ転記で本プラグインのコードではないため、
          第三者コード相当として対象外にする（整形すると差分追従が壊れる）。 -->
     <exclude-pattern>*/Tests/Stubs/*</exclude-pattern>
+    <!-- Tests/Docker/dbs は EC-CUBE 実体（make dbs-fetch で取得・git 管理外）。
+         中身は EC-CUBE 本体なので本プラグインの品質指標にならない。 -->
+    <exclude-pattern>*/Tests/Docker/*</exclude-pattern>
+    <!-- .delta は Delta（並行作業用の worktree）がリポジトリ内に置く複製で、
+         同じファイルを二重に数えてしまうため対象外にする。 -->
     <exclude-pattern>var/*</exclude-pattern>
     <exclude-pattern>node_modules/*</exclude-pattern>
     <exclude-pattern>artifacts/*</exclude-pattern>
