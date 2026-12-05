@@ -86,7 +86,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **Then** 既存の流儀（`declare(strict_types=1)`、`@ORM\` アノテーション、`LifecycleCallbacks` で `create_date`/`update_date`）に揃う
 
 - 振る舞い
-  - `OrderDraft::STATUS_PREPARED = 1` / `STATUS_PLACED = 2` / `STATUS_EXPIRED = 3`（設計書の `prepared / placed / expired` に対応）
+  - `OrderDraft::STATUS_PREPARED = 1` / `STATUS_PLACED = 2` / `STATUS_EXPIRED = 3` / `STATUS_PLACING = 4`（`placing` は確定処理中の排他フラグ。設計書の `prepared / placed / expired` に対応し、`placing` は実装追加）
   - `OrderDraftRepository::findByTokenHashForCustomer(string $hash, int $customerId): ?OrderDraft` — **会員条件を必ずクエリに入れる**（他人の token を引けない）。
   - `OrderDraftRepository::expirePreparedForCustomer(int $customerId): int` — 同会員の `prepared` を `expired` に倒す。
   - `OrderDraftRepository::claimForPlacement(...)` — `status=prepared` かつ `expires_at > now` を条件にした原子的更新（二重実行対策）。UPDATE の affected rows = 1 を「取れた」と判定する。
@@ -100,7 +100,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - 期待する振る舞い
   - 返る `token` は生値。DB の `token_hash` は `hash('sha256', $token)`。生値は DB・ログ・監査に残さない。
   - `expires_at` は作成 + 15 分。`note` で「15 分以内に `place_order`、token は 1 回だけ」を AI に伝える。
-  - 金額は EC-CUBE 本体と同じ計算（`PurchaseFlow` の shopping フロー `validate` を一時 `Order` に対して実行して得た値）をスナップショットする。
+  - 金額は EC-CUBE 本体と同じ計算（`PurchaseFlow` の shopping フロー `validate` を一時 `Order` に対して実行して得た値）をスナップショットする。**一時 `Order` は persist も flush もしない**（T-05 の R-01）。
   - 同会員の古い `prepared` ドラフトは `expired` に倒す（行は消さない。監査のため）。
   - 応答に `customer_id` は含めない。
 
@@ -169,8 +169,9 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 
 - 期待する振る舞い
   - token は `random_bytes(32)` の base64url（43 文字）。推測不能であること。
-  - DB には SHA-256 hex（64 文字）のみ。**生 token で引くクエリは書かない**（常に hash してから引く）。
+  - DB には SHA-256 hex（64 文字）のみ。**生 token で引くクエリは書かない**（常に hash してから引く）。`token_hash` には UNIQUE 制約。
   - TTL は 15 分固定（定数 `DRAFT_TTL_MINUTES = 15`）。
+  - 期限切れ行の掃除は cron を作らず、`prepare_order` 時の「同会員の古い行を expired に倒す」で足りる（D-14）。
 
 ### T-06 `place_order` 正常系
 
@@ -198,7 +199,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | --- | --- | --- |
 | token 不正 | ランダム文字列 | `Draft not found. Call prepare_order again.`（存在しない/他人の token を区別しない） |
 | 期限切れ | `expires_at` を過去にした draft | `Draft not found. ...`（同上。期限切れと不在を区別しない） |
-| 二重実行 | 同じ token で 2 回目 | 1 回目は成功、2 回目は `Draft not found. ...`、注文は 1 件だけ |
+| 二重実行 | 同じ token で 2 回目（並行呼び出しを含む） | 1 回目は成功、2 回目は `Draft not found. ...`、注文は 1 件だけ。条件付き UPDATE（`status = placed` は成功時のみ）の回帰テストとして書く（R-03） |
 | 金額不一致 | prepare 後に商品価格を変更 | `Prices have changed. Call prepare_order again.`、注文は作られない |
 | 在庫不足 | prepare 後に在庫を減らす | `Not enough stock ...`、注文は作られない |
 | 上限超過（再検証） | prepare 後に価格が上がり 5 万円超 | `Order total exceeds the limit (50000 JPY).` |
@@ -224,6 +225,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | `ProductToolExecutor` | `MEMBER_REQUIRED_TOOLS` に 2 ツールを追加し、`match` に分岐追加。**引数 `customer_id` は無視**する（`$customerId` 引数のみが正） |
 | `McpHttpService` | 変更不要（`ProductToolExecutor` へ委譲済み）。ツール数のハードコードがあれば 11 に |
 | `Resource/config/services.yaml` | 新サービスを明示定義（`$productRepository` 等の名前付き注入）。`ProductToolExecutor` のコンストラクタに新サービスを nullable で追加 |
+| `Service/RateLimitService` | `LIMITS` に `prepare_order`（20/分）と `place_order`（5/分）を追加（R-04）。既定 120/分のままでは発注の連打を止められない |
 
 - ツール説明文（AI が読む）に必ず含めること
   - 「注文は会員本人のもの。会員 ID は OAuth トークンから決まる」
@@ -266,7 +268,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **Then** 同意 → `/token`（PKCE）→ Bearer 付き `/mcp` で `prepare_order` → `place_order` → `get_order_history` に反映、が HTTP で通る
 
 - 期待する振る舞い
-  - 既存 `e2e/mcp.spec.ts` は触らない（9 tools のまま）。
+  - 既存 `e2e/mcp.spec.ts` は触らない（9 tools のまま）。ただし `// T-04: POST /mcp tools/call x7` という**古いコメント**は `x9` に直す（親の指摘）。
   - 環境変数（`E2E_MCP_ORDERS_BASE_URL` 等）が無い場合は `test.skip` で graceful skip（既存流儀に合わせる）。
   - 実注文を作るため、実行は明示フラグ時のみ。
   - e2e の tool 数検証を 11 に更新するのは `mcp.spec.ts` 側の 1 行（`toBe(9)` → `toBe(11)`）だが、
@@ -307,6 +309,14 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | `e2e/README.md` | 9 tools → 11 tools、OAuth 注文 spec の追記 |
 
 ### T-16 Docker 実機検証
+
+既に親が 3 DB で手動確認した実測値（推測ではなく実測。私の再検証時の比較基準として使う）:
+
+| DB | 注文 | 金額 | 購入処理中の受注 | 履歴 |
+| --- | --- | --- | --- | --- |
+| SQLite | `7` | 12,660 円（明細 2 行） | 4 件 | 除外される |
+| MySQL | `7` | 4,080 円（明細 1 行） | 1 件 | 除外される |
+| PostgreSQL | `3` | 10,240 円（明細 1 行） | 2 件 | 除外される |
 
 - **Given** 稼働中の 3 コンテナ（SQLite / MySQL / PG）
 - **When** 自分のプラグインを `docker cp` で入れ、`cache:clear --no-warmup` してから
@@ -368,16 +378,28 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | D-09 | 支払方法は**管理者の明示設定（ID）+ 実行時検証**。名前・並び順で推定しない | 実測で `dtb_payment` の 4 件はすべて `Cash` クラスで、クラスでは銀行振込を特定できない。名前照合を実行時の判断に戻さないため（T-04b） |
 | D-10 | 代引も管理者が選べば許可（警告を文書に書く） | 実行時の判断から名前推定を排除するため。危険性は運用文書で伝える |
 | D-11 | 支払方法の設定不備はユーザー向けに汎用文言、詳細はログのみ | 設定ミスを AI 経由で晒さない（在庫・上限は区別する） |
+| D-12 | ツールの失敗は `['error' => ...]`（`isError: true` にしない） | 既存 9 ツールの流儀。AI が読み返して修正できる |
+| D-13 | `place_order` の応答・ログに `token` / `token_hash` を含めない | 万一の漏洩経路を増やさない（テストで固定） |
+| D-14 | 期限切れドラフトの掃除は `prepare_order` 時の同会員失効で足りる（cron を作らない） | 行数が増え続けない。運用部品を増やさない |
 
-### 親の判断待ち（回答があるまでスコープを広げない）
+### 親の判断（**回答済み 2026-12-05**）
 
-| # | 論点 | 選択肢 | 推奨 |
-| --- | --- | --- | --- |
-| Q-01 | バージョン | (a) 1.2.1 patch（バグ修正扱い）/ (b) 1.3.0 minor（ツール追加は機能追加）/ (c) 据え置き | **(b)** ツール 2 本追加は後方互換の機能追加 |
-| Q-02 | `.github/workflows`（CI） | (a) 追加する / (b) 今回は追加しない | **(b)** 未追跡で親の管理下。内容は別途相談 |
-| Q-03 | 実機 ChatGPT 接続 | (a) 今回は不可として文書に残す / (b) 公開 HTTPS を用意 | **(a)** この環境では不可（設計書 13 章の確定値を維持） |
-| Q-04 | `place_order` 成功時のメール送信（D-03） | (a) 送る / (b) 送らない | **(a)** 店頭の注文と挙動を揃える（外すのは 1 行） |
-| Q-05 | 支払方法の設定 UI の置き場所 | (a) 既存の MCP カード内（T-04b の通り）/ (b) 別タブ | **(a)** 既存の設定画面の流儀に合わせる（追加タスクなし） |
+| # | 論点 | 回答 |
+| --- | --- | --- |
+| Q-01 | バージョン | **1.3.0**（`make bump LEVEL=minor`）。**実装とテストが緑になってから**バンプする（途中でバンプすると検証件数の記述がぶれる） |
+| Q-02 | `.github/workflows`（CI） | **追加しない**（未追跡・親の管理下。導入は別スレッド） |
+| Q-03 | 実機 ChatGPT 接続 | **不可として文書に残す**（設計書 13 章の確定値は維持） |
+| Q-04 | `place_order` 成功時のメール送信 | **送る**（commit 後、失敗はログのみ）。追加条件: 検証環境の `MAILER_DSN` が外部 SMTP を指していないことを確認し、失敗ログに注文番号と例外を含める。**実メールを飛ばさない** |
+| Q-05 | 支払方法の設定 UI の置き場所 | **既存の MCP カード内** |
+
+### レビューで追加された実装条件（2026-12-05）
+
+| # | 条件 |
+| --- | --- |
+| R-01 | `prepare_order` は `Order` を **persist も flush もしない**。一次 `Order` を組み立てて `validate()` → 金額を読む → 捨てる（`OrderNoProcessor` は id があると `order_no` を採番するため） |
+| R-02 | `place_order` は **persist が validate より前**（`OrderNoProcessor` の前提）。順序をコード上のコメントでも明示する |
+| R-03 | 二重実行の排他は**条件付き UPDATE**（`SET status = placing WHERE id = ? AND status = prepared AND expires_at > now`）で affected rows = 1 を取った側だけ続行。失敗時は `prepared` に戻す。SQLite でも動く形にする |
+| R-04 | `RateLimitService::LIMITS` に `prepare_order` 20/分、`place_order` 5/分を追加。キーは **IP 単位のまま**（会員単位化は follow-up）とし、その制約を `Documents/KNOWN_ISSUES.md` に 1 行追加 |
 
 ---
 
