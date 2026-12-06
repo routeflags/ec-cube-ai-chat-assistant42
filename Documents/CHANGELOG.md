@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.3.0] - 2026-12-06
+
+### Added
+- 注文の書き込み系ツール `prepare_order` / `place_order` を追加（`orders.write`）。MCP ツールは計 11 個に
+  - `prepare_order`: 明細と届け先を検証し、金額内訳と**一度きりの token**（15 分有効）を返す。この時点では注文しない
+  - `place_order`: token を消費して注文を確定する。在庫・金額を再検証し、提示額と変わっていれば確定しない（二重実行は 1 回で止まる）
+  - 金額上限は 50,000 円（税・送料込みの合計）
+- 管理画面の MCP 設定に「注文確定に使う支払方法」を追加。`Cash` 系の可視支払方法から管理者が選ぶ（未設定なら注文系ツールは閉じる）
+- `make verify` に PHPCS（エラーのみ）を追加。6 チェックに
+
+### Changed
+- 支払方法は名前や並び順で推定せず、**保存された支払方法 ID** を正本にした。実行時に可視性・決済クラス・`findAllowedPayments()` 対象・`rule_max`/`rule_min` を再検証する
+- 注文の書き込みは明示トランザクションで行い、失敗時はドラフトを `prepared` に戻して注文を残さない
+- `place_order` のレート制限を 5 回/分、`prepare_order` を 20 回/分に設定
+
+### Fixed
+- 検証環境の Docker（SQLite/MySQL/PostgreSQL）で、Apache に compose の環境変数が渡らず `.env` が効かない問題に対処（起動時に `.env` を生成）
+- `bin/verify-plugin.sh` の PHPCS チェックが、リポジトリ内の EC-CUBE 実体（`Tests/Docker/dbs`）を数えて常時失敗していたのを修正
+
 ## [1.2.0] - 2026-12-05
 
 ### Added
