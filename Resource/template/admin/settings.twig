@@ -167,6 +167,9 @@
                 <option value="{{ choice.id }}"{% if order_payment_selected == choice.id %} selected{% endif %}>{{ choice.label }}</option>
               {% endfor %}
             </select>
+            {% if order_payment_suggestion %}
+              <small class="text-muted d-block">候補: <strong>{{ order_payment_suggestion }}</strong>（この画面で保存するまで有効になりません）</small>
+            {% endif %}
             <small class="text-muted d-block">
               AI（ChatGPT / Claude）からの注文が使われる支払方法です。候補は「注文後に店舗が入金確認する」現金系（銀行振込・代引など）の支払方法だけで、配送に紐づくものに限ります。<br>
               未設定のあいだは <code>prepare_order</code> / <code>place_order</code> は<strong>必ず失敗</strong>します（注文の金額上限は 50,000 円）。<br>

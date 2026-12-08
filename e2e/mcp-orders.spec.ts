@@ -113,12 +113,14 @@ async function login(api: APIRequestContext): Promise<void> {
   expect(page.status(), 'login page').toBe(200);
   const html = await page.text();
 
-  const emailInput = findInput(html, /\[login_email\]$/);
-  const passInput = findInput(html, /\[login_pass\]$/);
-  const csrfInput = findInput(html, /\[_token\]$/);
+  const emailInput = findInput(html, /(\[login_email\]|^login_email)$/);
+  const passInput = findInput(html, /(\[login_pass\]|^login_pass)$/);
+  // EC-CUBE 4.2 のログインフォームは `_csrf_token`、4.3 系は
+  // `customer_login[_token]`。どちらでも動くように両方を受ける。
+  const csrfInput = findInput(html, /(_csrf_token|\[_token\])$/);
   expect(emailInput, 'login_email input').not.toBeNull();
   expect(passInput, 'login_pass input').not.toBeNull();
-  expect(csrfInput, '_token input').not.toBeNull();
+  expect(csrfInput, 'login CSRF token input').not.toBeNull();
 
   const res = await api.post(`${baseURL}/mypage/login`, {
     form: {
@@ -145,7 +147,8 @@ async function authorize(api: APIRequestContext, challenge: string, state: strin
     redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'orders.write',
+    // 履歴の確認まで 1 本で通すので、読み取りも同時に要求する。
+    scope: 'orders.read orders.write',
     resource: `${baseURL}/mcp`,
     state,
   });

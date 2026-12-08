@@ -70,6 +70,7 @@ INCLUDE_FILES=(
     EventListener
     EventSubscriber
     Nav.php
+    PluginManager.php
     Repository
     Resource
     Service

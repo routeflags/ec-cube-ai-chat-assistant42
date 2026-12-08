@@ -655,7 +655,10 @@ class DashboardControllerTest extends TestCase
         ]));
         $controller->method('render')->willReturnCallback(function (string $template, array $params) {
             $this->assertSame(3, $params['order_payment_options']['default']);
-            $this->assertSame(3, $params['order_payment_selected'], '未設定のときだけ初期選択');
+            // 未設定のあいだは「未選択」で描く。候補はヒント文だけに出す
+            // （保存していない値を選択済みに見せると、外したつもりが戻る）。
+            $this->assertNull($params['order_payment_selected'], '未設定は未選択で描く');
+            $this->assertSame('銀行振込', $params['order_payment_suggestion'], '候補はヒントとして出す');
 
             return new Response('rendered');
         });
@@ -675,6 +678,7 @@ class DashboardControllerTest extends TestCase
         $controller->method('render')->willReturnCallback(function (string $template, array $params) {
             $this->assertNull($params['order_payment_options']['default'], '該当 0 件なら未選択');
             $this->assertNull($params['order_payment_selected']);
+            $this->assertNull($params['order_payment_suggestion']);
 
             return new Response('rendered');
         });

@@ -54,7 +54,7 @@ class MigrationDialectTest extends TestCase
 
     public function testAllMigrationsAreFound(): void
     {
-        $this->assertCount(13, $this->migrationSources());
+        $this->assertCount(14, $this->migrationSources());
     }
 
     public function testEveryMigrationBuildsDdlThroughPlatformDdl(): void
@@ -63,6 +63,67 @@ class MigrationDialectTest extends TestCase
             $this->assertStringContainsString('use PlatformDdlTrait;', $source, $file);
             $this->assertStringContainsString('$this->ddl()', $source, $file);
         }
+    }
+
+    /**
+     * エンティティの列が、どのマイグレーションでも作られていない状態を防ぐ。
+     *
+     * 実際に `Entity\Config::$responseMode` がこの穴で、配布パッケージを新しい
+     * EC-CUBE に入れると、列が無いのに SELECT して店頭が 500 になった。
+     * ここでは Config の列名がマイグレーションのどこかに現れることだけを固定する
+     * （型・既定値の一致は PlatformDdlTest と実機の schema:update で見る）。
+     */
+    public function testConfigColumnsAreCoveredByMigrations(): void
+    {
+        $entity = (string) file_get_contents(dirname(__DIR__, 3) . '/Entity/Config.php');
+        $sources = implode("\n", $this->migrationSources());
+
+        $columns = $this->configColumnNames($entity);
+        $this->assertNotEmpty($columns, 'Config の列定義を読めなかった');
+
+        foreach ($columns as $column) {
+            $this->assertStringContainsString(
+                $column,
+                $sources,
+                sprintf('Entity\\Config の列「%s」を作るマイグレーションが無い', $column)
+            );
+        }
+    }
+
+    /**
+     * Config エンティティの列名を集める。
+     *
+     * 名前を明示した列はその値、明示が無い列はプロパティ名の snake_case。
+     *
+     * @return string[]
+     */
+    private function configColumnNames(string $entity): array
+    {
+        $lines = preg_split('/\R/', $entity) ?: [];
+        $columns = [];
+
+        foreach ($lines as $index => $line) {
+            if (!str_contains($line, '@ORM\\Column')) {
+                continue;
+            }
+
+            if (preg_match('/name="([a-z0-9_]+)"/i', $line, $match) === 1) {
+                $columns[] = strtolower($match[1]);
+
+                continue;
+            }
+
+            $limit = min($index + 8, count($lines));
+            for ($next = $index + 1; $next < $limit; $next++) {
+                if (preg_match('/private\s+[^$]*\$([A-Za-z0-9_]+)/', $lines[$next], $match) === 1) {
+                    $columns[] = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $match[1]));
+
+                    break;
+                }
+            }
+        }
+
+        return array_values(array_unique($columns));
     }
 
     public function testNoMigrationContainsMysqlOnlyDdl(): void

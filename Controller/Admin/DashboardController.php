@@ -255,9 +255,35 @@ class DashboardController extends AbstractController
             'maskedMcpToken' => $config->getMaskedMcpAccessToken(),
             'oauth_connections' => $this->fetchOAuthConnections(),
             'order_payment_options' => $orderPaymentOptions,
-            // 保存済みの ID が最優先。未保存のときだけ入力補助の初期値を選ぶ。
-            'order_payment_selected' => $config->getMcpOrderPaymentId() ?? $orderPaymentOptions['default'],
+            // 表示するのは保存済みの ID だけ。未保存のときに候補を「選択済み」で
+            // 描くと、管理者が明示的に外した状態と見分けが付かなくなる
+            // （画面は 3 を選択済みに見えるのに DB は NULL で注文は閉じている）。
+            // 候補はヒント文として別に渡す。
+            'order_payment_selected' => $config->getMcpOrderPaymentId(),
+            'order_payment_suggestion' => $this->orderPaymentSuggestion($config, $orderPaymentOptions),
         ]);
+    }
+
+    /**
+     * 未設定のときに管理者へ出す候補名（銀行振込が 1 件だけのとき）。
+     *
+     * これは表示上のヒントで、保存値ではない。保存するまで注文ツールは閉じたまま。
+     *
+     * @param array{choices: array<int, array{id: int, label: string}>, default: int|null} $options
+     */
+    private function orderPaymentSuggestion(Config $config, array $options): ?string
+    {
+        if ($config->getMcpOrderPaymentId() !== null || $options['default'] === null) {
+            return null;
+        }
+
+        foreach ($options['choices'] as $choice) {
+            if ($choice['id'] === $options['default']) {
+                return $choice['label'];
+            }
+        }
+
+        return null;
     }
 
     /**
