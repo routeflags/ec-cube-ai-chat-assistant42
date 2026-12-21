@@ -141,9 +141,14 @@
           </p>
           <div class="form-group">
             <label for="mcp_access_token">接続トークン</label>
-            <input type="password" name="mcp_access_token" id="mcp_access_token" class="form-control"
-                   value="" autocomplete="new-password"
-                   placeholder="{{ maskedMcpToken ? maskedMcpToken : '未設定（無認証で公開）' }}">
+            <div class="d-flex gap-2">
+              <input type="password" name="mcp_access_token" id="mcp_access_token" class="form-control"
+                     value="" autocomplete="new-password"
+                     placeholder="{{ maskedMcpToken ? maskedMcpToken : '未設定（無認証で公開）' }}">
+              <button type="button" class="btn btn-outline-secondary text-nowrap"
+                      id="mcp_access_token_generate">トークンを生成</button>
+            </div>
+            <small class="text-muted d-block" id="mcp_access_token_generate_error" hidden></small>
             {% if maskedMcpToken %}
               <small class="text-muted">設定済み ({{ maskedMcpToken }})。新しいトークンを入力しない限り変更されません。</small>
               <div class="form-check mt-2">
@@ -151,7 +156,11 @@
                 <label class="form-check-label" for="mcp_access_token_clear">トークンを削除する（無認証に戻す）</label>
               </div>
             {% endif %}
-            <small class="text-muted d-block">16文字以上。例: <code>php -r 'echo bin2hex(random_bytes(16));'</code></small>
+            <small class="text-muted d-block">
+              16文字以上。「トークンを生成」を押すと 32 文字のランダムなトークンを入力欄に作ります（「保存する」を押すまで保存されません）。<br>
+              生成したトークンは入力欄に表示されます。保存する前にコピーしてクライアントに設定してください。<br>
+              自分で用意する場合の例: <code>php -r 'echo bin2hex(random_bytes(16));'</code>
+            </small>
           </div>
           <div class="form-group">
             <label for="mcp_allowed_origins">CORS 許可オリジン（任意）</label>
@@ -238,6 +247,61 @@
 {% block javascript %}{{ parent() }}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+  initMcpTokenGenerator();
+  initModelFilter();
+});
+
+function initMcpTokenGenerator() {
+  var tokenInput = document.getElementById('mcp_access_token');
+  var generateButton = document.getElementById('mcp_access_token_generate');
+  var generateError = document.getElementById('mcp_access_token_generate_error');
+  if (!tokenInput || !generateButton) return;
+
+  function showError(message) {
+    if (!generateError) return;
+    generateError.textContent = message;
+    generateError.hidden = false;
+  }
+
+  function clearError() {
+    if (!generateError) return;
+    generateError.textContent = '';
+    generateError.hidden = true;
+  }
+
+  function generateToken() {
+    // 16 バイトの暗号論的乱数を 32 文字の hex にする（PHP の bin2hex(random_bytes(16)) 相当）
+    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+      // 安全でない乱数にはフォールバックしない
+      showError('このブラウザは安全な乱数生成に対応していないため、トークンを生成できません。');
+      return null;
+    }
+
+    var bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.prototype.map.call(bytes, function (byte) {
+      return ('0' + byte.toString(16)).slice(-2);
+    }).join('');
+  }
+
+  generateButton.addEventListener('click', function () {
+    var token = generateToken();
+    if (token === null) return;
+
+    clearError();
+    // オーナーが値を確認・コピーできるよう、生成後は入力欄を表示する
+    tokenInput.type = 'text';
+    tokenInput.value = token;
+    tokenInput.focus();
+    tokenInput.select();
+
+    // 新しいトークンを入れたのに「削除する」が残っていると紛らわしいため外す
+    var clearCheckbox = document.getElementById('mcp_access_token_clear');
+    if (clearCheckbox) clearCheckbox.checked = false;
+  });
+}
+
+function initModelFilter() {
   var providerSelect = document.getElementById('provider');
   var modelSelect = document.getElementById('model');
   if (!providerSelect || !modelSelect) return;
@@ -267,6 +331,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
   providerSelect.addEventListener('change', filterModels);
   filterModels();
-});
+}
 </script>
 {% endblock %}

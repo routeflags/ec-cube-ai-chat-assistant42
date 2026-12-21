@@ -383,6 +383,115 @@ class DashboardControllerTest extends TestCase
     }
 
     // ================================================================
+    //  POST: 外部AI接続トークン（MCP）
+    // ================================================================
+
+    public function testSettingsPostSavesMcpAccessToken(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        // 生成ボタン（JS）と同じく 16 バイトの暗号論的乱数 → 32 文字 hex
+        $token = bin2hex(random_bytes(16));
+        $this->assertGreaterThanOrEqual(16, strlen($token));
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => $token,
+        ]));
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame($token, $config->getMcpAccessToken());
+    }
+
+    public function testSettingsPostRejectsShortMcpAccessToken(): void
+    {
+        $config = (new Config())->setMcpAccessToken('existing-token-123456');
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())
+            ->method('addError')
+            ->with('外部AI接続トークンは16文字以上で入力してください。', 'admin');
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => 'too-short',
+        ]));
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame('existing-token-123456', $config->getMcpAccessToken(), '短いトークンでは既存値を保つ');
+    }
+
+    public function testSettingsPostKeepsExistingMcpAccessTokenWhenBlank(): void
+    {
+        $config = (new Config())->setMcpAccessToken('existing-token-123456');
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => '',
+        ]));
+
+        $this->assertSame('existing-token-123456', $config->getMcpAccessToken());
+    }
+
+    public function testSettingsPostClearsMcpAccessTokenWhenCheckboxChecked(): void
+    {
+        $config = (new Config())->setMcpAccessToken('existing-token-123456');
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => '',
+            'mcp_access_token_clear' => '1',
+        ]));
+
+        $this->assertNull($config->getMcpAccessToken());
+    }
+
+    public function testSettingsGetPassesMaskedMcpTokenToTemplate(): void
+    {
+        $config = (new Config())->setMcpAccessToken('abcdefghijklmnopqrstuvwx1234');
+        $this->configRepository->method('findOneBy')->willReturn($config);
+
+        $controller = $this->createController();
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) use ($config) {
+            $this->assertSame('@AiChatAssistant42/admin/settings.twig', $template);
+            $this->assertSame($config, $params['config']);
+            $this->assertSame('••••1234', $params['maskedMcpToken']);
+            $this->assertStringNotContainsString('abcdefghijklmnop', $params['maskedMcpToken']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    // ================================================================
     //  Entity: getMaskedApiKey
     // ================================================================
 
