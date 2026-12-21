@@ -453,7 +453,19 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 
 | 変数名 | 既定 | 説明 |
 |--------|------|------|
-| `AI_CHAT_BASE_URL` | 未設定 | この店舗の正規 URL（例: `https://shop.example.com`、サブディレクトリ設置なら `https://shop.example.com/eccube`）。OAuth の issuer / resource、`WWW-Authenticate` の `resource_metadata`、通知メールの管理画面リンク、商品詳細 URL はここから組み立てます。**未設定時は Symfony の router context（`url_generator` の context）を使い、リクエストの Host ヘッダは読みません**（偽の Host で URL が攻撃者ホストになるのを防ぐため。設定を推奨）。`http` / `https` の URL 以外は無視されます |
+| `AI_CHAT_BASE_URL` | 未設定 | この店舗の正規 URL（例: `https://shop.example.com`、サブディレクトリ設置なら `https://shop.example.com/eccube`）。OAuth の issuer / resource、`WWW-Authenticate` の `resource_metadata`、通知メールの管理画面リンク、商品詳細 URL はここから組み立てます。**設定を推奨**。`http` / `https` の URL 以外は無視されます |
 | `AI_CHAT_SYNC_ENDPOINT` | 未設定 | チャットログの外部同期先（`app:ai-chat-assistant:sync-logs`）。**https のみ**許可。未設定・https 以外なら送信しません |
 
-補足: リクエスト時の router context は Symfony の `framework.trusted_proxies` / `trusted_headers` と `RouterListener` の設定に従います（TLS 終端プロキシ配下の `https` 判定も同様）。許可する Host を固定したい場合は `framework.trusted_hosts` も併用してください。
+#### ベース URL の解決順位と、偽の Host ヘッダ対策の範囲
+
+1. `AI_CHAT_BASE_URL`（明示設定の正規 URL）
+2. Symfony の router context（`url_generator` の context）
+3. 空文字（相対 URL になる）
+
+本プラグインは**リクエストの Host ヘッダを直接読むことはしません**。ただしリクエスト時の router context は Symfony の `RouterListener` がリクエストの Host から埋めるため、`AI_CHAT_BASE_URL` も `framework.trusted_hosts` も未設定の場合は、偽の Host ヘッダが context 経由で URL に入り得ます。
+
+**偽の Host 対策を確実にするには、`AI_CHAT_BASE_URL` の設定か、`framework.trusted_hosts` による許可 Host の固定が必要です（両方の併用を推奨）。**
+
+- `AI_CHAT_BASE_URL` を設定すると、Host が何であっても URL はその値になる
+- `framework.trusted_hosts` を設定すると、許可されない Host のリクエストは Symfony が拒否する（`RouterListener` が context を埋める前）
+- TLS 終端プロキシ配下の `https` 判定は `framework.trusted_proxies` / `trusted_headers` に従う（router context 経由、同じく設定を推奨）

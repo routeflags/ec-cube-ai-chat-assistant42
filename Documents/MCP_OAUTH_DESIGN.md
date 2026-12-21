@@ -119,7 +119,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 10. スコープは要求と発行の**積**のみ許可。未知のスコープは `invalid_scope`。
 11. 同意画面・エラー画面の応答には `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付ける（iframe に重ねた誤クリック対策。#37）。
 12. 管理画面の接続トークンは AES-256-GCM（`ApiKeyEncryptor`）で暗号化して保存し、復号できない値は不一致として 401 にする（暗号文をトークンとして比較しない）。既存の平文保存トークンは後方互換で認証できる（#32）。
-13. ベース URL は環境変数 `AI_CHAT_BASE_URL`（推奨）または Symfony の router context から解決し、リクエストの Host ヘッダや `X-Forwarded-Proto` を直接読まない。issuer / resource / `resource_metadata` / 通知メールのリンクを偽の Host にしない（#33）。
+13. ベース URL は環境変数 `AI_CHAT_BASE_URL` → Symfony の router context → 空の順で解決し、リクエストの Host ヘッダを直接読まない（issuer / resource / `resource_metadata` / 通知メールのリンク用。#33）。ただしリクエスト時の router context は `RouterListener` が Host から埋めるため、**偽の Host 対策を確実にするには `AI_CHAT_BASE_URL` の設定か `framework.trusted_hosts` による許可 Host の固定が必要（両方推奨）**。`X-Forwarded-Proto` の直接補正はせず、TLS 終端プロキシの https 判定は `framework.trusted_proxies` / `trusted_headers` に委ねる。運用の詳細は `ADMIN_MANUAL.md` 付録D。
 
 ---
 

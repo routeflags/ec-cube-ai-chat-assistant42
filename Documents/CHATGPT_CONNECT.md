@@ -12,6 +12,8 @@ AI Chat Assistant の MCP サーバー（`/mcp`）を、ChatGPT または Claude
 
 ## 0. 先に接続可否を確かめる
 
+推奨: 先に環境変数 `AI_CHAT_BASE_URL` に店舗の正規 URL（例: `https://shop.example.com`）を設定しておく。未設定でも動くが、偽の Host ヘッダで OAuth のメタデータや通知メールのリンクが作られないよう `framework.trusted_hosts` も設定する（`ADMIN_MANUAL.md` 付録D）。
+
 ブラウザで次を開き、`tools` が 11 件返ればサーバー側は準備できている（`transport.url` が公開 URL になっていることも確認する）。
 
 ```text
