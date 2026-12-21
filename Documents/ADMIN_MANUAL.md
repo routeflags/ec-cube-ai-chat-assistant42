@@ -416,6 +416,7 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 ### 個人情報の保持ポリシー（I-30 対応）
 
 - `plg_ai_chat_assistant_log.email_reply_address` にメールアドレスを保存します（メール返信依頼機能のため）。
+- メール返信依頼で利用者へ送る確認メールには**会話内容を含めません**（セッション ID・受付日時・店舗 URL のみ）。会話履歴を含むのは管理者宛ての通知メールと管理画面のチャット履歴です。
 - **保持期間:** 返信対応後 **30日** を目安に削除することを推奨します。
 - **削除方法:** 管理画面 `チャット履歴` の削除、または `bin/console doctrine:query:dql "DELETE FROM Plugin\AiChatAssistant42\Entity\ChatLog l WHERE l.email_replied_at < :d" --set-d="2026-08-03"` 等で一括削除できます。
 - ログ出力時はメールアドレスをマスク（`a***@example.com`）して記録し、平文は出力しません。

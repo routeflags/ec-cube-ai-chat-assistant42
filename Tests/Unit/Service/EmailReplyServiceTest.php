@@ -91,7 +91,9 @@ class EmailReplyServiceTest extends TestCase
         $this->assertStringContainsString($sessionId, $userMail->getSubject());
         $this->assertStringContainsString('お問い合わせを承りました', $userMail->getSubject());
         $this->assertStringContainsString($sessionId, $userMail->getTextBody());
-        $this->assertStringContainsString('お勧めのCBDは？', $userMail->getTextBody());
+        // 利用者宛に会話の文面は載せない（#30）
+        $this->assertStringNotContainsString('お勧めのCBDは？', $userMail->getTextBody());
+        $this->assertStringNotContainsString('以下は...', $userMail->getTextBody());
         $this->assertCount(1, $userMail->getReplyTo());
         $this->assertEquals('support@example.com', $userMail->getReplyTo()[0]->getAddress());
 
@@ -109,9 +111,43 @@ class EmailReplyServiceTest extends TestCase
         $this->assertStringContainsString('お勧めのCBDは？', $adminMail->getTextBody());
     }
 
-    // ================================================================
-    //  RFC ケース
-    // ================================================================
+    /**
+     * 送信失敗の warning に生のメールアドレスを残さない（#39）。
+     */
+    public function testFailureWarningDoesNotContainPlaintextEmail(): void
+    {
+        $sessionId = 'log-redaction-test';
+        $userEmail = 'secret-customer@example.com';
+        $baseInfo = $this->createBaseInfo('shop@example.com', 'support@example.com', 'noreply@example.com', 'thch-vape.shop');
+
+        $this->baseInfoRepository->method('get')->willReturn($baseInfo);
+        $this->chatLogger->method('fetchSessionHistory')->willReturn([]);
+
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->method('send')->willThrowException(
+            new \Symfony\Component\Mailer\Exception\TransportException('550 mailbox ' . $userEmail . ' not found')
+        );
+
+        $logger = new \Psr\Log\Test\TestLogger();
+        $service = new EmailReplyService(
+            $mailer,
+            $this->baseInfoRepository,
+            $this->chatLogger,
+            $logger,
+        );
+
+        $service->sendBoth($sessionId, $userEmail);
+
+        $warnings = $logger->recordsByLevel['warning'] ?? [];
+        $this->assertCount(2, $warnings, 'ユーザー宛・管理者宛の 2 件が warning になる');
+        foreach ($warnings as $record) {
+            $flattened = $record['message'] . ' ' . json_encode($record['context'], JSON_UNESCAPED_UNICODE);
+            $this->assertStringNotContainsString($userEmail, (string) $flattened);
+            $this->assertArrayHasKey('email_hash', $record['context']);
+            $this->assertArrayHasKey('session_id', $record['context']);
+        }
+    }
+
 
     public function testSendBothDoesNotThrowWithPlusAddress(): void
     {
@@ -276,8 +312,40 @@ class EmailReplyServiceTest extends TestCase
         $this->service->sendBoth($sessionId, $userEmail);
 
         $this->assertCount(2, $this->sentEmails);
-        $this->assertStringContainsString('履歴なし', $this->sentEmails[0]->getTextBody());
+        // 利用者宛には履歴欄そのものを出さない（#30）
+        $this->assertStringNotContainsString('チャット履歴', $this->sentEmails[0]->getTextBody());
+        // 管理者宛は従来どおり履歴付き（空でも「履歴なし」）
         $this->assertStringContainsString('履歴なし', $this->sentEmails[1]->getTextBody());
+    }
+
+    /**
+     * 利用者宛の本文に、会話から来た文字列が含まれないことを固定する（#30）。
+     *
+     * 任意の宛先を指定できるリクエストから、チャットで書いた文面・URL を
+     * 店舗の正規ドメインから送らせないための回帰テスト。
+     */
+    public function testUserConfirmationDoesNotCarryChatHistory(): void
+    {
+        $sessionId = 'history-leak-test';
+        $marker = 'HISTORY-MARKER-4f3c-https://attacker.example/phish';
+        $baseInfo = $this->createBaseInfo('shop@example.com', 'support@example.com', 'noreply@example.com', 'thch-vape.shop');
+
+        $this->baseInfoRepository->method('get')->willReturn($baseInfo);
+        $this->chatLogger->method('fetchSessionHistory')->willReturn([
+            ['role' => 'user', 'content' => $marker],
+            ['role' => 'assistant', 'content' => 'ASSISTANT-MARKER-91a2'],
+        ]);
+
+        $this->service->sendBoth($sessionId, 'attacker-victim@example.com');
+
+        $this->assertCount(2, $this->sentEmails);
+        $userBody = (string) $this->sentEmails[0]->getTextBody();
+        $this->assertStringNotContainsString($marker, $userBody);
+        $this->assertStringNotContainsString('ASSISTANT-MARKER-91a2', $userBody);
+        // 管理者宛には従来どおり履歴が残る（管理画面の URL から全文を確認できる）
+        $adminBody = (string) $this->sentEmails[1]->getTextBody();
+        $this->assertStringContainsString($marker, $adminBody);
+        $this->assertStringContainsString('ASSISTANT-MARKER-91a2', $adminBody);
     }
 
     // ================================================================
