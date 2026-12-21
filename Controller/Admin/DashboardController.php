@@ -907,9 +907,6 @@ class DashboardController extends AbstractController
     }
 
     /**
-     * 暗号化された API キーを復号してマスク表示用に整形する.
-     */
-    /**
      * 接続トークンのマスク表示（復号後の平文の末尾 4 文字）。
      *
      * DB には暗号文を保存するため、表示前に復号する（#32）。
@@ -929,6 +926,9 @@ class DashboardController extends AbstractController
         return '••••' . substr($plain, -4);
     }
 
+    /**
+     * 暗号化された API キーを復号してマスク表示用に整形する.
+     */
     private function getMaskedApiKey(?string $encrypted): string
     {
         if ($encrypted === null || $encrypted === '') {
