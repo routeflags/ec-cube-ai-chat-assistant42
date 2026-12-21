@@ -21,6 +21,10 @@ services:
       DATABASE_SERVER_VERSION: 3
       ECCUBE_AUTH_MAGIC: "verify-magic"
       ECCUBE_ADMIN_ROUTE: "admin"
+      # リバースプロキシ（cloudflared などのトンネル）越しの https を PHP に伝える。
+      # 未設定だと EC-CUBE が http:// のフォーム action を出力し、ブラウザが
+      # 「安全でないフォーム」としてログイン送信を止める（ログインできない）。
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
     command:
       - bash
       - -c
@@ -35,12 +39,13 @@ services:
         # 既存の .env は壊さない（無いときだけ生成する）。
         if [ ! -f /var/www/html/.env ]; then
           {
-            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE)=' /var/www/html/.env.dist || true
+            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE|TRUSTED_PROXIES)=' /var/www/html/.env.dist || true
             echo "APP_ENV=$$APP_ENV"
             echo "APP_DEBUG=$$APP_DEBUG"
             echo "DATABASE_URL=$$DATABASE_URL"
             echo "ECCUBE_AUTH_MAGIC=$$ECCUBE_AUTH_MAGIC"
             echo "ECCUBE_ADMIN_ROUTE=$$ECCUBE_ADMIN_ROUTE"
+            echo "TRUSTED_PROXIES=$$TRUSTED_PROXIES"
           } > /var/www/html/.env.tmp
           mv /var/www/html/.env.tmp /var/www/html/.env
           echo "provisioned /var/www/html/.env (APP_ENV=$$APP_ENV)"
@@ -61,6 +66,10 @@ services:
       DATABASE_URL: "mysql://eccube:eccube@mysql:3306/eccube?serverVersion=8.0"
       ECCUBE_AUTH_MAGIC: "verify-magic"
       ECCUBE_ADMIN_ROUTE: "admin"
+      # リバースプロキシ（cloudflared などのトンネル）越しの https を PHP に伝える。
+      # 未設定だと EC-CUBE が http:// のフォーム action を出力し、ブラウザが
+      # 「安全でないフォーム」としてログイン送信を止める（ログインできない）。
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
     depends_on:
       - mysql
     command:
@@ -77,12 +86,13 @@ services:
         # 既存の .env は壊さない（無いときだけ生成する）。
         if [ ! -f /var/www/html/.env ]; then
           {
-            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE)=' /var/www/html/.env.dist || true
+            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE|TRUSTED_PROXIES)=' /var/www/html/.env.dist || true
             echo "APP_ENV=$$APP_ENV"
             echo "APP_DEBUG=$$APP_DEBUG"
             echo "DATABASE_URL=$$DATABASE_URL"
             echo "ECCUBE_AUTH_MAGIC=$$ECCUBE_AUTH_MAGIC"
             echo "ECCUBE_ADMIN_ROUTE=$$ECCUBE_ADMIN_ROUTE"
+            echo "TRUSTED_PROXIES=$$TRUSTED_PROXIES"
           } > /var/www/html/.env.tmp
           mv /var/www/html/.env.tmp /var/www/html/.env
           echo "provisioned /var/www/html/.env (APP_ENV=$$APP_ENV)"
@@ -103,6 +113,10 @@ services:
       DATABASE_URL: "pgsql://eccube:eccube@postgres:5432/eccube?serverVersion=15"
       ECCUBE_AUTH_MAGIC: "verify-magic"
       ECCUBE_ADMIN_ROUTE: "admin"
+      # リバースプロキシ（cloudflared などのトンネル）越しの https を PHP に伝える。
+      # 未設定だと EC-CUBE が http:// のフォーム action を出力し、ブラウザが
+      # 「安全でないフォーム」としてログイン送信を止める（ログインできない）。
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
     depends_on:
       - postgres
     command:
@@ -119,12 +133,13 @@ services:
         # 既存の .env は壊さない（無いときだけ生成する）。
         if [ ! -f /var/www/html/.env ]; then
           {
-            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE)=' /var/www/html/.env.dist || true
+            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE|TRUSTED_PROXIES)=' /var/www/html/.env.dist || true
             echo "APP_ENV=$$APP_ENV"
             echo "APP_DEBUG=$$APP_DEBUG"
             echo "DATABASE_URL=$$DATABASE_URL"
             echo "ECCUBE_AUTH_MAGIC=$$ECCUBE_AUTH_MAGIC"
             echo "ECCUBE_ADMIN_ROUTE=$$ECCUBE_ADMIN_ROUTE"
+            echo "TRUSTED_PROXIES=$$TRUSTED_PROXIES"
           } > /var/www/html/.env.tmp
           mv /var/www/html/.env.tmp /var/www/html/.env
           echo "provisioned /var/www/html/.env (APP_ENV=$$APP_ENV)"

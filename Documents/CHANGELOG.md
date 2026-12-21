@@ -8,6 +8,7 @@
 - 管理画面の「外部AI接続（MCP）」の接続トークン欄に **「トークンを生成」** ボタンを追加した。16 バイトの暗号論的乱数（32 文字の hex、`bin2hex(random_bytes(16))` 相当）を入力欄に生成する。生成だけでは保存せず、「保存する」を押すまで DB は変わらない。生成後は値を確認・コピーできるよう入力欄を表示する
 
 ### Changed
+- 検証用 Docker（`Tests/Docker/dbs/docker-compose.dbs.yml`）の生成 `.env` に `TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR` を追加した。トンネル越しの https を EC-CUBE が認識できず、ログインフォームの `action` が `http://` になって会員ログインできない（ブラウザが送信を止める）状態を避けるため
 - `prepare_order` から `shipping` 引数を削除した。届け先は OAuth で認証した会員の既定の届け先だけを使い、注文者住所も `prepare_order` 時点のスナップショットに揃える。引数を渡しても無視される（将来 `shipping` で届け先を変える拡張は計画書の保留リストへ）
 - 管理画面の「注文確定に使う支払方法」の候補を、可視配送ごとの `Cash` 支払方法の**和集合**に変更。積集合（`findAllowedPayments()`）では販売種別や配送が 2 つ以上ある店舗で候補が消えていた
 - 実行時の支払方法の検証と受注作成が同じ配送を選ぶよう、配送の選択規則を `Service/OrderDeliveryResolver.php` に集約（`sort_no` 最上位の 1 件）

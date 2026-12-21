@@ -162,10 +162,20 @@ cloudflared tunnel --url http://localhost:8088 --no-autoupdate
 
 1. 出た URL で次を開き、`transport.url` が公開 URL になっていることを
    確認する（`https://<tunnel>/.well-known/mcp.json`）
-2. ChatGPT に **`https://<tunnel>/mcp`** をサーバー URL として登録する
+2. **検証ショップの `.env` に `TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR` を追加する**
+   （EC-CUBE 4.2 は `index.php` がこの環境変数を見て `X-Forwarded-Proto` を信頼する）。
+   未設定だと EC-CUBE が `http://` のフォーム action を出力し、ブラウザが
+   「安全でないフォーム」として会員ログインの送信を止める（**ログインできない**）。
+   `Tests/Docker/dbs/docker-compose.dbs.yml` の生成 `.env` には入っているが、
+   既存のコンテナでは自分で追記してキャッシュを消す:
+   ```bash
+   docker exec <container> bash -lc 'echo "TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR" >> /var/www/html/.env'
+   docker exec <container> bash -lc 'cd /var/www/html && APP_ENV=prod APP_DEBUG=0 php bin/console cache:clear --no-warmup --env=prod'
+   ```
+3. ChatGPT に **`https://<tunnel>/mcp`** をサーバー URL として登録する
    （手順は [1.2](#12-手順) と同じ）
-3. 同意画面で検証ショップの会員（例: `shopper@example.com`）でログインして許可する
-4. `@` で呼び出して、商品検索 → 注文履歴 →（支払方法を設定していれば）注文の下見を試す
+4. 同意画面で検証ショップの会員（例: `shopper@example.com`）でログインして許可する
+5. `@` で呼び出して、商品検索 → 注文履歴 →（支払方法を設定していれば）注文の下見を試す
 
 ### 注意（検証ショップ専用）
 
