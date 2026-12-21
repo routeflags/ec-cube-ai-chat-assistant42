@@ -15,4 +15,15 @@ class PaymentRepository extends AbstractRepository
     {
         return [];
     }
+
+    /**
+     * 配送 1 件に紐づく visible な支払方法。
+     *
+     * 本体は `PaymentOption` で紐づく支払方法を返す（`$returnType = true` で
+     * Payment エンティティの配列）。候補の和集合を作るのに使う。
+     */
+    public function findPayments($delivery, $returnType = false)
+    {
+        return [];
+    }
 }

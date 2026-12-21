@@ -22,8 +22,9 @@ use RuntimeException;
  *
  * 例外にしている理由は、検証が複数のクラス（明細・届け先・支払方法・購入フロー）に
  * 跨るため。呼び出し側（prepare / place）はこれを捕まえて `['error' => メッセージ]` に
- * 変換する（D-12: `isError: true` にはしない）。想定外の例外はこの型にしないことで、
- * 内部情報を返さない経路と区別できる。
+ * 変換する（D-12）。`McpHttpService` は `error` キーを見て `isError: true` を付ける
+ * ので、AI は失敗として扱える。想定外の例外はこの型にしないことで、内部情報を
+ * 返さない経路（汎用文言 + ログ）と区別できる。
  */
 class OrderRejectedException extends RuntimeException
 {

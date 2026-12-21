@@ -97,6 +97,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **When** `prepare_order` に `{items:[{product_class_id:1, quantity:2}]}` を渡す
 - **Then** 金額内訳・明細・届け先・支払方法と**一度きりの token** が返り、DB には SHA-256 だけが入る
 
+- 届け先は会員の既定の届け先だけを使う。`shipping` 引数は受け取らない（2026-12-22 の独立レビューで廃止）。
+
 - 期待する振る舞い
   - 返る `token` は生値。DB の `token_hash` は `hash('sha256', $token)`。生値は DB・ログ・監査に残さない。
   - `expires_at` は作成 + 15 分。`note` で「15 分以内に `place_order`、token は 1 回だけ」を AI に伝える。
@@ -119,6 +121,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | 届け先なし | 会員に Pref / addr01 が無い | `This member has no shipping address. Ask the shop to register one.` |
 | 支払方法 | 管理者が設定した 1 件（`Config::mcp_order_payment_id`）。未設定・不正なら注文系ツールを閉じる | `Ordering is not available on this shop.` |
 | 上限超過 | 合計 50,001 円、または `rule_max` 超過 | `Order total exceeds the limit (50000 JPY).` / `Order total exceeds the payment limit.` |
+| 下限未満 | `rule_min` 未満 | `Order total is below the payment limit.` |
 
 - 共通の振る舞い
   - 検証順は「引数 → 会員 → 明細 → 商品/在庫 → 届け先 → 支払方法 → 合計上限」。
@@ -148,9 +151,11 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 1. `mcp_order_payment_id` が設定されている（未設定 → 閉じる）
 2. その ID の `Payment` が取得でき、`visible` が真
 3. `method_class` が `Eccube\Service\Payment\Method\Cash`（将来カード等が設定されたら拒否）
-4. `PaymentRepository::findAllowedPayments($deliveries, true)` の結果に含まれる（販売種別・配送の制約を満たす）
-5. `rule_max` が非 null なら合計 ≤ `rule_max`
+4. `PaymentRepository::findAllowedPayments([$delivery], true)` の結果に含まれる。`$delivery` は `OrderDeliveryResolver` が選ぶ、受注に使う配送（`sort_no` 最上位）と同じ 1 件
+5. `rule_min` が非 null なら合計 ≥ `rule_min`、`rule_max` が非 null なら合計 ≤ `rule_max`（比較は手数料込みの `total`）
 6. 合計 ≤ 50,000 円（プラグインの上限。**5 と 6 の両方**を満たす必要がある）
+
+管理画面の候補（`OrderPaymentSettings`）は、各 visible 配送に紐づく `Cash` 支払方法の**和集合**にする（`findAllowedPayments()` の積集合は使わない）。
 
 - 代引は **管理者が明示的に選べば許可する**（名前で除外しない）。「代引は発送が先になり、入金前に出荷される」旨を
   `Documents/ADMIN_MANUAL.md` と設計書に警告として書く。
@@ -180,11 +185,12 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **Then** `dtb_order` / `dtb_order_item` / `dtb_shipping` が 1 トランザクションで作られ、`order_no` が採番され、ドラフトが `placed` になる
 
 - 期待する振る舞い
-  - 手順は設計書 §4 の 6 ステップの通り。実装上の順序は（R-05〜R-18 反映済み）
-    `draft 取得（status/期限）→ 条件付き UPDATE で確保 → 商品/在庫/制限・SaleType 単一・支払方法（`draft.payment_id` 一致含む）を再検証 →
-     一時 `Order` を組み立てて **persist + flush**（id 採番）→ `validate()`（再計算と `order_no`）→ 金額一致検証 →
-     `prepare()`（在庫減算）→ `commit()`（`OrderStatus`・`order_date`・購買情報）→ `flush` → ドラフト `placed` → `commit`。
-     失敗時は `setRollbackOnly()` + ドラフトを `prepared` に戻す。
+  - 手順は設計書 §4 のとおり。実装上の順序は（R-05〜R-18 反映済み）
+    `draft 取得（status/期限）→ 条件付き UPDATE で確保 → 商品/在庫/制限・SaleType 単一・明細の数量/単価（`OrderDraftItem` との照合）→
+     支払方法（`draft.payment_id` 一致含む）→ draft の金額で上限（5 万円と `rule_min`/`rule_max`）を検証 →
+     一時 `Order` を組み立てて **persist + flush**（id 採番）→ `validate()`（再計算と `order_no`）→ 金額一致検証（5 金額の `equals()`）→
+     `prepare()`（在庫減算）→ `commit()`（`OrderStatus`・`order_date`・購買情報）→ `flush` → ドラフト `placed` → commit。
+     失敗時は savepoint までロールバックし、ドラフトを `prepared` に戻す（入れ子でなければ `rollBack()`）。
   - **支払方法はツール引数から受け取らない**。ドラフトの `payment_id` も Config の現在値と一致することを確かめる。
   - 金額一致検証は `subtotal / delivery_fee_total / charge / tax / total` の 5 つを突き合わせる。
   - 応答は `order_no`, `order_date`, `amounts`, `items`, `placed: true`, `note`。
@@ -201,14 +207,19 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | 二重実行 | 同じ token で 2 回目（並行呼び出しを含む） | 1 回目は成功、2 回目は `Draft not found. ...`、注文は 1 件だけ。条件付き UPDATE（`status = placed` は成功時のみ）の回帰テストとして書く（R-03） |
 | 金額不一致 | prepare 後に商品価格を変更 | `Prices have changed. Call prepare_order again.`、注文は作られない |
 | 在庫不足 | prepare 後に在庫を減らす | `Not enough stock ...`、注文は作られない |
-| 上限超過（再検証） | prepare 後に価格が上がり 5 万円超 | `Order total exceeds the limit (50000 JPY).` |
+| 上限超過（再検証） | draft の金額が 5 万円超（apply 前のチェック） | `Order total exceeds the limit (50000 JPY).`（apply は呼ばれない） |
 | 支払方法が変わった（T-04b の 5 条件） | prepare 後に `mcp_order_payment_id` を未設定/非表示/クラス違いに変更 | `Ordering is not available on this shop.`（理由の詳細はログのみ） |
-| `rule_max` 超過 | prepare 後に `rule_max` を下回る合計になった | `Order total exceeds the payment limit.` |
+| `rule_max` 超過 | draft の金額が `rule_max` 超（apply 前のチェック） | `Order total exceeds the payment limit.` |
+| `rule_min` 未満 | draft の金額が `rule_min` 未満（apply 前のチェック） | `Order total is below the payment limit.` |
 | 未ログイン | 会員 ID なし | `MEMBER_LOGIN_REQUIRED` |
 | 引数なし | `{}` | `token is required.`（`input_schema.required` 経由） |
 
 - 例外を投げた場合も**トランザクションをロールバック**し、ドラフトを `prepared` のまま残す
   （利用者がやり直せるようにする）。`placed` に倒すのは注文作成が成功したときだけ。
+- 注記: `apply()` の前に draft の金額で上限を検証するため、prepare 後に価格が上がって
+  再計算額が 5 万円超になった場合は、apply 後の 5 金額一致チェックで
+  `Prices have changed. Call prepare_order again.` になる（draft 自体が 5 万円超なら
+  apply 前に `Order total exceeds the limit (50000 JPY).`）。
 
 ### T-08 ツール定義・scope・ディスパッチ・DI
 
@@ -255,6 +266,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - **Given** 3 DB のいずれか
 - **When** ドラフト用マイグレーションを適用し、`OrderDraftRepository` の各クエリを実行
 - **Then** token hash の UNIQUE、会員条件つき取得、期限切れ判定、`expired` への倒し込みが 3 DB で同じ結果になる
+
+（実装: `Tests/Matrix/OrderDraftRepositoryMatrixTest.php`。`claimForPlacement()` の 2 回目 false、期限切れ false、`release()`、`markPlaced()`、`expirePreparedForCustomer()`、`findByTokenHashForCustomer()` の会員跨ぎを 3 DB で固定）
 
 - 注記: `incomplete_order_status_hidden`（EC-CUBE の Doctrine フィルタ）は EC-CUBE カーネルが要るため
   Matrix（プラグイン単体）では再現できない。**この点は Matrix の対象を我々のスキーマに限定し、
@@ -413,14 +426,20 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | R-10 | 商品・支払・配送・都道府県は**リポジトリから取得した managed entity** を使う | `StockMultipleValidator` 等が `find()` し直す |
 | R-11 | `OrderItem::price` は `getPrice02()`。**`getPrice02IncTax()` は使わない** | 後者は非永続の transient プロパティで null |
 | R-12 | **1 注文 1 SaleType** を検証して弾く | `OrderHelper` は SaleType ごとに Shipping を作る（構造が変わる） |
-| R-13 | `rule_max` は **`total + charge`** で比較、`rule_min` も検査 | `OrderType::filterPayments` の式と同し |
+| R-13 | `rule_max` / `rule_min` は **手数料込みの `total`** で比較（`total + charge` ではない） | `OrderType::filterPayments` の式と同じ。`rule_min` 未満は `Order total is below the payment limit.` |
 | R-14 | place 時に **`draft.payment_id` と現在の設定値の一致**も検証 | prepare 後の設定変更を金額以外でも検出 |
 | R-15 | 金額比較は **`(int)` に正規化**してから | PG は `"1500.00"`、SQLite は数値を返す |
 | R-16 | `token_hash` の列は **`utf8mb4_bin`**、保存は小文字 hex 固定 | MySQL の既定照合は大文字小文字を無視する |
 | R-17 | 索引名は **63 バイト未満**、FK は張らない | PG は長い識別子を黙って切り詰め、`down()` が壊れる |
-| R-18 | 明示トランザクション + **失敗時 `setRollbackOnly()`** | EC-CUBE のリクエストトランザクションは terminate で commit。エラー配列で返すと部分書き込みが残る |
+| R-18 | 明示トランザクション（入れ子は savepoint）+ 失敗時は自分の分だけロールバック | EC-CUBE のリクエストトランザクションは terminate で commit。エラー配列で返すと部分書き込みが残る。DBAL 3.5 の入れ子 `rollBack()` は SQL を発行せず rollback-only を立てるため、savepoint で自分の分だけ巻き戻し、監査ログの flush を生かす（`setNestTransactionsWithSavepoints()` はトランザクション中に呼べないので `createSavepoint()` 等を直接使う） |
 | R-19 | Unit では実金額を検証しない（**インタフェースで差し替え**） | `Eccube\` はスタブに置換されるため、自前スタブを検証してしまう |
 | R-20 | ツール説明は**中立**にする（「注文できる」と約束しない） | 支払方法未設定の店舗では常に閉じる |
+
+### 保留（将来の拡張・実装後に判断）
+
+- 届け先を指定して変える拡張（`shipping` 引数）を解禁するか。現状は会員の既定の届け先のみ
+- 複数配送・ポイント利用を解禁するか
+- 支払方法の設定を店舗ごとの複数に広げるか（現状は 1 件固定）
 
 ---
 
@@ -463,16 +482,28 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 | 2026-12-05 | 実装（P0） | 完了。ドラフト 2 テーブル・`prepare_order`・`place_order`・支払方法の明示設定・管理画面 select・e2e spec |
 | 2026-12-05 | Reviewer 検収 | 完了（差分レビューで `Account/token` が応答に漏れないこと、エラー文言の分類、Unit seam の妥当性を確認） |
 | 2026-12-05 | QA（テスト・PHPCS・verify・実機） | 完了。下の検証結果を参照 |
+| 2026-12-21 | 独立レビュー指摘の修正（1.3.2） | 完了。入れ子 savepoint・支払方法候補の和集合・`shipping` 引数廃止・`rule_min` 文言・apply 前の上限検証・flush 1 回化・Matrix 追加・配布物の衛生 |
 
-### 検証結果（2026-12-05 実測、1.3.1 / 2026-12-21 追補）
+### 検証結果（2026-12-05 実測、1.3.2 / 2026-12-21 追補）
 
 | コマンド / 対象 | 結果 |
 | --- | --- |
-| `php vendor/bin/phpunit Tests/Unit` | **634 tests / 2015 assertions OK**（1.3.1 時点 632 / 2010、会員単位レート制限の 2 件を追加。着手時 541） |
-| `php vendor/bin/phpunit Tests/Integration` | **44 tests / 293 assertions OK**（+4） |
-| `php vendor/bin/phpunit Tests/Matrix` | **45 tests / 225 assertions OK**（SQLite / MySQL 8 / PostgreSQL 15 の 3 DB、**スキップ 0**） |
+| `php vendor/bin/phpunit Tests/Unit` | **650 tests / 2065 assertions OK**（着手時 541） |
+| `php vendor/bin/phpunit Tests/Integration` | **44 tests / 295 assertions OK** |
+| `Tests/Matrix`（検証コンテナの SQLite / MySQL 8 / PostgreSQL 15） | **54 tests / 288 assertions OK**（**スキップ 0**。ホスト既定は SQLite + ローカル MariaDB で 36 / 192） |
 | `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |
 | `php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0` | 0 errors |
+
+1.3.2（独立レビュー指摘の修正）で追加した検証:
+
+| 検証 | 結果 |
+| --- | --- |
+| e2e `e2e/mcp-orders.spec.ts`（SQLite 8088） | **1 passed**（`shipping` 引数なしの `prepare_order` で注文確定まで通る） |
+| e2e `e2e/mcp-orders.spec.ts`（PostgreSQL 8090） | **1 passed**（入れ子トランザクションの savepoint を含む経路を PG で実測） |
+| 失敗時の監査ログ（SQLite / MySQL、pre-apply の価格変更と post-apply の送料変更） | `place_order / error / ToolError` が残り、`dtb_order` と在庫は増えない。ドラフトは `prepared` のまま |
+| 代引（SQLite、`mcp_order_payment_id=4` に一時変更） | `prepare_order` の候補に代金引換が入り、`place_order` で `payment_id=4` の受注ができる（確認後 `3` に戻す） |
+| `make package` | 成功。`PluginManager.php` 同梱、`composer.json` の `autoload` は `Plugin\AiChatAssistant42\` のみ |
+| `doctrine:schema:validate`（SQLite） | mapping は OK。DB の同期差分は本修正前からある他テーブルの差分（既知、マイグレーションが正本） |
 
 Docker 実機（Bearer 付き `/mcp` 経由、`orders.write` トークン）:
 

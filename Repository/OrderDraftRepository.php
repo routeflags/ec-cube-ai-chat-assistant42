@@ -52,7 +52,9 @@ class OrderDraftRepository extends AbstractRepository
      */
     public function findByTokenHashForCustomer(string $tokenHash, int $customerId): ?OrderDraft
     {
-        return $this->createQueryBuilder('d')
+        return $this->entityManager->createQueryBuilder()
+            ->select('d')
+            ->from(OrderDraft::class, 'd')
             ->where('d.token_hash = :hash')
             ->andWhere('d.customer_id = :customerId')
             ->setParameter('hash', $tokenHash)
@@ -72,7 +74,7 @@ class OrderDraftRepository extends AbstractRepository
         return $this->entityManager->createQueryBuilder()
             ->select('i')
             ->from(OrderDraftItem::class, 'i')
-            ->where('i.draft_id = :draftId')
+            ->where('i.draft = :draftId')
             ->setParameter('draftId', $draftId)
             ->orderBy('i.id', 'ASC')
             ->getQuery()
@@ -89,8 +91,8 @@ class OrderDraftRepository extends AbstractRepository
      */
     public function expirePreparedForCustomer(int $customerId): int
     {
-        return (int) $this->createQueryBuilder('d')
-            ->update()
+        return (int) $this->entityManager->createQueryBuilder()
+            ->update(OrderDraft::class, 'd')
             ->set('d.status', ':expired')
             ->set('d.update_date', ':now')
             ->where('d.customer_id = :customerId')
@@ -145,8 +147,8 @@ class OrderDraftRepository extends AbstractRepository
      */
     public function release(int $draftId): void
     {
-        $this->createQueryBuilder('d')
-            ->update()
+        $this->entityManager->createQueryBuilder()
+            ->update(OrderDraft::class, 'd')
             ->set('d.status', ':prepared')
             ->set('d.update_date', ':now')
             ->where('d.id = :draftId')
@@ -164,8 +166,8 @@ class OrderDraftRepository extends AbstractRepository
      */
     public function markPlaced(int $draftId, DateTimeImmutable $now): void
     {
-        $this->createQueryBuilder('d')
-            ->update()
+        $this->entityManager->createQueryBuilder()
+            ->update(OrderDraft::class, 'd')
             ->set('d.status', ':placed')
             ->set('d.update_date', ':now')
             ->where('d.id = :draftId')

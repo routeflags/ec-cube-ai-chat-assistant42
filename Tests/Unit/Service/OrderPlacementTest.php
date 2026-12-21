@@ -38,6 +38,7 @@ use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\OrderDraftRepository;
 use Plugin\AiChatAssistant42\Service\OrderAmounts;
 use Plugin\AiChatAssistant42\Service\OrderCatalogService;
+use Plugin\AiChatAssistant42\Service\OrderDeliveryResolver;
 use Plugin\AiChatAssistant42\Service\OrderFlowInterface;
 use Plugin\AiChatAssistant42\Service\OrderPaymentResolver;
 use Plugin\AiChatAssistant42\Service\OrderPlacementService;
@@ -142,10 +143,10 @@ class OrderPlacementTest extends TestCase
         $this->service = new OrderPlacementService(
             $this->orderDraftRepository,
             $this->catalogService,
+            new OrderDeliveryResolver($this->deliveryRepository),
             new OrderPaymentResolver(
                 $this->configRepository,
                 $this->paymentRepository,
-                $this->deliveryRepository,
                 $this->logger
             ),
             $this->orderFlow,
@@ -173,7 +174,14 @@ class OrderPlacementTest extends TestCase
         $this->orderDraftRepository->expects($this->once())
             ->method('markPlaced')
             ->with(self::DRAFT_ID, $this->isInstanceOf(DateTimeImmutable::class));
-        $this->connection->expects($this->once())->method('commit');
+        // 既定の nestingLevel=1（EC-CUBE のリクエストトランザクションの中）
+        $this->connection->expects($this->once())
+            ->method('createSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->once())
+            ->method('releaseSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->never())->method('commit');
         $this->connection->expects($this->never())->method('rollBack');
         $this->mailService->expects($this->once())->method('sendOrderMail');
 
@@ -334,7 +342,10 @@ class OrderPlacementTest extends TestCase
         $this->givenOrder(amounts: $changed);
 
         $this->orderDraftRepository->expects($this->never())->method('markPlaced');
-        $this->connection->expects($this->once())->method('rollBack');
+        $this->connection->expects($this->once())
+            ->method('rollbackSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->never())->method('rollBack');
 
         $this->assertSame(
             ['error' => OrderToolMessages::PRICES_CHANGED],
@@ -375,10 +386,43 @@ class OrderPlacementTest extends TestCase
         $overCap = new OrderAmounts(50001, 0, 0, 0, 50001);
         $this->givenDraft($overCap);
         $this->givenClaim(true);
-        $this->givenOrder(amounts: $overCap);
+        // 上限は apply() の前（draft の金額）で確かめるので購入フローは呼ばない。
+        $this->orderFlow->expects($this->never())->method('apply');
 
         $this->assertSame(
             ['error' => OrderToolMessages::TOTAL_LIMIT],
+            $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
+        );
+    }
+
+    public function testRejectsWhenDraftItemUnitPriceDiffersFromCurrentPrice(): void
+    {
+        $this->givenProduct(1, 'テスト商品A', 1000);
+        $this->givenDraft();
+        $this->givenClaim(true);
+        // prepare 時は 1000 円。その後、商品の税抜単価が 1001 円に上がった。
+        $this->givenProduct(1, 'テスト商品A', 1001);
+        $this->orderFlow->expects($this->never())->method('apply');
+
+        $this->assertSame(
+            ['error' => OrderToolMessages::PRICES_CHANGED],
+            $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
+        );
+    }
+
+    public function testRejectsWhenDraftHasDuplicateItemsForTheSameProductClass(): void
+    {
+        $this->givenProduct(1, 'テスト商品A', 1000);
+        // 本来 prepare は規格ごとに 1 行へまとめる。重複行があれば数量が合わない。
+        $this->givenDraft(items: [
+            ['product_class_id' => 1, 'quantity' => 1, 'unit_price' => 1000],
+            ['product_class_id' => 1, 'quantity' => 1, 'unit_price' => 1000],
+        ]);
+        $this->givenClaim(true);
+        $this->orderFlow->expects($this->never())->method('apply');
+
+        $this->assertSame(
+            ['error' => OrderToolMessages::PRICES_CHANGED],
             $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
         );
     }
@@ -418,10 +462,25 @@ class OrderPlacementTest extends TestCase
         $this->givenDraft($amounts);
         $this->givenClaim(true);
         $this->paymentResult = $this->payment(self::PAYMENT_ID, '銀行振込', ruleMax: 2600);
-        $this->givenOrder(amounts: $amounts);
+        $this->orderFlow->expects($this->never())->method('apply');
 
         $this->assertSame(
             ['error' => OrderToolMessages::PAYMENT_LIMIT],
+            $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
+        );
+    }
+
+    public function testRejectsWhenTheTotalIsBelowThePaymentMinimum(): void
+    {
+        $this->givenProduct(1, 'テスト商品A', 1000);
+        $amounts = new OrderAmounts(2000, 500, 0, 100, 2600);
+        $this->givenDraft($amounts);
+        $this->givenClaim(true);
+        $this->paymentResult = $this->payment(self::PAYMENT_ID, '銀行振込', ruleMin: 2601);
+        $this->orderFlow->expects($this->never())->method('apply');
+
+        $this->assertSame(
+            ['error' => OrderToolMessages::PAYMENT_MINIMUM],
             $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
         );
     }
@@ -439,7 +498,10 @@ class OrderPlacementTest extends TestCase
             new \RuntimeException('SQLSTATE[HY000] secret table dtb_order')
         );
 
-        $this->connection->expects($this->once())->method('rollBack');
+        $this->connection->expects($this->once())
+            ->method('rollbackSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->never())->method('rollBack');
         $this->logger->expects($this->once())
             ->method('error')
             ->with('AiChatAssistant42: place_order failed', $this->anything());
@@ -452,21 +514,66 @@ class OrderPlacementTest extends TestCase
     }
 
     /**
-     * EC-CUBE はリクエストをトランザクションで括る。
+     * EC-CUBE はリクエストをトランザクションで括る（入れ子）。
      *
-     * 入れ子のときはその場で rollBack できないので、rollback-only を立てて
-     * 外側の commit で巻き戻させる（DBAL の commit は rollback-only なら rollBack になる）。
+     * 失敗時は自分の savepoint まで巻き戻し、外側のトランザクションは生かす。
+     * rollback-only を立てて外側ごと巻き戻すと、失敗応答を返した後の監査ログの
+     * flush まで失敗する（DBAL 3.5 の入れ子 rollBack は SQL を発行しない）。
      */
-    public function testNestedTransactionIsMarkedRollbackOnly(): void
+    public function testNestedTransactionRollsBackToSavepointAndKeepsOuterTransactionAlive(): void
     {
-        $this->nestingLevel = 2;
+        $this->nestingLevel = 1;
         $this->givenProduct(1, 'テスト商品A', 1000);
         $this->givenDraft();
         $this->givenClaim(true);
         $this->givenOrder(amounts: new OrderAmounts(1, 0, 0, 0, 1));
 
-        $this->connection->expects($this->once())->method('setRollbackOnly');
+        $this->connection->expects($this->once())
+            ->method('createSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->once())
+            ->method('rollbackSavepoint')
+            ->with($this->isType('string'));
+        $this->connection->expects($this->never())->method('setRollbackOnly');
         $this->connection->expects($this->never())->method('rollBack');
+        $this->connection->expects($this->never())->method('beginTransaction');
+        $this->connection->expects($this->never())->method('commit');
+
+        $this->assertSame(
+            ['error' => OrderToolMessages::PRICES_CHANGED],
+            $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN])
+        );
+    }
+
+    public function testStandaloneTransactionCommitsWhenThereIsNoOuterTransaction(): void
+    {
+        $this->nestingLevel = 0;
+        $this->givenProduct(1, 'テスト商品A', 1000);
+        $this->givenDraft();
+        $this->givenClaim(true);
+        $this->givenOrder(amounts: $this->draftAmounts());
+
+        $this->connection->expects($this->once())->method('beginTransaction');
+        $this->connection->expects($this->once())->method('commit');
+        $this->connection->expects($this->never())->method('createSavepoint');
+        $this->connection->expects($this->never())->method('rollBack');
+
+        $response = $this->service->place(self::CUSTOMER_ID, ['token' => self::TOKEN]);
+
+        $this->assertTrue($response['placed']);
+    }
+
+    public function testStandaloneTransactionRollsBackOnFailure(): void
+    {
+        $this->nestingLevel = 0;
+        $this->givenProduct(1, 'テスト商品A', 1000);
+        $this->givenDraft();
+        $this->givenClaim(true);
+        $this->givenOrder(amounts: new OrderAmounts(1, 0, 0, 0, 1));
+
+        $this->connection->expects($this->once())->method('beginTransaction');
+        $this->connection->expects($this->once())->method('rollBack');
+        $this->connection->expects($this->never())->method('rollbackSavepoint');
 
         $this->assertSame(
             ['error' => OrderToolMessages::PRICES_CHANGED],
@@ -497,6 +604,7 @@ class OrderPlacementTest extends TestCase
     {
         $this->orderDraftRepository->expects($this->never())->method('findByTokenHashForCustomer');
         $this->connection->expects($this->never())->method('beginTransaction');
+        $this->connection->expects($this->never())->method('createSavepoint');
 
         $this->assertSame(
             ['error' => OrderToolMessages::DRAFT_NOT_FOUND],
@@ -515,10 +623,14 @@ class OrderPlacementTest extends TestCase
         return new OrderAmounts(2000, 500, 0, 100, 2600);
     }
 
+    /**
+     * @param array<int, array{product_class_id: int, quantity: int, unit_price: int}>|null $items
+     */
     private function givenDraft(
         ?OrderAmounts $amounts = null,
         int $status = OrderDraft::STATUS_PREPARED,
-        ?DateTimeImmutable $expiresAt = null
+        ?DateTimeImmutable $expiresAt = null,
+        ?array $items = null
     ): void {
         $amounts ??= $this->draftAmounts();
 
@@ -543,14 +655,18 @@ class OrderPlacementTest extends TestCase
 
         $this->draft = $draft;
 
-        $item = (new OrderDraftItem())
-            ->setDraftId(self::DRAFT_ID)
-            ->setProductClassId(1)
-            ->setQuantity(2)
-            ->setUnitPrice(1000);
+        $items ??= [['product_class_id' => 1, 'quantity' => 2, 'unit_price' => 1000]];
+        $draftItems = [];
+        foreach ($items as $item) {
+            $draftItems[] = (new OrderDraftItem())
+                ->setDraft($draft)
+                ->setProductClassId($item['product_class_id'])
+                ->setQuantity($item['quantity'])
+                ->setUnitPrice($item['unit_price']);
+        }
 
         $this->orderDraftRepository->method('findByTokenHashForCustomer')->willReturn($draft);
-        $this->orderDraftRepository->method('findItems')->willReturn([$item]);
+        $this->orderDraftRepository->method('findItems')->willReturn($draftItems);
     }
 
     private function givenClaim(bool $claimed): void

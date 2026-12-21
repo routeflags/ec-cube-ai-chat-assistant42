@@ -396,6 +396,39 @@ SQL;
         $this->assertStringContainsString(McpOAuthScopes::ORDERS_READ, $body['error']['message']);
     }
 
+    /**
+     * @return iterable<string, array{0: string, 1: array<string, mixed>}>
+     */
+    public function provideOrderWriteToolCalls(): iterable
+    {
+        yield 'prepare_order' => ['prepare_order', ['items' => [['product_class_id' => 1, 'quantity' => 1]]]];
+        yield 'place_order' => ['place_order', ['token' => 'token-value']];
+    }
+
+    /**
+     * orders.read だけのトークンでは書き込み系 2 ツールに届かない。
+     *
+     * scope の割り当て（McpToolScopeMap）と HTTP 層の拒否を固定する。
+     *
+     * @dataProvider provideOrderWriteToolCalls
+     *
+     * @param array<string, mixed> $args
+     */
+    public function testOrderWriteToolsRequireOrdersWriteScope(string $tool, array $args): void
+    {
+        [$response] = $this->post(
+            $this->toolsCall($tool, $args),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken(McpOAuthScopes::ORDERS_READ)]
+        );
+
+        $this->assertSame(403, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertStringContainsString(McpOAuthScopes::ORDERS_WRITE, $body['error']['message']);
+        $challenge = (string) $response->headers->get('WWW-Authenticate');
+        $this->assertStringContainsString('error="insufficient_scope"', $challenge);
+        $this->assertStringContainsString('scope="' . McpOAuthScopes::ORDERS_WRITE . '"', $challenge);
+    }
+
     // ------------------------------------------------------------------
     //  拒否（401）
     // ------------------------------------------------------------------

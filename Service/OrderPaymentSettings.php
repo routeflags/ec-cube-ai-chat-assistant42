@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Eccube\Entity\Delivery;
 use Eccube\Entity\Payment;
 use Eccube\Repository\DeliveryRepository;
 use Eccube\Repository\PaymentRepository;
@@ -25,6 +26,11 @@ use Eccube\Repository\PaymentRepository;
  * 候補は「実行時に使える可能性のあるもの」に限る。すなわち、visible な配送に
  * 紐づく（`PaymentOption` がある）かつ決済クラスが `Cash` のもの。
  * 使えないものを選ばせると、保存したのに注文が必ず失敗する設定になる。
+ *
+ * 複数の販売種別・複数の配送がある店舗では、配送ごとに使える支払方法が違う。
+ * 候補は**和集合**（いずれかの visible 配送に紐づく Cash）にする。
+ * `findAllowedPayments($deliveries)` は「全配送に共通する支払方法」の積集合を
+ * 返すため、候補に使うと販売種別が 2 つ以上ある店舗で有力な支払方法が消える。
  *
  * 初期選択（銀行振込）は**入力補助**でしかない。保存されるのは ID で、実行時には
  * 名前を見ない（`OrderPaymentResolver`）。
@@ -84,8 +90,9 @@ final class OrderPaymentSettings
     /**
      * 実行時に使える可能性のある支払方法（id => Payment）。
      *
-     * `findAllowedPayments()` は「配送に紐づく（PaymentOption がある）visible な支払方法」
-     * を返すので、それをそのまま使う。決済クラスは実行時と同じ条件（Cash）に揃える。
+     * 配送ごとに `findPayments($delivery, true)` を集め、重複を除いた和集合にする。
+     * `findAllowedPayments()`（積集合）は使わない。決済クラスと表示状態は
+     * 実行時と同じ条件（`Cash` かつ visible）に揃える。
      *
      * @return array<int, Payment>
      */
@@ -96,17 +103,23 @@ final class OrderPaymentSettings
             return [];
         }
 
-        $allowed = $this->paymentRepository->findAllowedPayments($deliveries, true);
-
         $payments = [];
-        foreach ($allowed as $payment) {
-            if (!$payment instanceof Payment) {
+        foreach ($deliveries as $delivery) {
+            if (!$delivery instanceof Delivery) {
                 continue;
             }
-            if ($payment->getMethodClass() !== OrderPaymentResolver::CASH_METHOD_CLASS) {
-                continue;
+            foreach ($this->paymentRepository->findPayments($delivery, true) as $payment) {
+                if (!$payment instanceof Payment) {
+                    continue;
+                }
+                if (!$payment->isVisible()) {
+                    continue;
+                }
+                if ($payment->getMethodClass() !== OrderPaymentResolver::CASH_METHOD_CLASS) {
+                    continue;
+                }
+                $payments[(int) $payment->getId()] = $payment;
             }
-            $payments[(int) $payment->getId()] = $payment;
         }
 
         ksort($payments);

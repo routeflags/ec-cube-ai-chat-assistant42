@@ -125,4 +125,23 @@ class ProductToolDefinitionTest extends TestCase
         $this->assertStringContainsString('取り消せません', $tools['place_order']['description']);
         $this->assertStringContainsString('1 回だけ', $tools['place_order']['description']);
     }
+
+    /**
+     * 届け先は会員の既定の届け先だけを使う（設計書 §6）。
+     *
+     * `shipping` 引数を受け付けると、注文者住所と届け先が食い違い得る。
+     * ツール定義からも外して、AI に組み立てさせない。
+     */
+    public function testPrepareOrderDoesNotAcceptShippingArgument(): void
+    {
+        $tools = [];
+        foreach (ProductToolDefinition::all() as $tool) {
+            $tools[$tool['name']] = $tool;
+        }
+
+        $schema = $tools['prepare_order']['input_schema'];
+        $this->assertSame(['items'], array_keys($schema['properties']));
+        $this->assertArrayNotHasKey('shipping', $schema['properties']);
+        $this->assertStringContainsString('既定の届け先', $tools['prepare_order']['description']);
+    }
 }

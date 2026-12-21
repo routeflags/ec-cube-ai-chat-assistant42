@@ -26,7 +26,6 @@ use Eccube\Entity\OrderItem;
 use Eccube\Entity\Payment;
 use Eccube\Entity\Shipping;
 use Eccube\Repository\CustomerRepository;
-use Eccube\Repository\DeliveryRepository;
 use Eccube\Repository\PaymentRepository;
 use Plugin\AiChatAssistant42\Entity\OrderDraft;
 
@@ -47,7 +46,7 @@ final class OrderFactory
         private EntityManagerInterface $entityManager,
         private CustomerRepository $customerRepository,
         private PaymentRepository $paymentRepository,
-        private DeliveryRepository $deliveryRepository,
+        private OrderDeliveryResolver $orderDeliveryResolver,
     ) {
     }
 
@@ -78,14 +77,16 @@ final class OrderFactory
             throw new OrderRejectedException(OrderToolMessages::ITEMS_EMPTY);
         }
 
-        $delivery = $this->deliveryFor($lines[0]->saleTypeId());
+        // 配送の選択規則は OrderDeliveryResolver が唯一の正本（
+        // OrderPaymentResolver も同じ規則で選んだ配送を受け取る）。
+        $delivery = $this->orderDeliveryResolver->forSaleType($lines[0]->saleTypeId());
 
         // 購入処理中の受注と同じく、ステータスは PROCESSING から始める
         // （commit で OrderUpdateProcessor が NEW にする）。
         $orderStatus = $this->entityManager->find(OrderStatus::class, OrderStatus::PROCESSING);
         $order = new Order($orderStatus);
 
-        $this->applyCustomer($order, $customer, $pref);
+        $this->applyCustomer($order, $customer, $pref, $draft);
         $this->applyPayment($order, $payment);
 
         $shipping = $this->createShipping($order, $customer, $pref, $draft, $delivery);
@@ -97,10 +98,13 @@ final class OrderFactory
     }
 
     /**
-     * 注文者情報。受注メールと管理画面が読むので、氏名・連絡先も入れる
-     * （届け先とは別で、会員自身の住所を入れる）。
+     * 注文者情報。受注メールと管理画面が読むので、氏名・連絡先も入れる。
+     *
+     * 住所は届け先と同じく prepare_order 時の会員既定住所のスナップショット
+     * （draft）を使う。注文者と届け先で住所が食い違わないようにするため
+     * （会員が prepare 後に住所を変えても、提示した届け先に揃える）。
      */
-    private function applyCustomer(Order $order, Customer $customer, Pref $pref): void
+    private function applyCustomer(Order $order, Customer $customer, Pref $pref, OrderDraft $draft): void
     {
         $order->setCustomer($customer)
             ->setName01($customer->getName01())
@@ -112,8 +116,8 @@ final class OrderFactory
             ->setPhoneNumber($customer->getPhoneNumber())
             ->setEmail($customer->getEmail())
             ->setPref($pref)
-            ->setAddr01($customer->getAddr01())
-            ->setAddr02($customer->getAddr02())
+            ->setAddr01($draft->getAddr01())
+            ->setAddr02($draft->getAddr02())
             ->setUsePoint(0);
     }
 
@@ -179,21 +183,5 @@ final class OrderFactory
             $order->addOrderItem($item);
             $shipping->addOrderItem($item);
         }
-    }
-
-    /**
-     * 販売種別に翻弄する配送業者（visible なものの先頭）。
-     */
-    private function deliveryFor(int $saleTypeId): Delivery
-    {
-        $deliveries = $this->deliveryRepository->getDeliveries([$saleTypeId]);
-        $delivery = $deliveries === [] ? null : $deliveries[0];
-
-        if (!$delivery instanceof Delivery) {
-            // 配送業者が未設定の販売種別は受注を作れない（送料も決まらない）。
-            throw new OrderRejectedException(OrderToolMessages::ORDERING_UNAVAILABLE);
-        }
-
-        return $delivery;
     }
 }

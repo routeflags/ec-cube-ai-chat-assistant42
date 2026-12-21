@@ -170,7 +170,7 @@ erDiagram
     dtb_order ||--o{ dtb_shipping : "order_id"
 ```
 
-新規テーブルも無し。`place_order(items[], shipping, payment)` が
+新規テーブルも無し。`place_order(items[], payment)` が
 `dtb_order` / `dtb_order_item` / `dtb_shipping` を 1 トランザクション
 で作る。
 
@@ -227,7 +227,7 @@ erDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> prepared: prepare_order(明細・届け先)
+    [*] --> prepared: prepare_order(明細)
     prepared --> prepared: prepare_order やり直し（同じ会員の古い行は失効）
     prepared --> placing: place_order(token) が排他を取る
     placing --> placed: 注文作成が成功
@@ -257,8 +257,9 @@ stateDiagram-v2
 1. `token_hash` と `customer_id` で draft を引く（他人の token は引けない）
 2. `status = prepared` かつ `expires_at > now` を確認
 3. 商品クラスの在庫・販売制限・公開状態を再検証
-4. 送料・税・合計を再計算し、draft の提示額と一致するか確認
-5. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る
+4. 明細ごとの数量・税抜単価が提示時（`OrderDraftItem`）と一致するか確認する
+5. 送料・税・合計を再計算し、draft の提示額と一致するか確認
+6. `dtb_order` / `dtb_order_item` / `dtb_shipping` を作る
    - `Payment` は **管理者が設定した 1 件**（`plg_ai_chat_assistant_config.mcp_order_payment_id`）を使う。
      未設定・非表示・`Cash` クラスでない・その配送の `findAllowedPayments()` 対象外なら注文を作らない（§6 の決定を参照）
    - **`order_no` は `PurchaseFlow::validate()`（`OrderNoProcessor`）が採番する。そのため id が必要で、
@@ -266,11 +267,17 @@ stateDiagram-v2
      在庫減算は `prepare()`、状態更新は `commit()` で、いずれも `validate()` の後。
    - `pre_order_id` は設定しない（UNIQUE 列に空文字を入れると 2 件目で衝突する）
    - 1 注文の明細は **同じ販売種別（SaleType）** に限る（店頭も販売種別ごとに配送を作るため）
-6. draft を `placed` にする（失敗時は `prepared` に戻し、部分書き込みをロールバックする）
+7. draft を `placed` にする（失敗時は `prepared` に戻し、部分書き込みをロールバックする）
 
-金額上限（5 万円）と支払方法の検証は、この 5 の手前 1 箇所
-（`place_order` の入口）に集約する。`prepare_order` でも同じ検証を
-して早めに失敗させるが、**確定時の再検証が正**。
+金額上限（5 万円・`rule_min` / `rule_max`）と支払方法の検証は、受注を作る
+6 の手前（`apply()` の前）に draft の金額で行う。受注作成・在庫減算をしてから
+上限超過に気付くのを避けるため。`apply()` の後は再計算額と draft の 5 金額の
+一致確認だけを行う。`prepare_order` でも同じ検証をして早めに失敗させるが、
+**確定時の再検証が正**。
+
+入れ子トランザクション（EC-CUBE のリクエストトランザクションの中）では、
+自前の処理を savepoint で括る。失敗時は自分の savepoint まで巻き戻し、
+外側のトランザクションを生かして監査ログを記録できるようにする。
 
 ---
 
@@ -297,16 +304,17 @@ stateDiagram-v2
 
 | 論点 | 決定 | 理由 |
 | --- | --- | --- |
-| 複数配送 | **1 配送のみ**（`prepare_order` は届け先を 1 つ受ける） | `dtb_order_item.shipping_id` があるのでスキーマ上は複数配送にできるが、AI が組み立てる引数が一気に複雑になる。まず 1 配送で通し、必要になったら `Shippings[]` へ拡張する |
+| 複数配送 | **1 配送のみ**（届け先は会員の既定の 1 件。引数では受け取らない） | `dtb_order_item.shipping_id` があるのでスキーマ上は複数配送にできるが、AI が組み立てる引数が一気に複雑になる。まず 1 配送で通し、必要になったら `Shippings[]` へ拡張する |
 | ポイント利用 | **0 固定**（`use_point` は使わない） | 残高は prepare と place の間で変わりうる。固定にすれば「提示額と確定額が違う」経路を減らせる。加算ポイントは `PurchaseFlow` に任せる |
 | クーポン・値引き | **なし**（`discount` は 0） | 割引の適用条件を AI に決めさせない |
-| 届け先 | 会員の既定の届け先を使う。無い会員は `prepare_order` で弾く | `dtb_shipping` の必須項目が埋まらないため |
+| 届け先 | 会員の既定の届け先を使う（`shipping` 引数は設けない）。無い会員は `prepare_order` で弾く | `dtb_shipping` の必須項目が埋まらないため。注文者住所と届け先が食い違わないよう、上書き引数は持たない |
 | `add_to_cart` | **出さない** | 案 C では `prepare_order` 1 回でドラフトができる。会話で 1 品ずつ足したい場合だけ、draft を更新するツールを後から足す |
 | 支払方法 | **管理者が設定した 1 件**（`Config::mcp_order_payment_id`）。AI にも名前推定にも決めさせない | 検証環境の `dtb_payment` は 4 件とも `method_class = Eccube\Service\Payment\Method\Cash`（郵便振替・現金書留・銀行振込・代金引換）で、**クラスでは銀行振込を特定できない**。名前照合を実行時の判断に戻さないため、保存された ID を正本にする |
-| 支払方法の実行時検証 | `prepare` / `place` の両方で、①設定済み ②`Payment` が取得でき `visible` ③`method_class` が `Cash` ④`findAllowedPayments()` 対象 ⑤`rule_max` 以下 ⑥5 万円以下 — すべてを満たすこと | place は prepare 後に設定が変わる場合に備えて必須。上限はプラグインの 5 万円と `rule_max` の**両方**を満たす必要がある |
+| 支払方法の実行時検証 | `prepare` / `place` の両方で、①設定済み ②`Payment` が取得でき `visible` ③`method_class` が `Cash` ④実際に選ばれる配送（`sort_no` 最上位）の `findAllowedPayments()` 対象 ⑤`rule_min` 以上かつ `rule_max` 以下 ⑥5 万円以下 — すべてを満たすこと | place は prepare 後に設定が変わる場合に備えて必須。上限はプラグインの 5 万円と `rule_min`/`rule_max` の**両方**を満たす必要がある |
+| 支払方法の候補（管理画面） | 各 visible 配送に紐づく `Cash` 支払方法の**和集合** | 積集合（`findAllowedPayments()`）にすると、販売種別が複数ある店舗で「全販売種別に共通の支払方法」しか候補に残らない |
 | 代引 | **管理者が明示的に選べば許可**（名前で除外しない） | 実行時の判断から名前推定を排除する。危険性（発送が先、入金前出荷）は `Documents/ADMIN_MANUAL.md` の警告で伝える |
 | 支払方法の設定不備の応答 | 汎用文言（`Ordering is not available on this shop.`）+ 詳細はログのみ | 設定ミスを AI 経由で晒さない。在庫・上限・金額変更は区別できる文言を返す（次の行動が違うため） |
-| 支払方法の上限 | `rule_min` / `rule_max` は **`total + charge`** で判定する | 店頭（`OrderType::filterPayments`）と同じ式。`findAllowedPayments()` は金額を見ないため、ここで見ないと店頭では選べない支払方法で注文できてしまう |
+| 支払方法の上限 | `rule_min` / `rule_max` は **手数料込みの `total`** で判定する | 店頭（`OrderType::filterPayments`）と同じ式。`findAllowedPayments()` は金額を見ないため、ここで見ないと店頭では選べない支払方法で注文できてしまう。`rule_min` 未満は `Order total is below the payment limit.`、`rule_max` 超過は `Order total exceeds the payment limit.` |
 | 販売種別 | **1 注文 1 SaleType**（混在は `prepare_order` で弾く） | `OrderHelper` は SaleType ごとに `Shipping` を作る。混在を許すと「1 配送のみ」の前提が崩れる |
 | 外部キー | 張らない（`PlatformDdl` に手段が無く、既存マイグレーションも張っていない） | 孤児行は `customer_id` 条件で無害。DB 間の差分を増やさない |
 | ドラフトの `placing` 状態 | 追加する（4 状態） | 並行リクエストで注文が 2 件できるのを条件付き UPDATE で防ぐ。失敗時は `prepared` に戻す |
@@ -314,5 +322,6 @@ stateDiagram-v2
 保留（実装後に判断）:
 
 - 複数配送・ポイント利用を解禁するか
+- 届け先を指定して変える拡張（`shipping` 引数）を解禁するか。現状は会員の既定の届け先のみ
 - ドラフトの保持期間（15 分）が実際の会話の長さに足りるか
 - 支払方法の設定を店舗ごとの複数（例: 振込と代引を両方許可）に広げるか。現状は 1 件固定

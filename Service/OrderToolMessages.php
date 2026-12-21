@@ -69,10 +69,7 @@ final class OrderToolMessages
     /** 届け先（都道府県と住所1）が埋まらない。 */
     public const SHIPPING_REQUIRED = 'This member has no shipping address. Ask the shop to register one.';
 
-    /** shipping.pref_id の型が不正。 */
-    public const SHIPPING_PREF_INVALID = 'shipping.pref_id must be a positive integer.';
-
-    /** shipping.pref_id の都道府県が存在しない。 */
+    /** 届け先の都道府県が存在しない。 */
     public const SHIPPING_PREF_UNKNOWN = 'Unknown prefecture for the shipping address.';
 
     /**
@@ -86,8 +83,11 @@ final class OrderToolMessages
     /** プラグインの上限額（税・送料・手数料込みの total）。 */
     public const TOTAL_LIMIT = 'Order total exceeds the limit (50000 JPY).';
 
-    /** 支払方法の rule_min / rule_max 超過。 */
+    /** 支払方法の `rule_max` 超過。 */
     public const PAYMENT_LIMIT = 'Order total exceeds the payment limit.';
+
+    /** 支払方法の `rule_min` 未満。 */
+    public const PAYMENT_MINIMUM = 'Order total is below the payment limit.';
 
     /** token 不正・期限切れ・使用済み・他人の token（区別しない、D-04）。 */
     public const DRAFT_NOT_FOUND = 'Draft not found. Call prepare_order again.';

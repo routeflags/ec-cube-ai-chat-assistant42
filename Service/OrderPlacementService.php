@@ -16,11 +16,13 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Service;
 
 use DateTimeImmutable;
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Entity\Order;
 use Eccube\Entity\Payment;
 use Eccube\Service\MailService;
 use Plugin\AiChatAssistant42\Entity\OrderDraft;
+use Plugin\AiChatAssistant42\Entity\OrderDraftItem;
 use Plugin\AiChatAssistant42\Repository\OrderDraftRepository;
 use Psr\Log\LoggerInterface;
 
@@ -33,25 +35,37 @@ use Psr\Log\LoggerInterface;
  *
  * 1. `token_hash` と会員でドラフトを引く（prepared かつ期限内）
  * 2. 条件付き UPDATE で `prepared → placing` を取れた 1 本だけが続行する（二重実行の排他）
- * 3. 商品の在庫・公開状態・販売制限と支払方法の設定を再検証する
- * 4. 受注を作って購入フローを適用する（採番 → validate → 在庫減算 → 確定）
- * 5. 金額 5 つが提示額と一致するか確かめる。違えばローノバックして作り直させる
- * 6. 合計上限（プラグイン 5 万円と支払方法の rule_min/max）を確かめる
- * 7. ドラフトを `placed` にしてコミット
+ * 3. 商品の在庫・公開状態・販売制限と、明細の数量・単価が提示時と一致するか再検証する
+ * 4. 支払方法の現在設定と、draft の金額での上限（5 万円と rule_min/max）を確かめる
+ * 5. 受注を作って購入フローを適用する（採番 → validate → 在庫減算 → 確定）
+ * 6. 再計算された金額 5 つが提示額と一致するか確かめる。違えばロールバックして作り直させる
+ * 7. ドラフトを `placed` にしてコミット（入れ子なら savepoint を解放）
  * 8. コミット後に注文完了メールを送る（失敗しても注文は成立させる）
  *
- * 途中で止める場合はすべて例外にして 1 か所でローノバックする。EC-CUBE はリクエストを
- * トランザクションで括っているため、入れ子のときは `setRollbackOnly()` で外側ごと
- * 巻き戻す（DBAL の `commit()` は rollback-only なら `rollBack()` になる）。
+ * 途中で止める場合はすべて例外にして 1 か所でロールバックする。EC-CUBE はリクエストを
+ * トランザクションで括っているため（`TransactionListener`）、ここでは入れ子の
+ * トランザクションになる。DBAL 3.5 の入れ子 `rollBack()` は SQL を発行せず
+ * rollback-only を立てるだけなので、失敗後に監査ログの flush まで巻き込まれる。
+ * そこで自前のトランザクションを張る間だけ savepoint を切り、自分の分だけを
+ * 巻き戻して外側のトランザクションを生かす。
+ *
+ * 注意: `Connection::setNestTransactionsWithSavepoints()` は DBAL 3.5 では
+ * トランザクション中（外側が既に張られている）に呼ぶと例外になる。
+ * そのためここでは `createSavepoint()` / `rollbackSavepoint()` /
+ * `releaseSavepoint()` を直接使う（接続全体の設定は変えない）。
  * ここを誤ると「注文番号の無い受注（`order_status_id = 8`）」が残る。
  */
 class OrderPlacementService
 {
     private const DATETIME_FORMAT = 'Y-m-d H:i:s';
 
+    /** 入れ子トランザクションのセーブポイント名。 */
+    private const SAVEPOINT = 'plg_ai_chat_assistant_place';
+
     public function __construct(
         private OrderDraftRepository $orderDraftRepository,
         private OrderCatalogService $orderCatalogService,
+        private OrderDeliveryResolver $orderDeliveryResolver,
         private OrderPaymentResolver $orderPaymentResolver,
         private OrderFlowInterface $orderFlow,
         private EntityManagerInterface $entityManager,
@@ -80,40 +94,63 @@ class OrderPlacementService
         $amounts = null;
         $payment = null;
         $lines = [];
-        $this->entityManager->getConnection()->beginTransaction();
+
+        $connection = $this->entityManager->getConnection();
+        $transactionStarted = false;
+        $savepoint = null;
 
         try {
+            if ($connection->getTransactionNestingLevel() === 0) {
+                $connection->beginTransaction();
+                $transactionStarted = true;
+            } else {
+                // 外側（EC-CUBE のリクエストトランザクション）が生きている。
+                // 自分の分だけを巻き戻せるよう savepoint を張る。
+                $savepoint = self::SAVEPOINT;
+                $connection->createSavepoint($savepoint);
+            }
+
             $draft = $this->claimDraft($token, $customerId);
             $draftId = (int) $draft->getId();
 
             // 明細を読み直し、在庫・公開状態・販売制限を再検証する。
-            $lines = $this->orderCatalogService->resolve($this->draftItemArguments($draftId));
+            $draftItems = $this->orderDraftRepository->findItems($draftId);
+            $lines = $this->orderCatalogService->resolve($this->draftItemArguments($draftItems));
+            $this->assertLinesMatchDraft($draftItems, $lines);
             $draft->setOrderLines($lines);
 
             // 支払方法は現在の設定から引き直す。prepare 後に変わっていたら注文しない（T-04b の 5）。
             $payment = $this->resolvePayment($draft);
 
-            // 受注の作成・採番・validate・在庫減算・確定はここ（R-02）。
-            $order = $this->orderFlow->apply($draft);
-            $amounts = OrderAmounts::fromOrder($order);
-
-            if (!$amounts->equals(OrderAmounts::fromDraft($draft))) {
-                throw new OrderRejectedException(OrderToolMessages::PRICES_CHANGED);
-            }
-
-            $limitError = $this->orderPaymentResolver->checkLimits($payment, $amounts);
+            // 上限は apply() の前に draft の金額で確かめる（受注作成・在庫減算を
+            // してから失敗するのを避ける）。apply() の後は金額の一致確認だけにする。
+            $draftAmounts = OrderAmounts::fromDraft($draft);
+            $limitError = $this->orderPaymentResolver->checkLimits($payment, $draftAmounts);
             if ($limitError !== null) {
                 throw new OrderRejectedException($limitError);
             }
 
+            // 受注の作成・採番・validate・在庫減算・確定はここ（R-02）。
+            $order = $this->orderFlow->apply($draft);
+            $amounts = OrderAmounts::fromOrder($order);
+
+            if (!$amounts->equals($draftAmounts)) {
+                throw new OrderRejectedException(OrderToolMessages::PRICES_CHANGED);
+            }
+
             $this->orderDraftRepository->markPlaced($draftId, new DateTimeImmutable());
-            $this->entityManager->getConnection()->commit();
+
+            if ($transactionStarted) {
+                $connection->commit();
+            } else {
+                $connection->releaseSavepoint((string) $savepoint);
+            }
         } catch (OrderRejectedException $e) {
-            $this->rollback($draftId);
+            $this->rollback($connection, $transactionStarted, $savepoint, $draftId);
 
             return ['error' => $e->getMessage()];
         } catch (\Throwable $e) {
-            $this->rollback($draftId);
+            $this->rollback($connection, $transactionStarted, $savepoint, $draftId);
             $this->logger->error('AiChatAssistant42: place_order failed', ['exception' => $e]);
 
             return ['error' => OrderToolMessages::UNEXPECTED_ERROR];
@@ -171,12 +208,14 @@ class OrderPlacementService
     /**
      * ドラフト明細を購入フローの入力形に直す。
      *
+     * @param OrderDraftItem[] $items
+     *
      * @return array<int, array{product_class_id: int, quantity: int}>
      */
-    private function draftItemArguments(int $draftId): array
+    private function draftItemArguments(array $items): array
     {
         $arguments = [];
-        foreach ($this->orderDraftRepository->findItems($draftId) as $item) {
+        foreach ($items as $item) {
             $arguments[] = [
                 'product_class_id' => $item->getProductClassId(),
                 'quantity' => $item->getQuantity(),
@@ -184,6 +223,36 @@ class OrderPlacementService
         }
 
         return $arguments;
+    }
+
+    /**
+     * 明細の数量・単価が prepare 時のスナップショットと一致するか。
+     *
+     * 金額 5 つの一致だけでは、2 明細の値上がりと値下がりが相殺された場合を
+     * 検出できない。`product_class_id` ごとに数量と税抜単価を突き合わせる。
+     * 不一致は金額変更と同じ扱い（`prepare_order` からやり直させる）。
+     *
+     * @param OrderDraftItem[] $draftItems
+     * @param OrderLine[]      $lines
+     */
+    private function assertLinesMatchDraft(array $draftItems, array $lines): void
+    {
+        $snapshot = [];
+        foreach ($draftItems as $item) {
+            $snapshot[$item->getProductClassId()] = [$item->getQuantity(), $item->getUnitPrice()];
+        }
+
+        $current = [];
+        foreach ($lines as $line) {
+            $current[$line->productClassId()] = [$line->quantity(), $line->unitPrice()];
+        }
+
+        ksort($snapshot);
+        ksort($current);
+
+        if ($snapshot !== $current) {
+            throw new OrderRejectedException(OrderToolMessages::PRICES_CHANGED);
+        }
     }
 
     /**
@@ -199,9 +268,10 @@ class OrderPlacementService
             throw new OrderRejectedException(OrderToolMessages::ORDERING_UNAVAILABLE);
         }
 
-        $payment = $this->orderPaymentResolver->select(
-            $this->orderCatalogService->saleTypeId($draft->getOrderLines())
-        );
+        $saleTypeId = $this->orderCatalogService->saleTypeId($draft->getOrderLines());
+        // 受注に使う配送と同じ 1 件で支払方法を検証する（選ぶのは 1 か所だけ）。
+        $delivery = $this->orderDeliveryResolver->forSaleType($saleTypeId);
+        $payment = $this->orderPaymentResolver->select($saleTypeId, $delivery);
 
         if ($payment === null) {
             throw new OrderRejectedException(OrderToolMessages::ORDERING_UNAVAILABLE);
@@ -213,21 +283,27 @@ class OrderPlacementService
     /**
      * 失敗時の後始末。
      *
-     * 入れ子（EC-CUBE のリクエストトランザクションの中）なら rollback-only を立てて
-     * 外側ごと巻き戻す。自分が最も外側ならその場で rollBack する。
+     * 自分が最も外側ならその場で rollBack する。入れ子（EC-CUBE のリクエスト
+     * トランザクションの中）なら、自分の savepoint まで巻き戻すだけで外側は
+     * 生かす。外側を巻き戻さないので、失敗応答を返した後の監査ログの flush が
+     * 成功する（旧実装は rollback-only を立てて外側ごと巻き戻していた）。
      *
-     * ドラフトを `prepared` に戻すのはベストエフォート。通常はローノバックで claim ごと
+     * ドラフトを `prepared` に戻すのはベストエフォート。通常はロールバックで claim ごと
      * 取り消され、ドラフトは既に `prepared` のまま残る（利用者はやり直せる）。
      */
-    private function rollback(?int $draftId): void
-    {
-        $connection = $this->entityManager->getConnection();
-
+    private function rollback(
+        Connection $connection,
+        bool $transactionStarted,
+        ?string $savepoint,
+        ?int $draftId
+    ): void {
         try {
-            if ($connection->getTransactionNestingLevel() > 1) {
-                $connection->setRollbackOnly();
-            } elseif ($connection->isTransactionActive()) {
-                $connection->rollBack();
+            if ($transactionStarted) {
+                if ($connection->isTransactionActive()) {
+                    $connection->rollBack();
+                }
+            } elseif ($savepoint !== null) {
+                $connection->rollbackSavepoint($savepoint);
             }
         } catch (\Throwable $e) {
             $this->logger->error('AiChatAssistant42: place_order could not roll back', ['exception' => $e]);

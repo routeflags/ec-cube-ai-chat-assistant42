@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.3.2] - 2026-12-21
+
+独立レビュー（2026-12-22）で挙がった指摘の修正。
+
+### Changed
+- `prepare_order` から `shipping` 引数を削除した。届け先は OAuth で認証した会員の既定の届け先だけを使い、注文者住所も `prepare_order` 時点のスナップショットに揃える。引数を渡しても無視される（将来 `shipping` で届け先を変える拡張は計画書の保留リストへ）
+- 管理画面の「注文確定に使う支払方法」の候補を、可視配送ごとの `Cash` 支払方法の**和集合**に変更。積集合（`findAllowedPayments()`）では販売種別や配送が 2 つ以上ある店舗で候補が消えていた
+- 実行時の支払方法の検証と受注作成が同じ配送を選ぶよう、配送の選択規則を `Service/OrderDeliveryResolver.php` に集約（`sort_no` 最上位の 1 件）
+- `rule_min` 未満の合計は `Order total is below the payment limit.` を返す（`rule_max` 超過は従来どおり `Order total exceeds the payment limit.`）
+- `place_order` の金額上限と支払方法の検証を購入フロー適用の前に移し、受注作成・在庫減算のあとで上限超過に気付く経路をなくした
+
+### Fixed
+- 入れ子トランザクション（EC-CUBE のリクエストトランザクションの中）で `place_order` が失敗すると、外側ごと巻き戻されて失敗の監査ログまで消えていた。自分の savepoint だけを巻き戻し、外側のトランザクションを生かす
+- `place_order` が明細ごとの数量・税抜単価を `prepare_order` 時のスナップショット（`OrderDraftItem`）と照合するようにした（2 明細の値上がり・値下がりが相殺されても検出する）
+- `prepare_order` がドラフトと明細を 2 回の flush で保存していたのを 1 回にした（明細の保存に失敗して「明細なしドラフト」だけが残る余地をなくす）
+- エンティティにマイグレーションと同じ名前の索引（`uniq_order_draft_token` / `idx_order_draft_customer` / `idx_order_draft_item_draft`）を宣言した。`token_hash` の `utf8mb4_bin` はエンティティに書くと SQLite / PostgreSQL の schema 同期が壊れるため MySQL 用マイグレーション側だけに置く
+- `composer.json` の `autoload` から開発用スタブ（`Eccube\` / `Psr\Log\Test\`）を `autoload-dev` へ移した。配布アーカイブの autoload は `Plugin\AiChatAssistant42\` だけになる
+- `bin/package.sh` の未使用 `EXCLUDE_ARGS` を削除（配布物は `INCLUDE_FILES` の列挙だけで決まる）
+
 ## [1.3.1] - 2026-12-08
 
 ### Fixed

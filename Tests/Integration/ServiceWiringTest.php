@@ -279,6 +279,7 @@ class ServiceWiringTest extends TestCase
         $services = $this->loadAllServices();
         $ids = [
             'Plugin\AiChatAssistant42\Service\OrderCatalogService',
+            'Plugin\AiChatAssistant42\Service\OrderDeliveryResolver',
             'Plugin\AiChatAssistant42\Service\OrderFactory',
             'Plugin\AiChatAssistant42\Service\OrderPaymentResolver',
             'Plugin\AiChatAssistant42\Service\OrderPaymentSettings',

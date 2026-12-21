@@ -265,9 +265,10 @@ final class ProductToolDefinition
             'type' => 'function',
             'name' => 'prepare_order',
             'title' => '注文内容を確かめる（まだ注文しない）',
-            'description' => '注文の明細・届け先・金額（税込・日本円、送料と手数料を含む）を確かめ、'
+            'description' => '注文の明細・金額（税込・日本円、送料と手数料を含む）を確かめ、'
                 . '確定用の一度きりの token を返します。この時点ではまだ注文は成立しません。'
                 . '注文は OAuth で認証した会員本人のものとして扱い、会員 ID は引数では受け取りません。'
+                . '届け先は会員の既定の届け先を使います（引数では指定できません）。'
                 . '返った token を place_order に渡すと注文が確定します。token は 15 分で失効し、1 回だけ使えます。'
                 . '商品は規格（product_class）単位で指定し、配送は 1 つだけです。',
             'annotations' => self::PREPARE_ANNOTATIONS,
@@ -291,15 +292,6 @@ final class ProductToolDefinition
                                 ],
                             ],
                             'required' => ['product_class_id', 'quantity'],
-                        ],
-                    ],
-                    'shipping' => [
-                        'type' => 'object',
-                        'description' => '届け先。省略した項目は会員の既定の届け先を使います',
-                        'properties' => [
-                            'pref_id' => ['type' => 'integer', 'description' => '都道府県 ID'],
-                            'addr01' => ['type' => 'string', 'description' => '住所1'],
-                            'addr02' => ['type' => 'string', 'description' => '住所2（建物名など、任意）'],
                         ],
                     ],
                 ],

@@ -31,7 +31,15 @@ use Doctrine\ORM\Mapping as ORM;
  * prePersist / preUpdate で設定する（他のプラグイン Entity と同じ扱い）。
  *
  * @ORM\Entity
- * @ORM\Table(name="plg_ai_chat_assistant_order_draft")
+ * @ORM\Table(
+ *     name="plg_ai_chat_assistant_order_draft",
+ *     uniqueConstraints={
+ *         @ORM\UniqueConstraint(name="uniq_order_draft_token", columns={"token_hash"})
+ *     },
+ *     indexes={
+ *         @ORM\Index(name="idx_order_draft_customer", columns={"customer_id"})
+ *     }
+ * )
  */
 class OrderDraft extends \Eccube\Entity\AbstractEntity
 {
@@ -68,6 +76,14 @@ class OrderDraft extends \Eccube\Entity\AbstractEntity
 
     /**
      * 生 token の SHA-256 hex（64 文字）。
+     *
+     * MySQL では大文字小文字を区別するためマイグレーションが `utf8mb4_bin` を
+     * 指定する。ただし Entity 側に `options={"collation":"utf8mb4_bin"}` を
+     * 宣言すると、Doctrine は PostgreSQL / SQLite でも
+     * `COLLATE utf8mb4_bin` を出力し、どちらの DB にも存在しない照合順序なので
+     * schema 同期が失敗する（SQLite で実測: `no such collation sequence`）。
+     * そのため照合順序はマイグレーション（PlatformDdl）側だけで指定し、ここには
+     * 書かない。
      *
      * @ORM\Column(type="string", length=64)
      */

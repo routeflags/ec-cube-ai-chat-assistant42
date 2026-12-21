@@ -138,4 +138,30 @@ class MigrationDialectTest extends TestCase
             }
         }
     }
+
+    /**
+     * ドラフト Entity の索引宣言がマイグレーションと同じ名前を持つこと。
+     *
+     * Entity 側に索引が無いと、プラグイン更新時の schema 同期でマイグレーションが
+     * 作った索引が落とされる。逆に名前が違うと DB に重複した索引ができる。
+     */
+    public function testOrderDraftEntitiesDeclareTheSameIndexesAsTheMigration(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $draft = (string) file_get_contents($root . '/Entity/OrderDraft.php');
+        $item = (string) file_get_contents($root . '/Entity/OrderDraftItem.php');
+        $migration = (string) file_get_contents($root . '/DoctrineMigrations/Version20261205000000.php');
+
+        foreach (['uniq_order_draft_token', 'idx_order_draft_customer'] as $name) {
+            $this->assertStringContainsString($name, $migration);
+            $this->assertStringContainsString($name, $draft, "Entity/OrderDraft.php に {$name} が無い");
+        }
+
+        $this->assertStringContainsString('idx_order_draft_item_draft', $migration);
+        $this->assertStringContainsString(
+            'idx_order_draft_item_draft',
+            $item,
+            'Entity/OrderDraftItem.php に idx_order_draft_item_draft が無い'
+        );
+    }
 }

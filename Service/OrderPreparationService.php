@@ -44,6 +44,7 @@ class OrderPreparationService
         private OrderDraftRepository $orderDraftRepository,
         private CustomerRepository $customerRepository,
         private OrderCatalogService $orderCatalogService,
+        private OrderDeliveryResolver $orderDeliveryResolver,
         private OrderPaymentResolver $orderPaymentResolver,
         private OrderFlowInterface $orderFlow,
         private EntityManagerInterface $entityManager,
@@ -61,9 +62,11 @@ class OrderPreparationService
             $items = $this->normalizeItems($args['items'] ?? null);
             $customer = $this->loadCustomer($customerId);
             $lines = $this->orderCatalogService->resolve($items);
-            [$prefId, $addr01, $addr02] = $this->resolveShippingAddress($customer, $args['shipping'] ?? null);
+            [$prefId, $addr01, $addr02] = $this->resolveShippingAddress($customer);
 
-            $payment = $this->orderPaymentResolver->select($this->orderCatalogService->saleTypeId($lines));
+            $saleTypeId = $this->orderCatalogService->saleTypeId($lines);
+            $delivery = $this->orderDeliveryResolver->forSaleType($saleTypeId);
+            $payment = $this->orderPaymentResolver->select($saleTypeId, $delivery);
             if ($payment === null) {
                 return ['error' => OrderToolMessages::ORDERING_UNAVAILABLE];
             }
@@ -146,6 +149,11 @@ class OrderPreparationService
      * 古いドラフトの失効は**挿入前**に行う（後だと新しい行まで失効する）。
      * 行は消さずに `expired` に倒す（監査のため、計画 D-14）。
      *
+     * ドラフトと明細は **1 回の flush** で保存する。2 回に分けると、明細の保存で
+     * 想定外の例外が起きたときに「明細なしドラフト」だけが残る余地ができる。
+     * 明細はドラフトへの関連（`OrderDraftItem::$draft`）を持つので、flush の
+     * 途中で IDENTITY 採番された draft の id を Doctrine が解決する。
+     *
      * @param OrderLine[] $lines
      */
     private function persistDraft(OrderDraft $draft, OrderAmounts $amounts): void
@@ -159,13 +167,10 @@ class OrderPreparationService
         $this->orderDraftRepository->expirePreparedForCustomer($draft->getCustomerId());
 
         $this->entityManager->persist($draft);
-        $this->entityManager->flush();
-
-        $draftId = (int) $draft->getId();
         foreach ($draft->getOrderLines() as $line) {
             $this->entityManager->persist(
                 (new OrderDraftItem())
-                    ->setDraftId($draftId)
+                    ->setDraft($draft)
                     ->setProductClassId($line->productClassId())
                     ->setQuantity($line->quantity())
                     ->setUnitPrice($line->unitPrice())
@@ -275,29 +280,18 @@ class OrderPreparationService
     }
 
     /**
-     * 届け先（1 配送）。引数に無い項目は会員の既定の届け先で埋める。
+     * 届け先（1 配送）。会員の既定の届け先だけを使う（引数で上書きしない）。
      *
      * 都道府県と住所1 が埋まらない会員は受注を作れないので、ここで弾く（設計書 §6）。
      *
      * @return array{0: int, 1: string, 2: string|null}
      */
-    private function resolveShippingAddress(Customer $customer, mixed $shipping): array
+    private function resolveShippingAddress(Customer $customer): array
     {
-        $shipping = is_array($shipping) ? $shipping : [];
-
         $defaultPref = $customer->getPref();
         $prefId = $defaultPref === null ? null : (int) $defaultPref->getId();
-
-        $rawPrefId = $shipping['pref_id'] ?? null;
-        if ($rawPrefId !== null && $rawPrefId !== '') {
-            $prefId = $this->positiveInt($rawPrefId);
-            if ($prefId === null) {
-                throw new OrderRejectedException(OrderToolMessages::SHIPPING_PREF_INVALID);
-            }
-        }
-
-        $addr01 = $this->textOrFallback($shipping['addr01'] ?? null, $customer->getAddr01());
-        $addr02 = $this->textOrFallback($shipping['addr02'] ?? null, $customer->getAddr02());
+        $addr01 = $this->trimmedOrNull($customer->getAddr01());
+        $addr02 = $this->trimmedOrNull($customer->getAddr02());
 
         if ($prefId === null || $prefId <= 0 || $addr01 === null) {
             throw new OrderRejectedException(OrderToolMessages::SHIPPING_REQUIRED);
@@ -307,17 +301,12 @@ class OrderPreparationService
     }
 
     /**
-     * 引数の文字列があればそれを、無ければ会員の値を使う。空白だけは「未指定」として扱う。
+     * 文字列を前後の空白ごと正規化する。空白だけは「未設定」として null にする。
      */
-    private function textOrFallback(mixed $provided, mixed $fallback): ?string
+    private function trimmedOrNull(mixed $value): ?string
     {
-        $text = is_string($provided) ? trim($provided) : '';
-        if ($text !== '') {
-            return $text;
-        }
+        $text = is_string($value) ? trim($value) : '';
 
-        $fallbackText = is_string($fallback) ? trim($fallback) : '';
-
-        return $fallbackText === '' ? null : $fallbackText;
+        return $text === '' ? null : $text;
     }
 }

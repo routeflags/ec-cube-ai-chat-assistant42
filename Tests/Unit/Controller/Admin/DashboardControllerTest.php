@@ -814,11 +814,11 @@ class DashboardControllerTest extends TestCase
             $payment->method('getMethod')->willReturn($label);
             $payment->method('isVisible')->willReturn(true);
             $payment->method('getMethodClass')->willReturn(OrderPaymentResolver::CASH_METHOD_CLASS);
-            $allowed[$id] = $payment;
+            $allowed[] = $payment;
         }
 
         $paymentRepository = $this->createMock(PaymentRepository::class);
-        $paymentRepository->method('findAllowedPayments')->willReturn($allowed);
+        $paymentRepository->method('findPayments')->willReturn($allowed);
 
         $deliveryRepository = $this->createMock(DeliveryRepository::class);
         $deliveryRepository->method('findBy')->willReturn([$this->createMock(Delivery::class)]);

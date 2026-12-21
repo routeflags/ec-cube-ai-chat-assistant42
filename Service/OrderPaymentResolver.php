@@ -15,8 +15,8 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Eccube\Entity\Delivery;
 use Eccube\Entity\Payment;
-use Eccube\Repository\DeliveryRepository;
 use Eccube\Repository\PaymentRepository;
 use Eccube\Service\Payment\Method\Cash;
 use Plugin\AiChatAssistant42\Repository\ConfigRepository;
@@ -50,7 +50,6 @@ final class OrderPaymentResolver
     public function __construct(
         private ConfigRepository $configRepository,
         private PaymentRepository $paymentRepository,
-        private DeliveryRepository $deliveryRepository,
         private LoggerInterface $logger,
     ) {
     }
@@ -66,13 +65,18 @@ final class OrderPaymentResolver
     }
 
     /**
-     * 販売種別に対して使える支払方法を返す。使えなければ null。
+     * 実際に選ばれる配送に対して使える支払方法を返す。使えなければ null。
      *
      * 検証手順は計画 T-04b の 1〜4：
      * 1. 管理者設定があるか 2. Payment が取得でき `visible` か
-     * 3. 決済クラスが Cash か 4. その販売種別の配送の `findAllowedPayments()` にあるか
+     * 3. 決済クラスが Cash か 4. その配送の `findAllowedPayments()` にあるか
+     *
+     * 配送は呼び出し側が `OrderDeliveryResolver` で選んだものを渡す。
+     * `OrderFactory` が受注に使う配送と同じ 1 件で検証するため、ここで配送を
+     * 選び直さない（同一販売種別に複数配送があると積集合になり、実際に
+     * 選ばれる配送にだけ紐づく支払方法を拒否してしまう）。
      */
-    public function select(int $saleTypeId): ?Payment
+    public function select(int $saleTypeId, Delivery $delivery): ?Payment
     {
         $paymentId = $this->configuredPaymentId();
         if ($paymentId === null) {
@@ -100,8 +104,8 @@ final class OrderPaymentResolver
             return null;
         }
 
-        if (!$this->isAllowedForSaleType($payment, $saleTypeId)) {
-            $this->logUnavailable('payment is not allowed for the sale type', $paymentId, $saleTypeId);
+        if (!$this->isAllowedForDelivery($payment, $delivery)) {
+            $this->logUnavailable('payment is not allowed for the delivery', $paymentId, $saleTypeId);
 
             return null;
         }
@@ -130,26 +134,21 @@ final class OrderPaymentResolver
 
         $ruleMin = $payment->getRuleMin();
         if ($ruleMin !== null && $total < (int) $ruleMin) {
-            return OrderToolMessages::PAYMENT_LIMIT;
+            return OrderToolMessages::PAYMENT_MINIMUM;
         }
 
         return null;
     }
 
     /**
-     * その販売種別の配送（visible）から使える支払方法に入っているか。
+     * 実際に選ばれる配送から使える支払方法に入っているか。
      *
      * `findAllowedPayments()` は `rule_min` / `rule_max` を見ないので、
      * 金額の条件は `checkLimits()` が別途見る。
      */
-    private function isAllowedForSaleType(Payment $payment, int $saleTypeId): bool
+    private function isAllowedForDelivery(Payment $payment, Delivery $delivery): bool
     {
-        $deliveries = $this->deliveryRepository->getDeliveries([$saleTypeId]);
-        if ($deliveries === []) {
-            return false;
-        }
-
-        $allowed = $this->paymentRepository->findAllowedPayments($deliveries, true);
+        $allowed = $this->paymentRepository->findAllowedPayments([$delivery], true);
 
         return isset($allowed[$payment->getId()]);
     }

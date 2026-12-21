@@ -35,33 +35,9 @@ if [[ -f "$OUTPUT" ]]; then
     rm -f "$OUTPUT"
 fi
 
-# 除外リスト: 開発用ファイル・キャッシュ・CI 設定・配布不要なドキュメント
-# H1 / M3 対応: Tests, phpunit.xml.dist は配布対象外（配布先の KERNEL_CLASS 不整合を避ける）
-EXCLUDE_ARGS=(
-    --exclude=vendor
-    --exclude=.git
-    --exclude=Tests
-    --exclude=phpunit.xml.dist
-    --exclude=.serena
-    --exclude=.phpunit.result.cache
-    --exclude=Tests/Docker/.env.verify
-    --exclude=Tests/Docker/docker-compose.verify.yml
-    --exclude=bin/package.sh
-    --exclude=.github
-    --exclude=.opencode
-    --exclude=opencode.json
-    --exclude=.mcp.json
-    --exclude=artifacts
-    --exclude=composer.lock
-    --exclude=Documents/plans
-    --exclude=Documents/LOCAL_VERIFICATION.md
-    --exclude=Resource/images
-    --exclude=.gitignore
-    --exclude="${OUTPUT}"
-    --exclude="${ARCHIVE}"
-)
-
 # 配布に含めるファイル・ディレクトリ（EC-CUBE プラグインとして必要なもののみ）
+# 開発用ファイル・テスト・CI 設定は INCLUDE_FILES に列挙しないことで除外する
+# （Tests, phpunit.xml.dist は配布対象外。配布先の KERNEL_CLASS 不整合を避ける）。
 INCLUDE_FILES=(
     Command
     Controller
@@ -182,6 +158,7 @@ fi
 REQUIRED_IN_ARCHIVE=(
     "composer.json"
     "eccube-plugin.yaml"
+    "PluginManager.php"
     "Resource/config/services.yaml"
     "README.md"
 )

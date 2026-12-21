@@ -2,7 +2,7 @@
     "name": "ec-cube/aichatassistant42",
     "type": "eccube-plugin",
     "description": "AIチャットアシスタント",
-    "version": "1.3.1",
+    "version": "1.3.2",
     "homepage": "https://github.com/routeflags/ec-cube-ai-chat-assistant42",
     "license": "GPL-2.0-only",
     "support": {
@@ -49,13 +49,15 @@
     },
     "autoload": {
         "psr-4": {
-            "Plugin\\AiChatAssistant42\\": "./",
-            "Eccube\\": "Tests/Stubs/Eccube",
-            "Psr\\Log\\Test\\": "Tests/Stubs/Psr/Log/Test"
+            "Plugin\\AiChatAssistant42\\": "./"
         }
     },
     "autoload-dev": {
-        "Plugin\\AiChatAssistant42\\Tests\\": "Tests/"
+        "psr-4": {
+            "Plugin\\AiChatAssistant42\\Tests\\": "Tests/",
+            "Eccube\\": "Tests/Stubs/Eccube",
+            "Psr\\Log\\Test\\": "Tests/Stubs/Psr/Log/Test"
+        }
     },
     "extra": {
         "code": "AiChatAssistant42"
