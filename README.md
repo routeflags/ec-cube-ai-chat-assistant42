@@ -686,7 +686,10 @@ The plugin includes multiple security measures designed for AI functionality ope
 
 These include:
 
-* CSRF protection
+* CSRF protection on state-changing authenticated endpoints: admin settings and other admin POSTs
+  (EC-CUBE `isTokenValid` + `_token`) and the OAuth consent POST (`_token`). The public chat API
+  (`/api/ai-chat-assistant/*`) is stateless and does not use CSRF tokens; it is protected by atomic
+  rate limiting and input limits instead
 * Masked API key display
 * Log anonymization
 * Scenario input validation

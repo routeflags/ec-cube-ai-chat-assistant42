@@ -3,7 +3,10 @@
  *
  * Vanilla JS (IIFE) — no jQuery dependency.
  * Posts to POST /api/ai-chat-assistant/chat
- * CSRF token read from <meta name="csrf-token">.
+ *
+ * 公開 API（/api/ai-chat-assistant/*）はステートレスで認証済みセッションを
+ * 操作しないため、CSRF トークンは送らない（#36）。不正利用はサーバー側の
+ * レート制限と入力上限で抑える。
  */
 (function () {
   'use strict';
@@ -98,12 +101,6 @@
       var r = (Math.random() * 16) | 0;
       return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
     });
-  }
-
-  /** Read CSRF token from <meta name="csrf-token"> */
-  function getCsrfToken() {
-    var meta = document.querySelector('meta[name="csrf-token"]');
-    return meta ? meta.getAttribute('content') : '';
   }
 
   /**
@@ -302,8 +299,7 @@
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        'X-ECCUBE-CSRF-TOKEN': getCsrfToken()
+        'X-Requested-With': 'XMLHttpRequest'
       },
       body: JSON.stringify(payload)
     })
@@ -595,8 +591,7 @@
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        'X-ECCUBE-CSRF-TOKEN': getCsrfToken()
+        'X-Requested-With': 'XMLHttpRequest'
       },
       body: JSON.stringify(payload)
     })

@@ -681,7 +681,7 @@ ECサイトでAIや外部エージェントを利用することを前提とし�
 
 主な対策：
 
-* CSRF保護
+* CSRF保護は状態を変える認証済みの入口に限定: 管理画面の設定保存などの POST（EC-CUBE の `isTokenValid` + `_token`）と OAuth 同意画面の POST（`_token`）。公開チャット API（`/api/ai-chat-assistant/*`）はステートレスなので CSRF トークンを使わず、原子的なレート制限と入力上限で守る
 * APIキーのマスク表示
 * ログ匿名化
 * シナリオ入力検証

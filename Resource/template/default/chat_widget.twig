@@ -3,8 +3,8 @@
   AiChatAssistant42 — フロントチャットウィジェット
   読み込み例: {% include 'AiChatAssistant42:default/chat_widget.twig' %}
 
-  前提メタタグ（base.html.twig の block javascript 内 or head 内）:
-    <meta name="csrf-token" content="{{ csrf_token('ai_chat') }}">
+  公開 API（/api/ai-chat-assistant/*）は CSRF トークンを使わない（#36）。
+  前提メタタグは不要。
 
   変数（ChatWidgetListener から注入）:
     chat_widget_color — ウィジェット背景色（例: #2ec9bb）

@@ -440,6 +440,8 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 | ダッシュボード等 | `/%eccube_admin_route%/ai-chat-assistant/*` | 管理者 | `isTokenValid`（CSRF）+ `isCsrfTokenValid`（*_token 個別ID）、管理者認証必須 |
 | モデル/デザイン同期 | `routeflags.com/dist/ec_chat/*` | その他（サーバ間） | HTTPS限定（`scheme==='https'` 検証）、`verify:true`、`allow_redirects` は https のみ/Webhookは禁止、`NO_PRIV_RANGE|NO_RES_RANGE` でSSRF防止 |
 
+**CSRF の扱い**: CSRF トークン（`_token` / `isTokenValid`）を使うのは、管理画面の POST と OAuth 同意画面の POST（`/ai-chat-assistant/oauth/authorize`）です。公開チャット API（`/api/ai-chat-assistant/chat`・`email-reply-request`・`feedback`）は認証済みセッションを操作しないステートレスな API なので CSRF トークンを使わず、原子的なレート制限と入力上限（JSON ボディ 32 KiB・message 2000 文字）で守ります。ウィジェット JS も CSRF トークンを送りません。
+
 ## 付録C: 公開側に複製されるファイル一覧（ガイドライン §2-1 ファイル構成）
 
 | 元パス（プラグイン） | 公開側パス（`assets:install` 後） | 用途 | 備考 |

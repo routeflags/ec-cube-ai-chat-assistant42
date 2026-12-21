@@ -613,6 +613,41 @@ class ChatApiControllerTest extends TestCase
     }
 
     // ================================================================
+    //  CSRF 方針（#36）: 公開 API は CSRF トークンを要求しない
+    // ================================================================
+
+    public function testChatDoesNotRequireCsrfToken(): void
+    {
+        $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
+
+        // CSRF トークンなし（_token もヘッダも無し）でも通常どおり処理する
+        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+        self::assertSame(200, $response->getStatusCode());
+
+        // 偽の CSRF ヘッダを付けても無視して処理する（検証しない方針）
+        $request = Request::create(
+            '/ai-chat-assistant/chat',
+            'POST',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_X_ECCUBE_CSRF_TOKEN' => 'not-a-real-token',
+            ],
+            (string) json_encode([
+                'message' => 'こんにちは',
+                'session_id' => self::VALID_SESSION_ID,
+            ])
+        );
+        $withBogusHeader = $this->chat($request);
+        self::assertSame(200, $withBogusHeader->getStatusCode());
+    }
+
+    // ================================================================
     //  S13 プロバイダ障害
     // ================================================================
 
