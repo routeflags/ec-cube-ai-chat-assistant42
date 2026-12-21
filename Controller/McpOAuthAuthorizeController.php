@@ -48,6 +48,22 @@ class McpOAuthAuthorizeController extends AbstractController
     private const TEMPLATE_CONSENT = '@AiChatAssistant42/default/oauth_authorize.twig';
     private const TEMPLATE_ERROR = '@AiChatAssistant42/default/oauth_error.twig';
 
+    /**
+     * 同意画面・エラー画面に必ず付けるヘッダ。
+     *
+     * 同意画面は 1 クリックで会員の注文履歴の参照と注文確定の権限を渡すため、
+     * iframe に重ねて誤クリックさせる攻撃の標的になる（#37）。POST は
+     * `_token` で CSRF を守っているが、同一セッション内で画面を重ねる攻撃は
+     * CSRF トークンでは防げない。
+     *
+     * @var array<string, string>
+     */
+    private const SECURITY_HEADERS = [
+        'X-Frame-Options' => 'DENY',
+        'Content-Security-Policy' => "frame-ancestors 'none'",
+        'Referrer-Policy' => 'no-referrer',
+    ];
+
     public function __construct(
         private McpOAuthService $oauthService,
         private McpAuthorizeValidator $validator,
@@ -61,6 +77,15 @@ class McpOAuthAuthorizeController extends AbstractController
      * GET /ai-chat-assistant/oauth/authorize
      */
     public function authorize(Request $request): Response
+    {
+        return $this->withSecurityHeaders($this->handleAuthorize($request));
+    }
+
+    /**
+     * GET の本体。返すすべての応答（同意画面・エラー・429・ログイン誘導）に
+     * ヘッダを付けるため、公開メソッドは withSecurityHeaders() で包む。
+     */
+    private function handleAuthorize(Request $request): Response
     {
         $rateLimited = $this->enforceRateLimit($request);
         if ($rateLimited !== null) {
@@ -97,6 +122,14 @@ class McpOAuthAuthorizeController extends AbstractController
      * 同意画面の hidden フィールドも GET と同じ検証に通す（画面の値を信用しない）。
      */
     public function consent(Request $request): Response
+    {
+        return $this->withSecurityHeaders($this->handleConsent($request));
+    }
+
+    /**
+     * POST の本体。
+     */
+    private function handleConsent(Request $request): Response
     {
         $rateLimited = $this->enforceRateLimit($request);
         if ($rateLimited !== null) {
@@ -142,6 +175,18 @@ class McpOAuthAuthorizeController extends AbstractController
         $this->audit('oauth.authorize.approve', 'ok', null, $request);
 
         return $this->redirect($authorize->codeRedirect($code));
+    }
+
+    /**
+     * 同意画面・エラー画面向けの防御ヘッダを付ける（#37）。
+     */
+    private function withSecurityHeaders(Response $response): Response
+    {
+        foreach (self::SECURITY_HEADERS as $name => $value) {
+            $response->headers->set($name, $value);
+        }
+
+        return $response;
     }
 
     /**

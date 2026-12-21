@@ -152,6 +152,61 @@ SQL;
         return $query;
     }
 
+    /**
+     * 同意画面・エラー画面・429 にクリックジャッキング対策のヘッダが付く（#37）。
+     */
+    private function assertClickjackingHeaders(Response $response): void
+    {
+        $this->assertSame('DENY', $response->headers->get('X-Frame-Options'));
+        $this->assertSame("frame-ancestors 'none'", $response->headers->get('Content-Security-Policy'));
+        $this->assertSame('no-referrer', $response->headers->get('Referrer-Policy'));
+    }
+
+    public function testConsentScreenSendsClickjackingHeaders(): void
+    {
+        $response = $this->controller(true)->authorize($this->getRequest($this->params()));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertClickjackingHeaders($response);
+    }
+
+    public function testErrorPageSendsClickjackingHeaders(): void
+    {
+        $response = $this->controller(true)->authorize($this->getRequest($this->params([
+            'redirect_uri' => 'https://evil.example.com/callback',
+        ])));
+
+        $this->assertSame(400, $response->getStatusCode());
+        $this->assertClickjackingHeaders($response);
+    }
+
+    public function testRateLimitPageSendsClickjackingHeaders(): void
+    {
+        $rateLimit = new RateLimitService(new ArrayAdapter());
+        for ($i = 0; $i < 60; $i++) {
+            $rateLimit->enforce(self::IP, 'authorize');
+        }
+
+        $response = $this->controller(true, $rateLimit)->authorize($this->getRequest($this->params()));
+
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertClickjackingHeaders($response);
+    }
+
+    public function testConsentPostResponsesSendClickjackingHeaders(): void
+    {
+        $controller = $this->controller(true);
+        $approve = $controller->consent($this->postRequest($this->params(['decision' => 'approve'])));
+        $this->assertClickjackingHeaders($approve);
+
+        $error = $this->controller(true)->consent($this->postRequest($this->params([
+            'redirect_uri' => 'https://evil.example.com/callback',
+            'decision' => 'approve',
+        ])));
+        $this->assertSame(400, $error->getStatusCode());
+        $this->assertClickjackingHeaders($error);
+    }
+
     public function testConsentPageShowsShopClientAndScopes(): void
     {
         $controller = $this->controller(true);

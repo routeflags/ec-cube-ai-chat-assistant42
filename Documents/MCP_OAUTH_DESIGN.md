@@ -117,6 +117,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 8. レート制限は `/token` と `/authorize` にも適用（既存 `RateLimitService` を拡張）。
 9. 監査は既存 `McpAudit` に記録（トークン・会員 ID は保存しない。顧客 ID はハッシュ化）。
 10. スコープは要求と発行の**積**のみ許可。未知のスコープは `invalid_scope`。
+11. 同意画面・エラー画面の応答には `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付ける（iframe に重ねた誤クリック対策。#37）。
 
 ---
 
