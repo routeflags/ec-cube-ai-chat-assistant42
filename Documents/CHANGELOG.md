@@ -18,6 +18,7 @@
 - エンティティにマイグレーションと同じ名前の索引（`uniq_order_draft_token` / `idx_order_draft_customer` / `idx_order_draft_item_draft`）を宣言した。`token_hash` の `utf8mb4_bin` はエンティティに書くと SQLite / PostgreSQL の schema 同期が壊れるため MySQL 用マイグレーション側だけに置く
 - `composer.json` の `autoload` から開発用スタブ（`Eccube\` / `Psr\Log\Test\`）を `autoload-dev` へ移した。配布アーカイブの autoload は `Plugin\AiChatAssistant42\` だけになる
 - `bin/package.sh` の未使用 `EXCLUDE_ARGS` を削除（配布物は `INCLUDE_FILES` の列挙だけで決まる）
+- 管理画面の「接続トークン」の説明が「トークンを設定すると ChatGPT から接続できない」のままだったのを、実態に合わせた。ChatGPT / Claude は `401` と `WWW-Authenticate` を手がかりに OAuth（会員ログイン → 同意）で接続できる
 
 ## [1.3.1] - 2026-12-08
 

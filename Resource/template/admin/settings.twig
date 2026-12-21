@@ -135,8 +135,9 @@
             ChatGPT や Claude から、この店の商品検索・在庫確認を行えるようにする設定です。<br>
             トークンを設定すると、<code>/mcp</code> へのアクセスに <code>Authorization: Bearer &lt;token&gt;</code> または
             <code>X-MCP-Token: &lt;token&gt;</code> が必要になります。未設定のときは誰でも読み取りできます。<br>
-            <strong>注意:</strong> ChatGPT / Claude は独自ヘッダを送れないため、トークンを設定すると OAuth 対応まではこれらのサービスから接続できません。
-            ブラウザやローカルエージェントからの接続を絞りたい場合に使用してください。
+            ChatGPT / Claude は独自ヘッダを送れないため、トークンを設定した場合は
+            <code>401</code> と <code>WWW-Authenticate</code> を手がかりに OAuth（会員ログイン → 同意）で接続します。
+            このトークンはブラウザ・ローカルエージェント・curl などのクライアント用です。未設定でも OAuth は使えます。
           </p>
           <div class="form-group">
             <label for="mcp_access_token">接続トークン</label>
