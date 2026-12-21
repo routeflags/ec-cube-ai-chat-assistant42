@@ -170,6 +170,13 @@
             <small class="text-muted">ブラウザから直接呼ぶ場合のみ設定します。カンマ区切り（例: <code>https://shop.example.com</code>）。ChatGPT / Claude はサーバー間通信のため影響を受けません。</small>
           </div>
           <div class="form-group">
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" name="mcp_oauth_cimd_enabled" id="mcp_oauth_cimd_enabled" value="1"{% if config and config.getMcpOAuthCimdEnabled() %} checked{% endif %}>
+              <label class="form-check-label" for="mcp_oauth_cimd_enabled">CIMD（クライアントメタデータ文書 URL）によるクライアント登録を許可する</label>
+            </div>
+            <small class="text-muted">ChatGPT などが使う仕組みです。チェックを外すと、<code>client_id</code> が https URL のクライアントは登録済み（組み込みクライアント・動的登録）のものだけを受け付けます。</small>
+          </div>
+          <div class="form-group">
             <label for="mcp_order_payment_id">注文ツールの支払方法</label>
             <select name="mcp_order_payment_id" id="mcp_order_payment_id" class="form-control">
               <option value=""{% if not order_payment_selected %} selected{% endif %}>未設定（AI からの注文を無効にする）</option>

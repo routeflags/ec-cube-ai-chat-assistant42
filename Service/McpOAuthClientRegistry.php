@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 
 /**
@@ -73,6 +74,7 @@ final class McpOAuthClientRegistry
         ?array $clients = null,
         private ?McpOAuthClientRepository $clientRepository = null,
         private ?McpClientMetadataFetcherInterface $cimdFetcher = null,
+        private ?ConfigRepository $configRepository = null,
     ) {
         $this->clients = $clients ?? self::DEFAULT_CLIENTS;
     }
@@ -112,8 +114,34 @@ final class McpOAuthClientRegistry
             ];
         }
 
-        // CIMD。https URL 以外や取得失敗は null が返るため、未登録と同じ扱いになる。
+        // CIMD。管理画面の設定で無効にできる（#34）。https URL 以外や取得失敗は
+        // null が返るため、未登録と同じ扱いになる。
+        if (!$this->isCimdEnabled()) {
+            return null;
+        }
+
         return $this->cimdFetcher?->fetch($clientId);
+    }
+
+    /**
+     * CIMD 取得が許可されているか。
+     *
+     * 設定が無い・読めない場合は既定（有効）として扱う（従来の動作を維持）。
+     * 無効にしてもコード内既定クライアントと DCR の解決はそのまま使える。
+     */
+    private function isCimdEnabled(): bool
+    {
+        if ($this->configRepository === null) {
+            return true;
+        }
+
+        try {
+            $config = $this->configRepository->get();
+        } catch (\Throwable) {
+            return true;
+        }
+
+        return $config === null || $config->getMcpOAuthCimdEnabled() === 1;
     }
 
     /**

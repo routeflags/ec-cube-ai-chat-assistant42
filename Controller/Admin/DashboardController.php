@@ -756,6 +756,10 @@ class DashboardController extends AbstractController
             $raw = trim((string) $request->request->get('mcp_order_payment_id', ''));
             $config->setMcpOrderPaymentId($raw === '' ? null : (int) $raw);
         }
+
+        // CIMD（client_id が https URL のクライアント）の取得を許可するか（#34）。
+        // チェックボックスなので、外れていれば 0（拒否）。
+        $config->setMcpOAuthCimdEnabled($request->request->has('mcp_oauth_cimd_enabled') ? 1 : 0);
     }
 
     /**

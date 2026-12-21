@@ -128,6 +128,70 @@ class McpOAuthClientRegistryTest extends TestCase
         $this->assertSame(1, $fetcher->calls);
     }
 
+    // ------------------------------------------------------------------
+    //  CIMD の無効化設定（#34）
+    // ------------------------------------------------------------------
+
+    private function configRepositoryWithCimd(bool $enabled): \Plugin\AiChatAssistant42\Repository\ConfigRepository
+    {
+        $config = (new \Plugin\AiChatAssistant42\Entity\Config())->setMcpOAuthCimdEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(\Plugin\AiChatAssistant42\Repository\ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return $repository;
+    }
+
+    public function testCimdIsSkippedWhenDisabledInConfig(): void
+    {
+        $fetcher = $this->fetcherReturning([
+            'name' => 'CIMD Client',
+            'redirect_uris' => ['https://cimd.example.com/cb'],
+        ]);
+        $registry = new McpOAuthClientRegistry(null, null, $fetcher, $this->configRepositoryWithCimd(false));
+
+        $this->assertNull($registry->find(self::CIMD_CLIENT_ID), 'CIMD が無効なら未登録扱い');
+        $this->assertSame(0, $fetcher->calls, 'CIMD の取得自体を呼ばない');
+    }
+
+    public function testCimdIsUsedWhenEnabledInConfig(): void
+    {
+        $fetcher = $this->fetcherReturning([
+            'name' => 'CIMD Client',
+            'redirect_uris' => ['https://cimd.example.com/cb'],
+        ]);
+        $registry = new McpOAuthClientRegistry(null, null, $fetcher, $this->configRepositoryWithCimd(true));
+
+        $this->assertSame('CIMD Client', $registry->find(self::CIMD_CLIENT_ID)['name']);
+        $this->assertSame(1, $fetcher->calls);
+    }
+
+    public function testDefaultClientStillWorksWhenCimdIsDisabled(): void
+    {
+        $fetcher = $this->fetcherReturning(null);
+        $registry = new McpOAuthClientRegistry(null, null, $fetcher, $this->configRepositoryWithCimd(false));
+
+        $client = $registry->find(self::CLIENT_ID);
+        $this->assertSame('ChatGPT', $client['name']);
+        $this->assertTrue(
+            $registry->isRedirectUriRegistered(self::CLIENT_ID, 'https://chatgpt.com/connector_platform_oauth_redirect')
+        );
+        $this->assertSame(0, $fetcher->calls);
+    }
+
+    public function testDcrClientStillWorksWhenCimdIsDisabled(): void
+    {
+        $fetcher = $this->fetcherReturning(null);
+        $registry = new McpOAuthClientRegistry(
+            null,
+            $this->repositoryWith(self::DCR_CLIENT_ID, ['https://db.example.com/callback'], 'Claude'),
+            $fetcher,
+            $this->configRepositoryWithCimd(false)
+        );
+
+        $this->assertSame('Claude', $registry->find(self::DCR_CLIENT_ID)['name']);
+        $this->assertSame(0, $fetcher->calls);
+    }
+
     public function testUnknownClientIdIsRejectedByEveryLayer(): void
     {
         $registry = new McpOAuthClientRegistry(

@@ -591,6 +591,30 @@ class DashboardControllerTest extends TestCase
         $this->assertSame(200, $response->getStatusCode());
     }
 
+    /**
+     * CIMD の有効/無効を設定画面から保存できる（#34）。
+     */
+    public function testSettingsPostSavesCimdFlag(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects(self::exactly(2))->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_oauth_cimd_enabled' => '1',
+        ]));
+        $this->assertSame(1, $config->getMcpOAuthCimdEnabled());
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', []));
+        $this->assertSame(0, $config->getMcpOAuthCimdEnabled(), 'チェックを外すと 0');
+    }
+
     // ================================================================
     //  Entity: getMaskedApiKey
     // ================================================================

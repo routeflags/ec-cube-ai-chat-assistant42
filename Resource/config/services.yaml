@@ -89,19 +89,25 @@ services:
 
     # 登録済みクライアントの優先順位（コード内既定 → DCR → CIMD）を持つ。
     # $clients は既定定義の差し替え用で、通常は未指定（null）のまま。
+    # $configRepository は CIMD の有効/無効設定（mcp_oauth_cimd_enabled）の読み出しに使う。
     Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry:
         arguments:
             $clientRepository: '@Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository'
             $cimdFetcher: '@Plugin\AiChatAssistant42\Service\McpClientMetadataFetcherInterface'
+            $configRepository: '@Plugin\AiChatAssistant42\Repository\ConfigRepository'
 
     Plugin\AiChatAssistant42\Service\McpClientMetadataFetcherInterface:
         alias: Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher
+
+    Plugin\AiChatAssistant42\Service\DnsResolverInterface:
+        alias: Plugin\AiChatAssistant42\Service\SystemDnsResolver
 
     Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher:
         arguments:
             $httpClient: '@GuzzleHttp\ClientInterface'
             $cache: '@cache.app'
             $logger: '@logger'
+            $dnsResolver: '@Plugin\AiChatAssistant42\Service\DnsResolverInterface'
 
     Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService:
         arguments:

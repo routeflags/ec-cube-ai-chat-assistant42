@@ -116,6 +116,16 @@ class Config extends \Eccube\Entity\AbstractEntity
     private ?int $mcp_order_payment_id = null;
 
     /**
+     * CIMD（Client ID Metadata Document）の取得を許可するか（1 = 許可、0 = 拒否）。
+     *
+     * 既定は許可（1）。無効にすると client_id が https URL のクライアントは
+     * コード内既定クライアントか DCR の登録済みでなければ拒否される（#34）。
+     *
+     * @ORM\Column(name="mcp_oauth_cimd_enabled", type="smallint", options={"default":1})
+     */
+    private int $mcp_oauth_cimd_enabled = 1;
+
+    /**
      * @ORM\Column(type="datetimetz")
      */
     private ?\DateTimeInterface $create_date = null;
@@ -325,6 +335,21 @@ class Config extends \Eccube\Entity\AbstractEntity
         $this->mcp_order_payment_id = ($mcpOrderPaymentId === null || $mcpOrderPaymentId <= 0)
             ? null
             : $mcpOrderPaymentId;
+
+        return $this;
+    }
+
+    /**
+     * CIMD 取得の許可設定（1 = 許可、0 = 拒否）。
+     */
+    public function getMcpOAuthCimdEnabled(): int
+    {
+        return $this->mcp_oauth_cimd_enabled;
+    }
+
+    public function setMcpOAuthCimdEnabled(int $enabled): self
+    {
+        $this->mcp_oauth_cimd_enabled = $enabled === 1 ? 1 : 0;
 
         return $this;
     }

@@ -111,7 +111,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 2. `redirect_uri` は登録済みクライアントの値と**完全一致**（前方一致・ワイルドカード禁止、`#` 禁止）。
 3. 認可コードは **一回限り**。使用時に `code_used_at` を立て、同じコードの再交換は拒否して**発行済みトークンも失効させる**（再利用検知）。
 4. `resource` パラメータをトークン行に保存し、`/mcp` 側で自分の URL と一致することを確認する（他店のトークンで叩けない）。
-5. `client_id` は CIMD の場合は HTTPS URL を取得して `redirect_uris` を検証。取得結果はキャッシュ（TTL 1 時間）。
+5. `client_id` は CIMD の場合は HTTPS URL を取得して `redirect_uris` を検証。取得結果はキャッシュ（TTL 1 時間）。取得前に DNS 解決し、解決した全 IP が公開アドレスでなければ拒否（IPv4 射影 IPv6・NAT64・マルチキャスト等も拒否）し、解決 IP を cURL の `CURLOPT_RESOLVE` でピン止めする。CIMD は管理画面の設定（`mcp_oauth_cimd_enabled`、既定有効）で無効化できる（#34）。
 6. 同意画面の POST は CSRF トークン必須。会員ログインはセッションで判定。
 7. 失敗時は `error` / `error_description` を返し、トークンや会員情報を含めない。
 8. レート制限は `/token` と `/authorize` にも適用（既存 `RateLimitService` を拡張）。認証を行わない入口（Discovery・認証失敗の試行）は IP 固定のキーを使い、未検証のトークンをキーにしない（#35）。

@@ -104,6 +104,13 @@ class AdminSettingsTemplateTest extends TestCase
         $this->assertStringContainsString('tokenInput.select()', $this->content);
     }
 
+    public function testCimdToggleIsPresent(): void
+    {
+        // CIMD 取得の許可設定（#34）。保存時にチェックボックスの有無で 0/1 を切り替える。
+        $this->assertStringContainsString('name="mcp_oauth_cimd_enabled"', $this->content);
+        $this->assertStringContainsString('getMcpOAuthCimdEnabled()', $this->content);
+    }
+
     public function testGeneratorDoesNotAutoSaveOrLeakToken(): void
     {
         $this->assertStringContainsString("generateButton.addEventListener('click'", $this->content);

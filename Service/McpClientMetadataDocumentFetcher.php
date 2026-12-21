@@ -36,12 +36,12 @@ use Psr\Http\Message\StreamInterface;
  * - リダイレクトは追わない（許可したホストから内部 IP 等へ誘導され得るため）
  *
  * SSRF 対策の範囲:
- * - ホスト名ベースの簡易判定のみ。「localhost」等の予約名と、リテラルで private /
- *   reserved な IP は取得前に拒否する（この段階で外向き通信を起こさない）。
- * - **DNS 解決までは行わない**。公開ホスト名が内部 IP に解決される場合（DNS リバインディング、
- *   悪意ある A レコード）は防げない。外向き通信は 3 秒・追リダイレクトなし・応答 64KB 上限・
- *   GET 1 回に限ることで影響を小さく保つが、IP ピン止めや egress 制限は本実装の範囲外。
- *   店舗サーバー側のファイアウォールで制限する前提。
+ * - 取得前にホスト名を DNS 解決し、解決した **すべての** IP が公開アドレスでなければ
+ *   拒否する（内部 IP・ループバック・リンクレート・IP 射影 IPv6・マルチキャスト等を弾く）。
+ * - 解決した IP を cURL の `CURLOPT_RESOLVE` で接続先に固定し、DNS 解決結果が後から
+ *   差し替わる余地（TOCTOU）を小さくする。Host ヘッダと TLS 検証は元のホスト名のまま。
+ * - 上記の IP ピン止めは cURL 拡張が無い環境ではスキップされる（その場合もホスト名
+ *   ベースの判定と公開 IP 判定は行う）。
  *
  * 失敗を例外で返さないのは、呼び出し側（/authorize）が失敗理由をクライアントに漏らさず
  * `invalid_request` で止めるため。「CIMD が落ちている」と「未登録 client_id」を同じ扱いにする。
@@ -67,6 +67,23 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
         '[::1]',
     ];
 
+    /**
+     * PHP の `FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE` が拾わない
+     * 公開されない IPv4 レンジ（CGNAT・文書用・ベンチマーク・マルチキャスト等）。
+     *
+     * @var array<int, array{0: string, 1: int}>
+     */
+    private const NON_PUBLIC_IPV4_RANGES = [
+        ['100.64.0.0', 10],   // CGNAT (RFC 6598)
+        ['192.0.0.0', 24],    // IETF protocol assignments
+        ['192.0.2.0', 24],    // TEST-NET-1
+        ['198.18.0.0', 15],   // benchmarking (RFC 2544)
+        ['198.51.100.0', 24], // TEST-NET-2
+        ['203.0.113.0', 24],  // TEST-NET-3
+        ['224.0.0.0', 4],     // multicast
+        ['240.0.0.0', 4],     // reserved
+    ];
+
     /** 社内ドメイン・mDNS などのサフィックス（ホスト名ベースの簡易判定） */
     private const BLOCKED_HOST_SUFFIXES = [
         '.localhost',
@@ -81,6 +98,7 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
         private ClientInterface $httpClient,
         private CacheItemPoolInterface $cache,
         private ?LoggerInterface $logger = null,
+        private ?DnsResolverInterface $dnsResolver = null,
     ) {
     }
 
@@ -188,17 +206,40 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
      */
     private function download(string $clientId, string $host): ?array
     {
+        // 取得前に DNS 解決し、内部 IP を向くホストには一切通信しない（#34）。
+        $ips = $this->resolveHost($host);
+        if ($ips === null) {
+            $this->rejected($clientId, 'host did not resolve');
+
+            return null;
+        }
+
+        foreach ($ips as $ip) {
+            if (!$this->isPublicIp($ip)) {
+                $this->rejected($clientId, 'host resolves to a non-public address: ' . $ip);
+
+                return null;
+            }
+        }
+
+        $options = [
+            'timeout' => self::TIMEOUT_SECONDS,
+            'connect_timeout' => self::TIMEOUT_SECONDS,
+            // 追うと許可判定済みのホスト以外（内部 IP 等）へ誘導され得るため追わない。
+            'allow_redirects' => false,
+            'http_errors' => false,
+            'headers' => ['Accept' => 'application/json'],
+            // 本文を読みながら上限で打ち切る（64KB を超える応答を丸ごと受け取らない）。
+            'stream' => true,
+        ];
+        // 解決済みの IP に接続先を固定して TOCTOU を小さくする（cURL がある環境のみ）。
+        $curl = $this->resolvePinOption($host, $ips);
+        if ($curl !== null) {
+            $options['curl'] = $curl;
+        }
+
         try {
-            $response = $this->httpClient->request('GET', $clientId, [
-                'timeout' => self::TIMEOUT_SECONDS,
-                'connect_timeout' => self::TIMEOUT_SECONDS,
-                // 追うと許可判定済みのホスト以外（内部 IP 等）へ誘導され得るため追わない。
-                'allow_redirects' => false,
-                'http_errors' => false,
-                'headers' => ['Accept' => 'application/json'],
-                // 本文を読みながら上限で打ち切る（64KB を超える応答を丸ごと受け取らない）。
-                'stream' => true,
-            ]);
+            $response = $this->httpClient->request('GET', $clientId, $options);
         } catch (\Throwable $e) {
             $this->rejected($clientId, 'request failed: ' . $e->getMessage());
 
@@ -269,6 +310,121 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
         }
 
         return array_values(array_unique($uris));
+    }
+
+    /**
+     * ホスト名を DNS 解決する。リテラル IP はそのまま返す。
+     *
+     * @return array<int, string>|null 解決できなければ null
+     */
+    private function resolveHost(string $host): ?array
+    {
+        $literal = trim($host, '[]');
+        if (filter_var($literal, FILTER_VALIDATE_IP) !== false) {
+            return [$literal];
+        }
+
+        $resolver = $this->dnsResolver ?? new SystemDnsResolver();
+        try {
+            $ips = $resolver->resolve($host);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $ips === [] ? null : array_values($ips);
+    }
+
+    /**
+     * 公開 IP アドレスか。
+     *
+     * IPv4 射影 IPv6（`::ffff:127.0.0.1`）は IPv4 として判定する。
+     * IPv4 互換 IPv6・NAT64・マルチキャストも公開アドレスとして扱わない。
+     */
+    private function isPublicIp(string $ip): bool
+    {
+        $ip = trim($ip, '[]');
+
+        // IPv4 射影 IPv6（ドット表記）
+        if (preg_match('/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i', $ip, $m) === 1) {
+            return $this->isPublicIpv4($m[1]);
+        }
+
+        // 16 進表記の IPv4 射影（::ffff:7f00:1）は解釈せず拒否する
+        if (stripos($ip, '::ffff:') !== false) {
+            return false;
+        }
+
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return $this->isPublicIpv4($ip);
+        }
+
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+            return false;
+        }
+
+        // IPv4 互換 IPv6（::a.b.c.d / ::7f00:1）と NAT64（64:ff9b::/96）は拒否
+        if (str_starts_with($ip, '::') || stripos($ip, '64:ff9b:') === 0) {
+            return false;
+        }
+
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return false;
+        }
+
+        // マルチキャスト（ff00::/8）は PHP のフラグで落ちない
+        $packed = @inet_pton($ip);
+        if ($packed === false || (ord($packed[0]) & 0xff) === 0xff) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function isPublicIpv4(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+            return false;
+        }
+
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return false;
+        }
+
+        $long = ip2long($ip);
+        if ($long === false) {
+            return false;
+        }
+
+        foreach (self::NON_PUBLIC_IPV4_RANGES as [$network, $bits]) {
+            $mask = $bits === 0 ? 0 : (~0 << (32 - $bits)) & 0xFFFFFFFF;
+            if (($long & $mask) === (ip2long($network) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * 接続先 IP を固定する cURL オプション（TOCTOU 緩和）。
+     *
+     * 解決済みの公開 IP に接続させる。Host ヘッダと TLS の証明書検証は
+     * 元のホスト名のまま（cURL が URL のホストを使う）。
+     *
+     * @param array<int, string> $ips
+     *
+     * @return array<int, mixed>|null
+     */
+    private function resolvePinOption(string $host, array $ips): ?array
+    {
+        if (!defined('CURLOPT_RESOLVE') || $ips === []) {
+            return null;
+        }
+
+        $address = $ips[0];
+        $formatted = str_contains($address, ':') ? '[' . $address . ']' : $address;
+
+        return [CURLOPT_RESOLVE => [sprintf('%s:443:%s', $host, $formatted)]];
     }
 
     /**
