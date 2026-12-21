@@ -245,6 +245,72 @@ SQL;
     }
 
     // ------------------------------------------------------------------
+    //  Discovery (well-known)
+    // ------------------------------------------------------------------
+
+    /**
+     * Discovery のレート制限は IP 固定。未検証の X-MCP-Token を毎回変えても
+     * 同じバケットを共有する（#35）。
+     */
+    public function testWellKnownRateLimitKeyIsIpOnlyEvenWhenTokensChange(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $calls = [];
+        $rateLimit->expects(self::exactly(3))
+            ->method('enforce')
+            ->willReturnCallback(static function (string $key, string $bucket) use (&$calls): void {
+                $calls[] = [$key, $bucket];
+            });
+
+        $controller = $this->makeController(self::ACCESS_TOKEN, $rateLimit);
+
+        foreach (['token-a', 'token-b', 'token-c'] as $token) {
+            $request = Request::create(
+                self::BASE_URL . '/.well-known/mcp.json',
+                'GET',
+                [],
+                [],
+                [],
+                [
+                    'REMOTE_ADDR' => '203.0.113.7',
+                    'HTTP_X_MCP_TOKEN' => $token,
+                    'HTTP_AUTHORIZATION' => 'Bearer ' . $token,
+                ]
+            );
+
+            $response = $controller->wellKnown($request);
+            self::assertSame(200, $response->getStatusCode());
+        }
+
+        self::assertSame([
+            ['ip.203.0.113.7', 'well_known'],
+            ['ip.203.0.113.7', 'well_known'],
+            ['ip.203.0.113.7', 'well_known'],
+        ], $calls, 'トークンを変えても同じ IP なら同じバケット');
+    }
+
+    /**
+     * Discovery は IP が違えば別バケット。IP がキーに使われていることの対照。
+     */
+    public function testWellKnownRateLimitKeyUsesClientIp(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->expects(self::once())->method('enforce')->with('ip.198.51.100.7', 'well_known');
+
+        $controller = $this->makeController(null, $rateLimit);
+        $request = Request::create(
+            self::BASE_URL . '/.well-known/mcp.json',
+            'GET',
+            [],
+            [],
+            [],
+            ['REMOTE_ADDR' => '198.51.100.7']
+        );
+
+        $controller->wellKnown($request);
+    }
+
+    // ------------------------------------------------------------------
     //  静的トークン（従来動作）
     // ------------------------------------------------------------------
 

@@ -90,6 +90,18 @@ class McpAccessPolicyTest extends TestCase
         $this->assertSame('ip.203.0.113.9', $policy->rateLimitKey('203.0.113.9', null, null));
     }
 
+    /**
+     * IP 固定キーはトークンを引数に取らず、同じ IP なら必ず同じ値を返す（#35）。
+     */
+    public function testIpRateLimitKeyIsFixedPerIp(): void
+    {
+        $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
+
+        $this->assertSame('ip.203.0.113.9', $policy->ipRateLimitKey('203.0.113.9'));
+        $this->assertSame('ip.203.0.113.9', $policy->ipRateLimitKey('203.0.113.9'));
+        $this->assertNotSame($policy->ipRateLimitKey('203.0.113.9'), $policy->ipRateLimitKey('198.51.100.7'));
+    }
+
     public function testRateLimitKeyUsesCustomerWhenKnown(): void
     {
         $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);

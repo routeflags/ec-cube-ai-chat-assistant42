@@ -68,7 +68,9 @@ class McpHttpController
         // 未設定時は全ユーザが同一バケット (127.0.0.1) を共有し誤爆するため framework.yaml で設定すること。
         $ip = $request->getClientIp() ?? 'unknown';
         try {
-            $this->rateLimitService->enforce($this->rateLimitKey($request, $ip), 'well_known');
+            // Discovery は認証を行わない入口。未検証のトークンをキーにすると、値を
+            // 毎回変えるだけでバケットを使い分けられるため、IP に固定する（#35）。
+            $this->rateLimitService->enforce($this->ipRateLimitKey($ip), 'well_known');
         } catch (RateLimitExceededException $e) {
             return $this->wellKnownRateLimitResponse($e, $this->corsOrigin($request));
         }
@@ -356,6 +358,14 @@ class McpHttpController
             // 正本は ShopContextService::getBaseUrl()（401 の resource_metadata と同じ値）
             $this->resolveBaseUrl($request) . '/mcp'
         );
+    }
+
+    /**
+     * IP に固定したレート制限キー（認証を行わない入口用）。
+     */
+    private function ipRateLimitKey(string $clientIp): string
+    {
+        return $this->accessPolicy === null ? $clientIp : $this->accessPolicy->ipRateLimitKey($clientIp);
     }
 
     /**

@@ -92,11 +92,15 @@ final class McpAccessPolicy
     }
 
     /**
-     * レート制限に使うクライアントキー。
+     * レート制限に使うクライアントキー（認証済み呼び出し用）。
      *
      * ChatGPT は共有 IP から来るため、IP 単位の制限は全利用者で共有されてしまう。
      * OAuth トークンで会員が確定できる場合は会員単位、
      * それ以外にトークンがあればトークン単位（SHA-256 の先頭 16 文字）に切り替える。
+     *
+     * ここでは**検証済みのトークン**だけを渡すこと。認証前に受け取っただけの
+     * ヘッダをキーにすると、値を毎回変えるだけでバケットを使い分けられる。
+     * 未認証の入口（Discovery や認証失敗の試行制限）は ipRateLimitKey() を使う。
      */
     public function rateLimitKey(
         string $clientIp,
@@ -113,6 +117,18 @@ final class McpAccessPolicy
             return 'tok.' . substr(hash('sha256', $presented), 0, 16);
         }
 
+        return 'ip.' . $clientIp;
+    }
+
+    /**
+     * IP に固定したレート制限キー。
+     *
+     * 認証を行わない入口（`/.well-known/mcp.json` や認証失敗の試行制限）で使う。
+     * 未検証のトークンをキーにすると、値を毎回変えるだけで同じ IP のバケットを
+     * 回避できるため、IP 以外の要素を混ぜない（#35）。
+     */
+    public function ipRateLimitKey(string $clientIp): string
+    {
         return 'ip.' . $clientIp;
     }
 

@@ -114,7 +114,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 5. `client_id` は CIMD の場合は HTTPS URL を取得して `redirect_uris` を検証。取得結果はキャッシュ（TTL 1 時間）。
 6. 同意画面の POST は CSRF トークン必須。会員ログインはセッションで判定。
 7. 失敗時は `error` / `error_description` を返し、トークンや会員情報を含めない。
-8. レート制限は `/token` と `/authorize` にも適用（既存 `RateLimitService` を拡張）。
+8. レート制限は `/token` と `/authorize` にも適用（既存 `RateLimitService` を拡張）。認証を行わない入口（Discovery・認証失敗の試行）は IP 固定のキーを使い、未検証のトークンをキーにしない（#35）。
 9. 監査は既存 `McpAudit` に記録（トークン・会員 ID は保存しない。顧客 ID はハッシュ化）。
 10. スコープは要求と発行の**積**のみ許可。未知のスコープは `invalid_scope`。
 11. 同意画面・エラー画面の応答には `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付ける（iframe に重ねた誤クリック対策。#37）。
