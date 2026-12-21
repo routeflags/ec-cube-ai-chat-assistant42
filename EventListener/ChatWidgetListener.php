@@ -88,7 +88,32 @@ class ChatWidgetListener implements EventSubscriberInterface
             $event->setParameter('chat_terms_title', $designSettings['terms_title'] ?? '利用規約');
             $event->setParameter('chat_terms_body', $designSettings['terms_body'] ?? '');
         }
-        $event->addSnippet('@AiChatAssistant42/default/chat_widget.twig');
+        $this->addWidgetSnippet($event);
+    }
+
+    /**
+     * `plugin_snippets` に自分のスニペットを 1 件足す。
+     *
+     * TemplateEvent::addSnippet() は内部の `$snippets`（初期値は空）から
+     * `plugin_snippets` パラメータを組み直すため、同じ default_frame.twig を
+     * 購読する他プラグインが先に登録したスニペット（例: Coupon42 のクーポン欄）を
+     * 消してしまう。既存値を読んでから自分の 1 件だけを加える。
+     * 既に入っている場合は何もしない（二重登録しない）。
+     */
+    private function addWidgetSnippet(TemplateEvent $event): void
+    {
+        $snippetPath = '@AiChatAssistant42/default/chat_widget.twig';
+        $snippets = $event->hasParameter('plugin_snippets') ? $event->getParameter('plugin_snippets') : [];
+        if (!is_array($snippets)) {
+            $snippets = [];
+        }
+
+        if (isset($snippets[$snippetPath])) {
+            return;
+        }
+
+        $snippets[$snippetPath] = true;
+        $event->setParameter('plugin_snippets', $snippets);
     }
 
     /**
