@@ -30,6 +30,7 @@ use Plugin\AiChatAssistant42\Service\ChatFlowService;
 use Plugin\AiChatAssistant42\Service\ChatLogger;
 use Plugin\AiChatAssistant42\Service\EmailReplyService;
 use Plugin\AiChatAssistant42\Service\NotificationService;
+use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -69,7 +70,8 @@ class FeedbackApiTest extends TestCase
             $emailReplyService,
             $notificationService,
             $apiKeyEncryptor,
-            $logger
+            $logger,
+            $this->createMock(ProductToolExecutor::class)
         );
     }
 
