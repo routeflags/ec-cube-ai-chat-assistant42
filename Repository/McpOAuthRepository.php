@@ -29,6 +29,9 @@ class McpOAuthRepository
 {
     public const TABLE = 'plg_ai_chat_assistant_mcp_oauth';
 
+    /** 入れ子トランザクションのセーブポイント名（外側のトランザクションを生かす）。 */
+    private const SAVEPOINT = 'plg_ai_chat_oauth';
+
     public function __construct(private Connection $connection)
     {
     }
@@ -75,13 +78,106 @@ class McpOAuthRepository
         return $row === false ? null : $row;
     }
 
-    public function markCodeUsed(string $codeHash, DateTimeImmutable $at): void
+    /**
+     * 認可コードを使用済みにする（条件付き UPDATE）。
+     *
+     * `code_used_at IS NULL` の行だけを更新し、更新できた行数（1 = 自分が消費した、
+     * 0 = すでに他のリクエストが消費していた）を返す。
+     * 確認してから更新するまでの間に別リクエストが交換しても、成功するのは片方だけになる（#38）。
+     *
+     * @return int 更新行数
+     */
+    public function markCodeUsed(string $codeHash, DateTimeImmutable $at): int
     {
-        $this->connection->update(
-            self::TABLE,
-            ['code_used_at' => $at->format('Y-m-d H:i:s')],
-            ['code_hash' => $codeHash]
+        return (int) $this->connection->executeStatement(
+            'UPDATE ' . self::TABLE . ' SET code_used_at = ? WHERE code_hash = ? AND code_used_at IS NULL',
+            [$at->format('Y-m-d H:i:s'), $codeHash]
         );
+    }
+
+    /**
+     * リフレッシュトークンを回転させる（条件付き UPDATE）。
+     *
+     * 指定した旧 `refresh_hash` がまだ有効（失効していない・期限内）のときだけ、
+     * アクセストークンとリフレッシュトークンを置き換える。更新行数 1 = 自分が回転した、
+     * 0 = すでに他のリクエストが回転させた・失効していた（#38）。
+     *
+     * @return int 更新行数
+     */
+    public function rotateRefresh(
+        string $oldRefreshHash,
+        string $accessHash,
+        DateTimeImmutable $accessExpiresAt,
+        string $newRefreshHash,
+        DateTimeImmutable $refreshExpiresAt,
+        DateTimeImmutable $now,
+    ): int {
+        return (int) $this->connection->executeStatement(
+            'UPDATE ' . self::TABLE
+            . ' SET access_hash = ?, access_expires_at = ?, refresh_hash = ?, refresh_expires_at = ?'
+            . ' WHERE refresh_hash = ? AND revoked_at IS NULL'
+            . ' AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)',
+            [
+                $accessHash,
+                $accessExpiresAt->format('Y-m-d H:i:s'),
+                $newRefreshHash,
+                $refreshExpiresAt->format('Y-m-d H:i:s'),
+                $oldRefreshHash,
+                $now->format('Y-m-d H:i:s'),
+            ]
+        );
+    }
+
+    /**
+     * トランザクション内で $callback を実行し、例外時はロールバックする。
+     *
+     * EC-CUBE はリクエストをトランザクションで括っている（TransactionListener）
+     * ため、ここは入れ子になることが多い。DBAL 3.5 の入れ子 rollBack() は
+     * savepoint を使わない設定では外側を rollback-only にしてしまうので、
+     * 外側が生きているときは savepoint を切って自分の分だけを戻す
+     * （OrderPlacementService と同じ作法）。
+     *
+     * @template T
+     *
+     * @param callable(): T $callback
+     *
+     * @return T
+     */
+    public function transactional(callable $callback): mixed
+    {
+        $connection = $this->connection;
+        $started = false;
+        $savepoint = null;
+
+        if ($connection->getTransactionNestingLevel() === 0) {
+            $connection->beginTransaction();
+            $started = true;
+        } else {
+            $savepoint = self::SAVEPOINT;
+            $connection->createSavepoint($savepoint);
+        }
+
+        try {
+            $result = $callback();
+        } catch (\Throwable $e) {
+            if ($started) {
+                if ($connection->isTransactionActive()) {
+                    $connection->rollBack();
+                }
+            } elseif ($savepoint !== null) {
+                $connection->rollbackSavepoint($savepoint);
+            }
+
+            throw $e;
+        }
+
+        if ($started) {
+            $connection->commit();
+        } elseif ($savepoint !== null) {
+            $connection->releaseSavepoint($savepoint);
+        }
+
+        return $result;
     }
 
     public function storeTokens(

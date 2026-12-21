@@ -92,6 +92,9 @@ class McpOAuthService
     /**
      * 認可コードをトークンに交換する。
      *
+     * 認可コードの消費（条件付き UPDATE）とトークンの保存は同一トランザクションで行う。
+     * 途中で失敗すればロールバックされ、コードは未使用のまま戻る（#38）。
+     *
      * @return array{access_token: string, refresh_token: string, token_type: string, expires_in: int, scope: string}
      */
     public function exchangeCode(
@@ -139,11 +142,15 @@ class McpOAuthService
     /**
      * リフレッシュトークンで新しいトークンを発行する（ローテーション）。
      *
+     * 回転は条件付き UPDATE（`refresh_hash` と失効・期限を WHERE で縛る）で行い、
+     * 同時に同じリフレッシュトークンが使われても成功するのは 1 件だけにする（#38）。
+     *
      * @return array{access_token: string, refresh_token: string, token_type: string, expires_in: int, scope: string}
      */
     public function refresh(string $refreshToken, string $clientId): array
     {
-        $row = $this->repository->findByRefreshHash($this->hash($refreshToken));
+        $oldRefreshHash = $this->hash($refreshToken);
+        $row = $this->repository->findByRefreshHash($oldRefreshHash);
         if ($row === null || $row['revoked_at'] !== null) {
             throw new McpOAuthException('invalid_grant', 'Unknown refresh token');
         }
@@ -156,7 +163,25 @@ class McpOAuthService
             throw new McpOAuthException('invalid_grant', 'Client mismatch');
         }
 
-        return $this->issueTokens((string) $row['code_hash'], (string) $row['scopes']);
+        $now = $this->now();
+        $access = $this->randomToken();
+        $refresh = $this->randomToken();
+
+        $rotated = $this->repository->rotateRefresh(
+            $oldRefreshHash,
+            $this->hash($access),
+            $now->modify('+' . self::ACCESS_TTL_SECONDS . ' seconds'),
+            $this->hash($refresh),
+            $now->modify('+' . self::REFRESH_TTL_SECONDS . ' seconds'),
+            $now
+        );
+
+        if ($rotated !== 1) {
+            // 先に別のリクエストが回転させた（または失効した）。
+            throw new McpOAuthException('invalid_grant', 'Refresh token already used');
+        }
+
+        return $this->tokenResponse($access, $refresh, (string) $row['scopes']);
     }
 
     /**
@@ -209,15 +234,37 @@ class McpOAuthService
         $access = $this->randomToken();
         $refresh = $this->randomToken();
 
-        $this->repository->markCodeUsed($codeHash, $now);
-        $this->repository->storeTokens(
-            $codeHash,
-            $this->hash($access),
-            $now->modify('+' . self::ACCESS_TTL_SECONDS . ' seconds'),
-            $this->hash($refresh),
-            $now->modify('+' . self::REFRESH_TTL_SECONDS . ' seconds')
-        );
+        $claimed = $this->repository->transactional(function () use ($codeHash, $now, $access, $refresh): bool {
+            // 条件付き UPDATE。0 行ならすでに他のリクエストが交換している（同時交換の敗者）。
+            if ($this->repository->markCodeUsed($codeHash, $now) !== 1) {
+                return false;
+            }
 
+            $this->repository->storeTokens(
+                $codeHash,
+                $this->hash($access),
+                $now->modify('+' . self::ACCESS_TTL_SECONDS . ' seconds'),
+                $this->hash($refresh),
+                $now->modify('+' . self::REFRESH_TTL_SECONDS . ' seconds')
+            );
+
+            return true;
+        });
+
+        if (!$claimed) {
+            // 再利用はコード漏洩の兆候。発行済みトークンごと失効させる。
+            $this->repository->revoke($codeHash, $now);
+            throw new McpOAuthException('invalid_grant', 'Code already used');
+        }
+
+        return $this->tokenResponse($access, $refresh, $scopes);
+    }
+
+    /**
+     * @return array{access_token: string, refresh_token: string, token_type: string, expires_in: int, scope: string}
+     */
+    private function tokenResponse(string $access, string $refresh, string $scopes): array
+    {
         return [
             'access_token' => $access,
             'refresh_token' => $refresh,

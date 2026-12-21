@@ -256,4 +256,178 @@ SQL;
             42
         );
     }
+
+    // ------------------------------------------------------------------
+    //  原子性（#38）
+    // ------------------------------------------------------------------
+
+    private function serviceWith(McpOAuthRepository $repository): McpOAuthService
+    {
+        return new McpOAuthService($repository, fn (): DateTimeImmutable => $this->now);
+    }
+
+    private function issueCodeOn(McpOAuthService $service, string $scopes = McpOAuthScopes::ORDERS_READ): string
+    {
+        return $service->issueCode(
+            self::CLIENT_ID,
+            self::REDIRECT_URI,
+            $scopes,
+            McpPkce::challenge($this->verifier()),
+            McpPkce::METHOD,
+            self::RESOURCE,
+            42
+        );
+    }
+
+    /**
+     * 同時に同じ認可コードが交換されても、成功するのは片方だけ（条件付き UPDATE の 0 行分岐）。
+     */
+    public function testConcurrentExchangeOfSameCodeSucceedsOnlyOnce(): void
+    {
+        $repository = new StaleReadMcpOAuthRepository($this->connection);
+        $service = $this->serviceWith($repository);
+        $code = $this->issueCodeOn($service);
+
+        // 別のリクエストが「まだ未使用」の行を読んだ時点のスナップショット
+        $repository->staleCodeRow = $repository->findCode(hash('sha256', $code));
+        $this->assertNotNull($repository->staleCodeRow);
+        $this->assertNull($repository->staleCodeRow['code_used_at']);
+
+        // 勝者
+        $tokens = $service->exchangeCode($code, $this->verifier(), self::CLIENT_ID, self::REDIRECT_URI);
+
+        // 敗者: 古い行を見て検証は通るが、条件付き UPDATE が 0 行で負ける
+        $repository->returnStaleCode = true;
+        try {
+            $service->exchangeCode($code, $this->verifier(), self::CLIENT_ID, self::REDIRECT_URI);
+            $this->fail('concurrent exchange must be rejected');
+        } catch (McpOAuthException $e) {
+            $this->assertSame('invalid_grant', $e->getError());
+            $this->assertSame('Code already used', $e->getMessage());
+        }
+
+        // 再利用検知で発行済みトークンも失効する
+        $this->assertNull($service->authenticate($tokens['access_token']));
+    }
+
+    /**
+     * トークン保存に失敗したらコード消費もロールバックされ、同じコードで再試行できる。
+     */
+    public function testCodeConsumptionIsRolledBackWhenTokenStorageFails(): void
+    {
+        $repository = new StaleReadMcpOAuthRepository($this->connection);
+        $service = $this->serviceWith($repository);
+        $code = $this->issueCodeOn($service);
+
+        $repository->failStoreTokens = true;
+        try {
+            $service->exchangeCode($code, $this->verifier(), self::CLIENT_ID, self::REDIRECT_URI);
+            $this->fail('storage failure must propagate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('storeTokens failed', $e->getMessage());
+        }
+
+        $row = $repository->findCode(hash('sha256', $code));
+        $this->assertNull($row['code_used_at'], '失敗時はコードを未使用のまま戻す');
+        $this->assertSame(0, $this->connection->getTransactionNestingLevel());
+
+        // 再試行できる
+        $repository->failStoreTokens = false;
+        $tokens = $service->exchangeCode($code, $this->verifier(), self::CLIENT_ID, self::REDIRECT_URI);
+        $this->assertNotNull($service->authenticate($tokens['access_token']));
+    }
+
+    /**
+     * 同時に同じリフレッシュトークンが使われても、回転に成功するのは 1 件だけ。
+     */
+    public function testConcurrentRefreshRotatesOnlyOnce(): void
+    {
+        $repository = new StaleReadMcpOAuthRepository($this->connection);
+        $service = $this->serviceWith($repository);
+        $tokens = $service->exchangeCode(
+            $this->issueCodeOn($service),
+            $this->verifier(),
+            self::CLIENT_ID,
+            self::REDIRECT_URI
+        );
+
+        $oldRefreshHash = hash('sha256', $tokens['refresh_token']);
+        $repository->staleRefreshRow = $repository->findByRefreshHash($oldRefreshHash);
+        $this->assertNotNull($repository->staleRefreshRow);
+
+        // 勝者
+        $rotated = $service->refresh($tokens['refresh_token'], self::CLIENT_ID);
+        $this->assertNotSame($tokens['refresh_token'], $rotated['refresh_token']);
+
+        // 敗者: 古い行を見て検証は通るが、条件付き UPDATE が 0 行で負ける
+        $repository->returnStaleRefresh = true;
+        try {
+            $service->refresh($tokens['refresh_token'], self::CLIENT_ID);
+            $this->fail('concurrent refresh must be rejected');
+        } catch (McpOAuthException $e) {
+            $this->assertSame('invalid_grant', $e->getError());
+        }
+
+        // 勝者が発行したトークンは有効なまま
+        $auth = $service->authenticate($rotated['access_token']);
+        $this->assertNotNull($auth);
+        $this->assertSame(42, $auth['customer_id']);
+    }
+}
+
+/**
+ * 並行実行を再現するためのテスト用リポジトリ。
+ *
+ * 別リクエストが先に読んだ古い行を返すことで「確認と更新の間に割り込まれた」
+ * 状態を作る（#38）。
+ */
+class StaleReadMcpOAuthRepository extends McpOAuthRepository
+{
+    /** @var array<string, mixed>|null */
+    public ?array $staleCodeRow = null;
+    public bool $returnStaleCode = false;
+
+    /** @var array<string, mixed>|null */
+    public ?array $staleRefreshRow = null;
+    public bool $returnStaleRefresh = false;
+
+    public bool $failStoreTokens = false;
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findCode(string $codeHash): ?array
+    {
+        if ($this->returnStaleCode && $this->staleCodeRow !== null) {
+            return $this->staleCodeRow;
+        }
+
+        return parent::findCode($codeHash);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findByRefreshHash(string $refreshHash): ?array
+    {
+        if ($this->returnStaleRefresh && $this->staleRefreshRow !== null) {
+            return $this->staleRefreshRow;
+        }
+
+        return parent::findByRefreshHash($refreshHash);
+    }
+
+    public function storeTokens(
+        string $codeHash,
+        string $accessHash,
+        DateTimeImmutable $accessExpiresAt,
+        string $refreshHash,
+        DateTimeImmutable $refreshExpiresAt,
+    ): void {
+        if ($this->failStoreTokens) {
+            throw new \RuntimeException('storeTokens failed');
+        }
+
+        parent::storeTokens($codeHash, $accessHash, $accessExpiresAt, $refreshHash, $refreshExpiresAt);
+    }
 }

@@ -133,4 +133,77 @@ SQL;
     {
         $this->assertSame(0, $this->repository->revokeById(999, $this->now()));
     }
+
+    // ------------------------------------------------------------------
+    //  条件付き UPDATE の原子的な消費（#38）
+    // ------------------------------------------------------------------
+
+    public function testMarkCodeUsedOnlyUpdatesAnUnusedCode(): void
+    {
+        $this->insertRow(['code_hash' => 'code-hash-1', 'code_used_at' => null]);
+
+        $this->assertSame(1, $this->repository->markCodeUsed('code-hash-1', $this->now()));
+        $row = $this->repository->findCode('code-hash-1');
+        $this->assertSame('2026-09-10 10:30:00', $row['code_used_at']);
+
+        // すでに使用済みなら 0 行（同時交換の敗者はここで負ける）
+        $this->assertSame(0, $this->repository->markCodeUsed('code-hash-1', $this->now()->modify('+5 seconds')));
+        $row = $this->repository->findCode('code-hash-1');
+        $this->assertSame('2026-09-10 10:30:00', $row['code_used_at'], '使用済みの時刻は上書きしない');
+
+        $this->assertSame(0, $this->repository->markCodeUsed('unknown-hash', $this->now()));
+    }
+
+    public function testRotateRefreshUpdatesOnlyMatchingActiveRow(): void
+    {
+        $this->insertRow(['refresh_hash' => 'old-hash']);
+        $this->insertRow(['refresh_hash' => 'revoked-hash', 'revoked_at' => '2026-09-10 10:00:00']);
+        $this->insertRow(['refresh_hash' => 'expired-hash', 'refresh_expires_at' => '2026-09-01 00:00:00']);
+
+        $args = fn (string $oldHash): array => [
+            $oldHash,
+            'new-access',
+            $this->now()->modify('+1 hour'),
+            'new-refresh',
+            $this->now()->modify('+30 days'),
+            $this->now(),
+        ];
+
+        $this->assertSame(1, $this->repository->rotateRefresh(...$args('old-hash')));
+        $row = $this->repository->findByRefreshHash('old-hash');
+        $this->assertNull($row, '旧 refresh_hash は置き換わっている');
+        $rotated = $this->repository->findByRefreshHash('new-refresh');
+        $this->assertNotNull($rotated);
+        $this->assertSame('new-access', $rotated['access_hash']);
+
+        // 同時ローテーションの敗者：同じ旧ハッシュではもう 0 行
+        $this->assertSame(0, $this->repository->rotateRefresh(...$args('old-hash')));
+        // 失効済み・期限切れは回転できない
+        $this->assertSame(0, $this->repository->rotateRefresh(...$args('revoked-hash')));
+        $this->assertSame(0, $this->repository->rotateRefresh(...$args('expired-hash')));
+    }
+
+    public function testTransactionalCommitsAndRollsBack(): void
+    {
+        $this->insertRow(['code_hash' => 'tx-commit']);
+        $this->insertRow(['code_hash' => 'tx-rollback']);
+
+        $this->repository->transactional(function (): void {
+            $this->repository->markCodeUsed('tx-commit', $this->now());
+        });
+        $this->assertSame('2026-09-10 10:30:00', $this->repository->findCode('tx-commit')['code_used_at']);
+
+        try {
+            $this->repository->transactional(function (): void {
+                $this->repository->markCodeUsed('tx-rollback', $this->now());
+                throw new \RuntimeException('boom');
+            });
+            $this->fail('exception must propagate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
+
+        $this->assertNull($this->repository->findCode('tx-rollback')['code_used_at'], 'ロールバックで未消費に戻る');
+        $this->assertSame(0, $this->connection->getTransactionNestingLevel());
+    }
 }
