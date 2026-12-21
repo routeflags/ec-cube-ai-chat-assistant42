@@ -76,7 +76,7 @@ final class McpAuthorizeValidator
      * 遷移先が確定した後の検証。失敗時はリダイレクト用の文脈を呼び出し元が付ける。
      *
      * @param array<string, mixed>                                   $params
-     * @param array{name: string, redirect_uris: array<int, string>} $client
+     * @param array{name: string, redirect_uris: array<int, string>, registered_at?: string|null, registered_ip_hash?: string|null} $client
      *
      * @throws McpOAuthException
      */
@@ -116,6 +116,9 @@ final class McpAuthorizeValidator
             $state,
             $resource !== '' ? $resource : $expectedResource,
             $issuer,
+            $this->clients->isBuiltIn($clientId),
+            $client['registered_at'] ?? null,
+            $client['registered_ip_hash'] ?? null,
         );
     }
 

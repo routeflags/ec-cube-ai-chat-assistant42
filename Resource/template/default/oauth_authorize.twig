@@ -41,12 +41,27 @@
         .deny { background: #fff; color: #555; border-color: #bbb; }
         .foot { margin-top: 16px; font-size: 13px; color: #777; }
         .foot a { color: #555; }
+        .notice { margin: 16px 0; padding: 12px 16px; border-radius: 4px; font-size: 14px; line-height: 1.7; }
+        .notice-warn { background: #fff8e1; border: 1px solid #e0b400; color: #5d4500; }
+        .notice-danger { background: #fdecea; border: 1px solid #c62828; color: #8b1a13; }
+        .origin { font-size: 18px; margin: 4px 0; word-break: break-all; }
+        .break { word-break: break-all; }
     </style>
 </head>
 <body>
 <div class="wrap">
     <div class="card">
         <h1>外部アプリの接続</h1>
+
+        {# 組み込みの既定クライアント以外は、名前を自称できるため未確認と明示する（#29）。 #}
+        {% if not authorize.clientVerified %}
+            <div class="notice notice-warn">
+                <strong>未確認のアプリです。</strong><br>
+                「{{ authorize.clientName }}」という名前は、このアプリが自分で名乗っているものです。
+                {{ shop_name }} が確認したものではありません。
+            </div>
+        {% endif %}
+
         <p>
             「{{ authorize.clientName }}」が {{ shop_name }} の会員情報にアクセスしようとしています。
             内容を確認して、許可するかどうかを選んでください。
@@ -55,6 +70,28 @@
         {% if app.user %}
             <p>{{ app.user.email }} として接続します。</p>
         {% endif %}
+
+        {# 注文を確定できる権限は、誤って許可したときの影響が大きいので強く出す（#29）。 #}
+        {% if authorize.orderWriteRequested %}
+            <div class="notice notice-danger">
+                <strong>注文を確定できる権限が含まれています。</strong><br>
+                許可すると、このアプリから当店の注文を確定（注文手続きの実行）ができるようになります。
+                身に覚えのないアプリには許可しないでください。
+            </div>
+        {% endif %}
+
+        <h2>接続先（認可コードの送り先）</h2>
+        <p class="origin"><strong>{{ authorize.redirectOrigin }}</strong></p>
+        <p class="muted break">{{ authorize.redirectUri }}</p>
+        <p class="muted">
+            許可すると、認可コードはこの接続先にだけ送られます。
+            {% if authorize.clientRegisteredAt or authorize.clientRegisteredIpHash %}
+                <br>
+                {% if authorize.clientRegisteredAt %}登録日時: {{ authorize.clientRegisteredAt }}{% endif %}
+                {% if authorize.clientRegisteredAt and authorize.clientRegisteredIpHash %} ／ {% endif %}
+                {% if authorize.clientRegisteredIpHash %}登録元 IP ハッシュ: <code>{{ authorize.clientRegisteredIpHash|slice(0, 12) }}…</code>{% endif %}
+            {% endif %}
+        </p>
 
         <h2>要求されている権限</h2>
         <ul>

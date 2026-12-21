@@ -59,6 +59,27 @@ final class McpRedirectUri
     }
 
     /**
+     * リダイレクト URI の origin（scheme + host + 必要なら port）。
+     *
+     * 同意画面に「どこへ認可コードが帰るのか」を必ず表示するために使う（#29）。
+     * 非既定ポートはそのまま付け、省略時は付けない。
+     */
+    public static function origin(string $uri): string
+    {
+        $parts = parse_url($uri);
+        if ($parts === false || !isset($parts['scheme'], $parts['host'])) {
+            return '';
+        }
+
+        $origin = strtolower($parts['scheme']) . '://' . strtolower($parts['host']);
+        if (isset($parts['port'])) {
+            $origin .= ':' . $parts['port'];
+        }
+
+        return $origin;
+    }
+
+    /**
      * redirect_uri にクエリパラメータを追加する。
      *
      * 登録済み URI に既存のクエリがあっても壊さない。空の値は出力しない

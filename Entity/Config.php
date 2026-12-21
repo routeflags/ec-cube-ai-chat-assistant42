@@ -126,6 +126,17 @@ class Config extends \Eccube\Entity\AbstractEntity
     private int $mcp_oauth_cimd_enabled = 1;
 
     /**
+     * 動的クライアント登録（DCR / POST /oauth/register）を許可するか（1 = 許可、0 = 拒否）。
+     *
+     * 既定は後方互換で許可（1）。無効にしても、登録済みのクライアント（DCR で
+     * 既に登録されたもの）とコード内既定クライアント・CIMD（許可時）の解決は
+     * そのまま使える（#29）。
+     *
+     * @ORM\Column(name="mcp_oauth_dcr_enabled", type="smallint", options={"default":1})
+     */
+    private int $mcp_oauth_dcr_enabled = 1;
+
+    /**
      * @ORM\Column(type="datetimetz")
      */
     private ?\DateTimeInterface $create_date = null;
@@ -338,6 +349,21 @@ class Config extends \Eccube\Entity\AbstractEntity
     public function setMcpOAuthCimdEnabled(int $enabled): self
     {
         $this->mcp_oauth_cimd_enabled = $enabled === 1 ? 1 : 0;
+
+        return $this;
+    }
+
+    /**
+     * DCR（動的クライアント登録）の許可設定（1 = 許可、0 = 拒否）。
+     */
+    public function getMcpOAuthDcrEnabled(): int
+    {
+        return $this->mcp_oauth_dcr_enabled;
+    }
+
+    public function setMcpOAuthDcrEnabled(int $enabled): self
+    {
+        $this->mcp_oauth_dcr_enabled = $enabled === 1 ? 1 : 0;
 
         return $this;
     }

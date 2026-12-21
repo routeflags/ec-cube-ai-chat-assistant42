@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Service;
 
 use DateTimeImmutable;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 
 /**
@@ -35,6 +36,10 @@ use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
  * - `client_name` は任意（同意画面の表示用）。100 文字まで
  *
  * 失敗は RFC 7591 3.2.2 の `invalid_redirect_uri` / `invalid_client_metadata` で返す。
+ *
+ * 管理画面の設定 `mcp_oauth_dcr_enabled` が 0（無効）のときは、検証の前に
+ * `invalid_client_metadata` で登録を拒否する（#29）。設定が無い・読めない
+ * 場合は既定（有効）として扱い、従来の動作を維持する。
  */
 final class McpOAuthClientRegistrationService
 {
@@ -51,10 +56,12 @@ final class McpOAuthClientRegistrationService
 
     /**
      * @param callable(): DateTimeImmutable|null $clock テスト用の時刻源
+     * @param ConfigRepository|null               $configRepository DCR の有効/無効設定の読み出し元
      */
     public function __construct(
         private McpOAuthClientRepository $repository,
         ?callable $clock = null,
+        private ?ConfigRepository $configRepository = null,
     ) {
         $this->clock = $clock ?? static fn (): DateTimeImmutable => new DateTimeImmutable();
     }
@@ -63,15 +70,24 @@ final class McpOAuthClientRegistrationService
      * 登録要求を検証し、DB に保存して RFC 7591 3.2.1 の応答を返す。
      *
      * `client_id` は推測不能なランダム値（128 bit）。`client_secret` は発行しない。
+     * 登録元 IP は同意画面での表示用に SHA-256 ハッシュで残す（#29）。
      *
      * @param array<string, mixed> $metadata デコード済みの登録要求
+     * @param string|null          $clientIp 登録要求元の IP（分からなければ null）
      *
      * @return array<string, mixed>
      *
      * @throws McpOAuthRegistrationException
      */
-    public function register(array $metadata): array
+    public function register(array $metadata, ?string $clientIp = null): array
     {
+        if (!$this->isDcrEnabled()) {
+            throw new McpOAuthRegistrationException(
+                McpOAuthRegistrationException::INVALID_CLIENT_METADATA,
+                'Dynamic client registration is disabled'
+            );
+        }
+
         $this->assertTokenEndpointAuthMethod($metadata);
         $redirectUris = $this->redirectUris($metadata);
         $this->assertFixedValues($metadata, 'response_types', self::RESPONSE_TYPES);
@@ -82,7 +98,7 @@ final class McpOAuthClientRegistrationService
         $clientId = self::generateClientId();
         $issuedAt = ($this->clock)();
 
-        $this->repository->insert($clientId, $redirectUris, $clientName, $issuedAt);
+        $this->repository->insert($clientId, $redirectUris, $clientName, $issuedAt, $this->hashIp($clientIp));
 
         $response = [
             'client_id' => $clientId,
@@ -107,6 +123,40 @@ final class McpOAuthClientRegistrationService
     public static function generateClientId(): string
     {
         return 'mcp_' . bin2hex(random_bytes(16));
+    }
+
+    /**
+     * DCR が許可されているか（#29）。
+     *
+     * 設定が無い・読めない場合は既定（有効）として扱う（従来の動作を維持）。
+     * 無効にしても、登録済みのクライアントの解決には影響しない（こちらは
+     * McpOAuthClientRegistry が担う）。
+     */
+    private function isDcrEnabled(): bool
+    {
+        if ($this->configRepository === null) {
+            return true;
+        }
+
+        try {
+            $config = $this->configRepository->get();
+        } catch (\Throwable) {
+            return true;
+        }
+
+        return $config === null || $config->getMcpOAuthDcrEnabled() === 1;
+    }
+
+    /**
+     * 登録元 IP を表示用のハッシュにする（IP そのものは保存しない）。
+     */
+    private function hashIp(?string $clientIp): ?string
+    {
+        if ($clientIp === null || trim($clientIp) === '') {
+            return null;
+        }
+
+        return hash('sha256', trim($clientIp));
     }
 
     /**

@@ -264,4 +264,43 @@ class McpOAuthClientRegistryTest extends TestCase
             $this->assertFalse($e->isRedirectable());
         }
     }
+
+    // ------------------------------------------------------------------
+    //  同意画面の「未確認」表示と登録元情報（#29）
+    // ------------------------------------------------------------------
+
+    public function testOnlyTheBuiltInClientsCountAsVerified(): void
+    {
+        $registry = new McpOAuthClientRegistry(
+            null,
+            $this->repositoryWith(self::DCR_CLIENT_ID, ['https://db.example.com/callback'], 'Claude'),
+            $this->fetcherReturning([
+                'name' => 'CIMD Client',
+                'redirect_uris' => ['https://cimd.example.com/cb'],
+            ])
+        );
+
+        $this->assertTrue($registry->isBuiltIn(self::CLIENT_ID), '組み込み既定クライアントは確認済み');
+        $this->assertFalse($registry->isBuiltIn(self::DCR_CLIENT_ID), 'DCR 登録は自称名なので未確認');
+        $this->assertFalse($registry->isBuiltIn(self::CIMD_CLIENT_ID), 'CIMD も自称名なので未確認');
+        $this->assertFalse($registry->isBuiltIn('mcp_unknown'));
+    }
+
+    public function testRegisteredClientCarriesRegistrationInfoForTheConsentScreen(): void
+    {
+        $hash = str_repeat('a', 64);
+        $repository = $this->createMock(McpOAuthClientRepository::class);
+        $repository->method('find')->willReturn([
+            'client_name' => 'Claude',
+            'redirect_uris' => ['https://db.example.com/callback'],
+            'registered_at' => '2026-12-22 10:00:00',
+            'registered_ip_hash' => $hash,
+        ]);
+        $registry = new McpOAuthClientRegistry(null, $repository);
+
+        $client = $registry->find(self::DCR_CLIENT_ID);
+        $this->assertIsArray($client);
+        $this->assertSame('2026-12-22 10:00:00', $client['registered_at']);
+        $this->assertSame($hash, $client['registered_ip_hash']);
+    }
 }

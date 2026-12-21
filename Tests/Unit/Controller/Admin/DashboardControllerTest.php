@@ -615,6 +615,52 @@ class DashboardControllerTest extends TestCase
         $this->assertSame(0, $config->getMcpOAuthCimdEnabled(), 'チェックを外すと 0');
     }
 
+    /**
+     * DCR の有効/無効を設定画面から保存できる（#29）。
+     */
+    public function testSettingsPostSavesDcrFlag(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects(self::exactly(2))->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_oauth_dcr_enabled' => '1',
+        ]));
+        $this->assertSame(1, $config->getMcpOAuthDcrEnabled());
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', []));
+        $this->assertSame(0, $config->getMcpOAuthDcrEnabled(), 'チェックを外すと 0');
+    }
+
+    /**
+     * DCR と CIMD の設定は互いに独立して保存される（#29 / #34）。
+     */
+    public function testSettingsPostSavesDcrAndCimdIndependently(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_oauth_cimd_enabled' => '1',
+        ]));
+        $this->assertSame(0, $config->getMcpOAuthDcrEnabled(), 'DCR はチェックが無いので 0');
+        $this->assertSame(1, $config->getMcpOAuthCimdEnabled());
+    }
+
     // ================================================================
     //  Entity: getMaskedApiKey
     // ================================================================

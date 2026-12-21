@@ -19,6 +19,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
@@ -40,6 +42,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth_client (
   client_id VARCHAR(255) NOT NULL,
   redirect_uris TEXT NOT NULL,
   client_name VARCHAR(255) NULL,
+  registered_ip_hash VARCHAR(64) NULL,
   created_at VARCHAR(19) NOT NULL,
   UNIQUE (client_id)
 )
@@ -55,12 +58,25 @@ SQL;
         $this->cache = new ArrayAdapter();
     }
 
-    private function controller(): McpOAuthRegisterController
+    private function controller(?ConfigRepository $configRepository = null): McpOAuthRegisterController
     {
         return new McpOAuthRegisterController(
-            new McpOAuthClientRegistrationService(new McpOAuthClientRepository($this->connection)),
+            new McpOAuthClientRegistrationService(
+                new McpOAuthClientRepository($this->connection),
+                null,
+                $configRepository
+            ),
             new RateLimitService($this->cache)
         );
+    }
+
+    private function configRepositoryWithDcr(bool $enabled): ConfigRepository
+    {
+        $config = (new Config())->setMcpOAuthDcrEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return $repository;
     }
 
     /**
@@ -160,6 +176,69 @@ SQL;
             ['redirect_uris' => ['https://client.example.com/callback']],
             '198.51.100.20'
         )->getStatusCode());
+    }
+
+    /**
+     * 管理画面で DCR を無効にすると、登録は既存のエラー形式で拒否される（#29）。
+     */
+    public function testRegistrationIsRejectedWhenDcrIsDisabled(): void
+    {
+        $response = $this->controller($this->configRepositoryWithDcr(false))->register(
+            new Request([], [], [], [], [], ['REMOTE_ADDR' => '203.0.113.10'], (string) json_encode([
+                'redirect_uris' => ['https://client.example.com/callback'],
+            ]))
+        );
+
+        $body = $this->payload($response);
+        $this->assertSame(400, $response->getStatusCode());
+        $this->assertSame('invalid_client_metadata', $body['error']);
+        $this->assertNotSame('', $body['error_description']);
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+        $this->assertSame(0, $this->clientCount(), '無効時は登録しない');
+    }
+
+    public function testRegistrationIsAllowedWhenDcrIsEnabled(): void
+    {
+        $response = $this->controller($this->configRepositoryWithDcr(true))->register(
+            new Request([], [], [], [], [], ['REMOTE_ADDR' => '203.0.113.10'], (string) json_encode([
+                'redirect_uris' => ['https://client.example.com/callback'],
+            ]))
+        );
+
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertSame(1, $this->clientCount());
+    }
+
+    /**
+     * 設定行がまだ無い（既存環境）場合は既定の有効として扱う。
+     */
+    public function testRegistrationIsAllowedWhenConfigRowIsMissing(): void
+    {
+        $configRepository = $this->createMock(ConfigRepository::class);
+        $configRepository->method('get')->willReturn(null);
+
+        $response = $this->controller($configRepository)->register(
+            new Request([], [], [], [], [], ['REMOTE_ADDR' => '203.0.113.10'], (string) json_encode([
+                'redirect_uris' => ['https://client.example.com/callback'],
+            ]))
+        );
+
+        $this->assertSame(201, $response->getStatusCode());
+    }
+
+    /**
+     * 登録元 IP は平文で残さず SHA-256 ハッシュで保存する（#29）。
+     */
+    public function testRegistrationStoresHashedClientIp(): void
+    {
+        $response = $this->post(['redirect_uris' => ['https://client.example.com/callback']], '203.0.113.10');
+        $this->assertSame(201, $response->getStatusCode());
+
+        $row = $this->connection->fetchAssociative(
+            'SELECT registered_ip_hash FROM plg_ai_chat_assistant_mcp_oauth_client'
+        );
+        $this->assertIsArray($row);
+        $this->assertSame(hash('sha256', '203.0.113.10'), $row['registered_ip_hash']);
     }
 
     private function clientCount(): int

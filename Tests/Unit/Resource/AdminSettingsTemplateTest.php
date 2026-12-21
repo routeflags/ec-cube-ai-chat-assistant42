@@ -111,6 +111,13 @@ class AdminSettingsTemplateTest extends TestCase
         $this->assertStringContainsString('getMcpOAuthCimdEnabled()', $this->content);
     }
 
+    public function testDcrToggleIsPresent(): void
+    {
+        // DCR（動的クライアント登録）の許可設定（#29）。既定は有効（1）。
+        $this->assertStringContainsString('name="mcp_oauth_dcr_enabled"', $this->content);
+        $this->assertStringContainsString('getMcpOAuthDcrEnabled()', $this->content);
+    }
+
     public function testGeneratorDoesNotAutoSaveOrLeakToken(): void
     {
         $this->assertStringContainsString("generateButton.addEventListener('click'", $this->content);

@@ -19,6 +19,8 @@ use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry;
@@ -39,6 +41,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth_client (
   client_id VARCHAR(255) NOT NULL,
   redirect_uris TEXT NOT NULL,
   client_name VARCHAR(255) NULL,
+  registered_ip_hash VARCHAR(64) NULL,
   created_at VARCHAR(19) NOT NULL,
   UNIQUE (client_id)
 )
@@ -308,6 +311,88 @@ SQL;
 
         $this->assertTrue($registry->isRedirectUriRegistered($clientId, 'https://client.example.com/callback'));
         $this->assertFalse($registry->isRedirectUriRegistered($clientId, 'https://client.example.com/callback/evil'));
+    }
+
+    /**
+     * 登録元 IP はハッシュで残し、同意画面向けにレジストリから見える（#29）。
+     */
+    public function testRegisteredIpIsHashedAndExposedToTheRegistry(): void
+    {
+        $response = $this->service->register($this->metadata(), '203.0.113.10');
+
+        $row = $this->connection->fetchAssociative(
+            'SELECT registered_ip_hash FROM plg_ai_chat_assistant_mcp_oauth_client WHERE client_id = ?',
+            [$response['client_id']]
+        );
+        $this->assertIsArray($row);
+        $expected = hash('sha256', '203.0.113.10');
+        $this->assertSame($expected, $row['registered_ip_hash']);
+        $this->assertStringNotContainsString('203.0.113.10', (string) $row['registered_ip_hash'], 'IP は平文で保存しない');
+
+        $registry = new McpOAuthClientRegistry(null, new McpOAuthClientRepository($this->connection));
+        $client = $registry->find($response['client_id']);
+        $this->assertIsArray($client);
+        $this->assertSame('2026-09-11 10:00:00', $client['registered_at']);
+        $this->assertSame($expected, $client['registered_ip_hash']);
+    }
+
+    public function testRegisteredIpHashIsNullWhenNoIpIsGiven(): void
+    {
+        $response = $this->service->register($this->metadata());
+
+        $hash = $this->connection->fetchOne(
+            'SELECT registered_ip_hash FROM plg_ai_chat_assistant_mcp_oauth_client WHERE client_id = ?',
+            [$response['client_id']]
+        );
+        $this->assertNull($hash);
+    }
+
+    private function serviceWithDcrFlag(?int $enabled): McpOAuthClientRegistrationService
+    {
+        $configRepository = $this->createMock(ConfigRepository::class);
+        $config = $enabled === null ? null : (new Config())->setMcpOAuthDcrEnabled($enabled);
+        $configRepository->method('get')->willReturn($config);
+
+        return new McpOAuthClientRegistrationService(
+            new McpOAuthClientRepository($this->connection),
+            fn (): DateTimeImmutable => $this->now,
+            $configRepository
+        );
+    }
+
+    /**
+     * 管理画面で DCR を無効にすると、検証の前段で登録を拒否する（#29）。
+     */
+    public function testRegistrationIsRejectedWhenDcrIsDisabled(): void
+    {
+        try {
+            $this->serviceWithDcrFlag(0)->register($this->metadata());
+            $this->fail('McpOAuthRegistrationException が投げられませんでした');
+        } catch (McpOAuthRegistrationException $e) {
+            $this->assertSame(McpOAuthRegistrationException::INVALID_CLIENT_METADATA, $e->getError());
+            $this->assertNotSame('', $e->getErrorDescription());
+        }
+
+        $this->assertSame(0, $this->clientCount(), '無効時は登録しない');
+    }
+
+    /**
+     * DCR の既定は有効（1）。設定行が無い（既存環境）場合も従来どおり登録できる。
+     */
+    public function testRegistrationIsAllowedWhenDcrIsEnabledOrDefault(): void
+    {
+        $enabled = $this->serviceWithDcrFlag(1)->register($this->metadata());
+        $this->assertMatchesRegularExpression('/^mcp_[0-9a-f]{32}$/', $enabled['client_id']);
+
+        $default = $this->serviceWithDcrFlag(null)->register($this->metadata());
+        $this->assertMatchesRegularExpression('/^mcp_[0-9a-f]{32}$/', $default['client_id']);
+
+        $this->assertSame(2, $this->clientCount());
+    }
+
+    public function testDcrFlagDefaultsToEnabledOnConfigEntity(): void
+    {
+        $this->assertSame(1, (new Config())->getMcpOAuthDcrEnabled());
     }
 
     private function clientCount(): int

@@ -58,7 +58,7 @@ class McpOAuthRegisterController
         }
 
         try {
-            $response = $this->registrationService->register($metadata);
+            $response = $this->registrationService->register($metadata, $request->getClientIp());
         } catch (McpOAuthRegistrationException $e) {
             return $this->errorResponse($e);
         }

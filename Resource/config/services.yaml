@@ -109,9 +109,11 @@ services:
             $logger: '@logger'
             $dnsResolver: '@Plugin\AiChatAssistant42\Service\DnsResolverInterface'
 
+    # $configRepository は DCR の有効/無効設定（mcp_oauth_dcr_enabled）の読み出しに使う（#29）。
     Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService:
         arguments:
-            - '@Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository'
+            $repository: '@Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository'
+            $configRepository: '@Plugin\AiChatAssistant42\Repository\ConfigRepository'
 
     Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController:
         public: true

@@ -21,6 +21,7 @@ use Eccube\Entity\Customer;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
+use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry;
@@ -86,8 +87,12 @@ SQL;
         );
     }
 
-    private function controller(bool $loggedIn, ?RateLimitService $rateLimit = null, ?McpAuditRepository $audit = null): HarnessAuthorizeController
-    {
+    private function controller(
+        bool $loggedIn,
+        ?RateLimitService $rateLimit = null,
+        ?McpAuditRepository $audit = null,
+        ?McpAuthorizeValidator $validator = null,
+    ): HarnessAuthorizeController {
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getShopName')->willReturn('テストストア');
         $shopContext->method('buildAbsolutePath')->willReturn(self::RESOURCE);
@@ -95,7 +100,7 @@ SQL;
 
         return new HarnessAuthorizeController(
             $this->oauthService,
-            new McpAuthorizeValidator(new McpOAuthClientRegistry()),
+            $validator ?? new McpAuthorizeValidator(new McpOAuthClientRegistry()),
             $shopContext,
             $rateLimit ?? new RateLimitService(new ArrayAdapter()),
             $loggedIn ? (new Customer()) : null,
@@ -223,6 +228,63 @@ SQL;
         $this->assertSame('注文履歴の参照', $parameters['scopes'][0]['label']);
         $this->assertSame(self::CLIENT_ID, $parameters['params']['client_id']);
         $this->assertSame('state-abc', $parameters['params']['state']);
+    }
+
+    /**
+     * 同意画面に出す接続先 origin と確認済み判定（#29）。
+     *
+     * 組み込みの既定クライアント（ChatGPT）は確認済みで、「未確認のアプリ」の
+     * 警告は出さない。要求 scope に orders.write が無ければ注文確定の注意も
+     * 出さない。
+     */
+    public function testConsentScreenShowsOriginAndBuiltInClientIsVerified(): void
+    {
+        $controller = $this->controller(true);
+
+        $response = $controller->authorize($this->getRequest($this->params()));
+        $this->assertSame(200, $response->getStatusCode());
+
+        $authorize = $controller->renderedParameters()['authorize'];
+        $this->assertTrue($authorize->isClientVerified());
+        $this->assertSame('https://chatgpt.com', $authorize->getRedirectOrigin());
+        $this->assertSame(self::REDIRECT_URI, $authorize->getRedirectUri());
+        $this->assertFalse($authorize->isOrderWriteRequested());
+        $this->assertNull($authorize->getClientRegisteredAt());
+        $this->assertNull($authorize->getClientRegisteredIpHash());
+    }
+
+    /**
+     * DCR で登録されたクライアントは「未確認のアプリ」扱いで、登録元情報と
+     * orders.write の注意を同意画面の変数に載せる（#29）。
+     */
+    public function testConsentScreenFlagsRegisteredClientAsUnverified(): void
+    {
+        $clientId = 'mcp_0123456789abcdef0123456789abcdef';
+        $redirectUri = 'https://client.example.com/callback';
+        $hash = str_repeat('c', 64);
+        $repository = $this->createMock(McpOAuthClientRepository::class);
+        $repository->method('find')->willReturn([
+            'client_name' => 'ChatGPT',
+            'redirect_uris' => [$redirectUri],
+            'registered_at' => '2026-12-22 10:00:00',
+            'registered_ip_hash' => $hash,
+        ]);
+        $validator = new McpAuthorizeValidator(new McpOAuthClientRegistry(null, $repository));
+        $controller = $this->controller(true, null, null, $validator);
+
+        $response = $controller->authorize($this->getRequest($this->params([
+            'client_id' => $clientId,
+            'redirect_uri' => $redirectUri,
+            'scope' => McpOAuthScopes::ORDERS_READ . ' ' . McpOAuthScopes::ORDERS_WRITE,
+        ])));
+        $this->assertSame(200, $response->getStatusCode());
+
+        $authorize = $controller->renderedParameters()['authorize'];
+        $this->assertFalse($authorize->isClientVerified());
+        $this->assertSame('https://client.example.com', $authorize->getRedirectOrigin());
+        $this->assertSame('2026-12-22 10:00:00', $authorize->getClientRegisteredAt());
+        $this->assertSame($hash, $authorize->getClientRegisteredIpHash());
+        $this->assertTrue($authorize->isOrderWriteRequested());
     }
 
     public function testUnauthenticatedGetRedirectsToLoginWithReturnUrl(): void

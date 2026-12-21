@@ -171,6 +171,13 @@
           </div>
           <div class="form-group">
             <div class="form-check">
+              <input class="form-check-input" type="checkbox" name="mcp_oauth_dcr_enabled" id="mcp_oauth_dcr_enabled" value="1"{% if config and config.getMcpOAuthDcrEnabled() %} checked{% endif %}>
+              <label class="form-check-label" for="mcp_oauth_dcr_enabled">動的クライアント登録（DCR: <code>/oauth/register</code>）を許可する</label>
+            </div>
+            <small class="text-muted">チェックを外すと、新しいアプリの登録（<code>POST /ai-chat-assistant/oauth/register</code>）を拒否します。すでに登録済みのアプリと組み込みクライアントの接続はそのまま使えます。</small>
+          </div>
+          <div class="form-group">
+            <div class="form-check">
               <input class="form-check-input" type="checkbox" name="mcp_oauth_cimd_enabled" id="mcp_oauth_cimd_enabled" value="1"{% if config and config.getMcpOAuthCimdEnabled() %} checked{% endif %}>
               <label class="form-check-label" for="mcp_oauth_cimd_enabled">CIMD（クライアントメタデータ文書 URL）によるクライアント登録を許可する</label>
             </div>

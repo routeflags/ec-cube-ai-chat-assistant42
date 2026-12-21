@@ -38,12 +38,14 @@ class McpOAuthClientRepository
 
     /**
      * @param array<int, string> $redirectUris
+     * @param string|null        $registeredIpHash 登録元 IP の SHA-256（64 桁）。分からなければ null
      */
     public function insert(
         string $clientId,
         array $redirectUris,
         ?string $clientName,
         DateTimeImmutable $createdAt,
+        ?string $registeredIpHash = null,
     ): void {
         $this->connection->insert(self::TABLE, [
             'client_id' => $clientId,
@@ -52,6 +54,7 @@ class McpOAuthClientRepository
                 JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
             ),
             'client_name' => $clientName,
+            'registered_ip_hash' => $registeredIpHash,
             'created_at' => $createdAt->format('Y-m-d H:i:s'),
         ]);
     }
@@ -59,12 +62,20 @@ class McpOAuthClientRepository
     /**
      * client_id で 1 件取得する。未登録なら null。
      *
-     * @return array{client_name: string|null, redirect_uris: array<int, string>}|null
+     * `registered_at` と `registered_ip_hash` は同意画面での登録元表示に使う
+     * （#29）。既存の登録行は NULL になりうる。
+     *
+     * @return array{
+     *     client_name: string|null,
+     *     redirect_uris: array<int, string>,
+     *     registered_at: string|null,
+     *     registered_ip_hash: string|null
+     * }|null
      */
     public function find(string $clientId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT client_name, redirect_uris FROM ' . self::TABLE . ' WHERE client_id = ?',
+            'SELECT client_name, redirect_uris, created_at, registered_ip_hash FROM ' . self::TABLE . ' WHERE client_id = ?',
             [$clientId]
         );
 
@@ -85,10 +96,14 @@ class McpOAuthClientRepository
         }
 
         $clientName = $row['client_name'] ?? null;
+        $registeredAt = $row['created_at'] ?? null;
+        $registeredIpHash = $row['registered_ip_hash'] ?? null;
 
         return [
             'client_name' => is_string($clientName) && $clientName !== '' ? $clientName : null,
             'redirect_uris' => $redirectUris,
+            'registered_at' => is_string($registeredAt) && $registeredAt !== '' ? $registeredAt : null,
+            'registered_ip_hash' => is_string($registeredIpHash) && $registeredIpHash !== '' ? $registeredIpHash : null,
         ];
     }
 }

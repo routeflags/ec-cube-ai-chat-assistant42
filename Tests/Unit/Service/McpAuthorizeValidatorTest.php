@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Tests\Unit\Service;
 
 use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry;
 use Plugin\AiChatAssistant42\Service\McpOAuthException;
@@ -293,5 +294,60 @@ class McpAuthorizeValidatorTest extends TestCase
         $this->assertSame($request->getState(), $roundTripped->getState());
         $this->assertSame($request->getResource(), $roundTripped->getResource());
         $this->assertSame($request->getCodeChallenge(), $roundTripped->getCodeChallenge());
+    }
+
+    // ------------------------------------------------------------------
+    //  同意画面向けの表示情報（#29）
+    // ------------------------------------------------------------------
+
+    public function testBuiltInClientIsVerifiedAndOriginComesFromTheRedirectUri(): void
+    {
+        $request = $this->validator->validate($this->params(), self::RESOURCE);
+
+        $this->assertTrue($request->isClientVerified());
+        $this->assertSame('https://chatgpt.com', $request->getRedirectOrigin());
+        $this->assertFalse($request->isOrderWriteRequested());
+        $this->assertNull($request->getClientRegisteredAt());
+        $this->assertNull($request->getClientRegisteredIpHash());
+    }
+
+    public function testOrdersWriteScopeIsFlaggedForTheConsentWarning(): void
+    {
+        $request = $this->validator->validate($this->params([
+            'scope' => McpOAuthScopes::ORDERS_READ . ' ' . McpOAuthScopes::ORDERS_WRITE,
+        ]), self::RESOURCE);
+
+        $this->assertTrue($request->isOrderWriteRequested());
+    }
+
+    /**
+     * DCR のクライアントは名前を自称できるので未確認。登録元情報を持たせる。
+     * origin は実際に使う redirect_uri（1 本）から計算し、ポートも保つ。
+     */
+    public function testDcrClientIsUnverifiedAndCarriesRegistrationInfo(): void
+    {
+        $clientId = 'mcp_0123456789abcdef0123456789abcdef';
+        $redirectUri = 'https://client.example.com:8443/callback?tenant=1';
+        $hash = str_repeat('b', 64);
+        $repository = $this->createMock(McpOAuthClientRepository::class);
+        $repository->method('find')->willReturn([
+            'client_name' => 'ChatGPT',
+            'redirect_uris' => [$redirectUri, 'https://other.example.com/callback'],
+            'registered_at' => '2026-12-22 10:00:00',
+            'registered_ip_hash' => $hash,
+        ]);
+        $validator = new McpAuthorizeValidator(new McpOAuthClientRegistry(null, $repository));
+
+        $request = $validator->validate($this->params([
+            'client_id' => $clientId,
+            'redirect_uri' => $redirectUri,
+            'scope' => McpOAuthScopes::ORDERS_WRITE,
+        ]), self::RESOURCE);
+
+        $this->assertFalse($request->isClientVerified());
+        $this->assertSame('https://client.example.com:8443', $request->getRedirectOrigin());
+        $this->assertSame('2026-12-22 10:00:00', $request->getClientRegisteredAt());
+        $this->assertSame($hash, $request->getClientRegisteredIpHash());
+        $this->assertTrue($request->isOrderWriteRequested());
     }
 }

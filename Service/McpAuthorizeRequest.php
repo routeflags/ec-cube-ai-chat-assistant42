@@ -26,6 +26,9 @@ final class McpAuthorizeRequest
 {
     /**
      * @param array<int, string> $scopes
+     * @param bool               $clientVerified 組み込みの既定クライアント（当店が確認済み）か（#29）
+     * @param string|null        $clientRegisteredAt DCR での登録日時（Y-m-d H:i:s）
+     * @param string|null        $clientRegisteredIpHash DCR 登録元 IP の SHA-256
      */
     public function __construct(
         private string $clientId,
@@ -36,6 +39,9 @@ final class McpAuthorizeRequest
         private string $state,
         private string $resource,
         private string $issuer = '',
+        private bool $clientVerified = false,
+        private ?string $clientRegisteredAt = null,
+        private ?string $clientRegisteredIpHash = null,
     ) {
     }
 
@@ -46,10 +52,58 @@ final class McpAuthorizeRequest
 
     /**
      * 同意画面に出す接続元の表示名（例: ChatGPT）。
+     *
+     * DCR / CIMD のクライアントでは自称名なので、そのまま信じない
+     * （{@see McpAuthorizeRequest::isClientVerified()} で確認済みかを見る）。
      */
     public function getClientName(): string
     {
         return $this->clientName;
+    }
+
+    /**
+     * 当店が確認済みの組み込み既定クライアントか（#29）。
+     *
+     * false のクライアント（DCR 登録 / CIMD）は、名前を自称できるため同意画面で
+     * 「未確認のアプリ」と明示する。
+     */
+    public function isClientVerified(): bool
+    {
+        return $this->clientVerified;
+    }
+
+    /**
+     * 同意画面に必ず出す接続先 origin（scheme + host + 必要なら port）。
+     *
+     * 実際に認可コードを返す redirect_uri（1 本）から計算する（#29）。
+     */
+    public function getRedirectOrigin(): string
+    {
+        return McpRedirectUri::origin($this->redirectUri);
+    }
+
+    /**
+     * DCR での登録日時。登録済みクライアント以外は null。
+     */
+    public function getClientRegisteredAt(): ?string
+    {
+        return $this->clientRegisteredAt;
+    }
+
+    /**
+     * DCR 登録元 IP の SHA-256。登録済みクライアント以外は null。
+     */
+    public function getClientRegisteredIpHash(): ?string
+    {
+        return $this->clientRegisteredIpHash;
+    }
+
+    /**
+     * 注文を確定できる権限（orders.write）を要求しているか（#29）。
+     */
+    public function isOrderWriteRequested(): bool
+    {
+        return in_array(McpOAuthScopes::ORDERS_WRITE, $this->scopes, true);
     }
 
     public function getRedirectUri(): string

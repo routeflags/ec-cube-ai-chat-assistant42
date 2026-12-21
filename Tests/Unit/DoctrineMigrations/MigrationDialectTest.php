@@ -54,7 +54,7 @@ class MigrationDialectTest extends TestCase
 
     public function testAllMigrationsAreFound(): void
     {
-        $this->assertCount(16, $this->migrationSources());
+        $this->assertCount(18, $this->migrationSources());
     }
 
     public function testEveryMigrationBuildsDdlThroughPlatformDdl(): void

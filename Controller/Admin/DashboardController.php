@@ -760,6 +760,11 @@ class DashboardController extends AbstractController
         // CIMD（client_id が https URL のクライアント）の取得を許可するか（#34）。
         // チェックボックスなので、外れていれば 0（拒否）。
         $config->setMcpOAuthCimdEnabled($request->request->has('mcp_oauth_cimd_enabled') ? 1 : 0);
+
+        // DCR（POST /oauth/register での新規クライアント登録）を許可するか（#29）。
+        // チェックボックスなので、外れていれば 0（拒否）。登録済みクライアントと
+        // 既定クライアントの利用はこの設定に影響されない。
+        $config->setMcpOAuthDcrEnabled($request->request->has('mcp_oauth_dcr_enabled') ? 1 : 0);
     }
 
     /**

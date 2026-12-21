@@ -55,7 +55,7 @@ sequenceDiagram
 | GET | `/ai-chat-assistant/oauth/authorize` | 会員ログイン必須 | 同意画面（Twig）またはエラーリダイレクト | 実装済み |
 | POST | `/ai-chat-assistant/oauth/authorize` | 会員ログイン + CSRF | `redirect_uri?code=...&state=...` | 実装済み（`iss` は未付与 — 11.1） |
 | POST | `/ai-chat-assistant/oauth/token` | クライアント認証（PKCE） | `access_token`, `token_type`, `expires_in`, `refresh_token`, `scope` | 実装済み |
-| POST | `/ai-chat-assistant/oauth/register` | 公開（DCR） | `client_id`（CIMD 非対応クライアント用） | 実装済み（RFC 7591） |
+| POST | `/ai-chat-assistant/oauth/register` | 公開（DCR） | `client_id`（CIMD 非対応クライアント用） | 実装済み（RFC 7591。管理画面の設定 `mcp_oauth_dcr_enabled` で無効化可） |
 | POST | `/ai-chat-assistant/oauth/revoke` | クライアント | 204 | 実装済み |
 
 パスを `/ai-chat-assistant/` 下に置くのは、EC-CUBE 本体や他プラグインのルートと衝突しないため。メタデータだけは `.well-known` に固定。
@@ -120,6 +120,8 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 11. 同意画面・エラー画面の応答には `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付ける（iframe に重ねた誤クリック対策。#37）。
 12. 管理画面の接続トークンは AES-256-GCM（`ApiKeyEncryptor`）で暗号化して保存し、復号できない値は不一致として 401 にする（暗号文をトークンとして比較しない）。既存の平文保存トークンは後方互換で認証できる（#32）。
 13. ベース URL は環境変数 `AI_CHAT_BASE_URL` → Symfony の router context → 空の順で解決し、リクエストの Host ヘッダを直接読まない（issuer / resource / `resource_metadata` / 通知メールのリンク用。#33）。ただしリクエスト時の router context は `RouterListener` が Host から埋めるため、**偽の Host 対策を確実にするには `AI_CHAT_BASE_URL` の設定か `framework.trusted_hosts` による許可 Host の固定が必要（両方推奨）**。`X-Forwarded-Proto` の直接補正はせず、TLS 終端プロキシの https 判定は `framework.trusted_proxies` / `trusted_headers` に委ねる。運用の詳細は `ADMIN_MANUAL.md` 付録D。
+14. 同意画面はリダイレクト先の **origin（scheme + host + 必要ならポート）を必ず表示** し、実際に使う 1 本の redirect_uri から計算する。`client_name` は自称として扱い、コード内の組み込み既定クライアント以外（DCR 登録・CIMD）には **「未確認のアプリ」** と明示する。DCR 登録クライアントには登録日時と登録元 IP の SHA-256（先頭 12 桁だけ表示）も出す。`orders.write` を含む要求では「注文を確定できる権限」の強い注意を表示する（#29）。
+15. DCR（`POST /oauth/register`）は管理画面の設定 `mcp_oauth_dcr_enabled`（既定 1 = 有効、後方互換）で無効化できる。無効時は登録せず `invalid_client_metadata` を返す。CIMD は `mcp_oauth_cimd_enabled` で別に切り替えられる。どちらを無効にしても、組み込み既定クライアントと既存の登録済みクライアントの解決は変わらない（#29 / #34）。
 
 ---
 
@@ -227,10 +229,12 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | OAuth トークンの `resource` 束縛 | 発行時の `resource` が `<店舗>/mcp` と一致しないトークンは 401（末尾 `/` の差のみ許容、比較は `hash_equals`） | 他店の URL を持つトークンを通さない |
 | `iss`（RFC 9207） | 認可応答（成功・エラーとも）に `iss=<店舗のベース URL>` を付ける | 複数の認可サーバーを扱うクライアントの mix-up 対策 |
 | 監査ログ | `plg_ai_chat_assistant_mcp_audit` に `oauth.authorize.approve` / `.deny` / `oauth.authorize`（失敗）/ `oauth.token.<grant>` / `oauth.revoke` を記録。IP は SHA-256 でハッシュ化 | 既存のツール監査と同じテーブル・同じ扱いに揃える。記録失敗は応答に影響させない |
+| 同意画面の「未確認」表示 | 組み込み既定クライアントだけを確認済みとし、DCR / CIMD は「未確認のアプリ」と明示。redirect_uri の origin を必ず表示し、DCR は登録日時と登録元 IP の SHA-256（先頭 12 桁）を出す | `client_name` は自称できるため、名前だけを見せると正規アプリを装える（#29）。IP は平文で保存しない |
+| DCR の無効化設定 | `mcp_oauth_dcr_enabled`（既定 1 = 有効）。無効時は `invalid_client_metadata` で拒否し、登録行を作らない。CIMD は `mcp_oauth_cimd_enabled` のまま | 後方互換のため既定は有効。DCR は未認証で書き込める入口なので、店舗側で閉じられるようにする（#29） |
 | 失効 UI | 設定画面に「接続中のアプリ」（接続元・会員メール・scope・接続日時・有効期限）を出し、POST で `revokeById()` | 会員が同意を撤回できないと運用できない。代理店・店舗側からの解除も同じ画面で行える |
 | プラグインマイグレーションの実行 | `PluginManager::install` / `update` / `enable` から `AbstractPluginManager::migration()` を呼ぶ | EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を**呼ばない**。エンティティを持たないテーブル（今回の `mcp_oauth` など）は schema-update でも作られない |
 
-未対応（今回のスコープ外）: CIMD の DNS 解決後の IP 検証（SSRF。ホスト名ベースの拒否とリダイレクト不追従までは実装）、レート制限カウンタのアトミック化。
+未対応（今回のスコープ外）: レート制限カウンタのアトミック化。
 
 ### 11.2 ログイン誘導の実装（EC-CUBE 4.2 の実装に合わせた方式）
 

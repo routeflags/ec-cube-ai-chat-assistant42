@@ -96,7 +96,21 @@ final class McpOAuthClientRegistry
     }
 
     /**
+     * コード内の組み込み既定クライアントか（同意画面の「確認済み」判定、#29）。
+     *
+     * DCR で登録されたクライアントや CIMD のクライアントは、名前を自称できる
+     * ため「未確認」として扱う。
+     */
+    public function isBuiltIn(string $clientId): bool
+    {
+        return isset($this->clients[$clientId]);
+    }
+
+    /**
      * 正本の優先順位（コード内既定 → DCR → CIMD）。判定はここだけ。
+     *
+     * DCR の登録済みクライアントには、同意画面での登録元表示に使う
+     * `registered_at` と `registered_ip_hash` を付ける（#29）。
      *
      * @return array{name: string, redirect_uris: array<int, string>}|null
      */
@@ -111,6 +125,8 @@ final class McpOAuthClientRegistry
             return [
                 'name' => $registered['client_name'] ?? self::FALLBACK_NAME,
                 'redirect_uris' => $registered['redirect_uris'],
+                'registered_at' => $registered['registered_at'] ?? null,
+                'registered_ip_hash' => $registered['registered_ip_hash'] ?? null,
             ];
         }
 

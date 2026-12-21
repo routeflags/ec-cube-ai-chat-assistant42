@@ -148,6 +148,7 @@ class ServiceWiringTest extends TestCase
         $services = $this->loadAllServices();
         $ids = [
             'Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry',
+            'Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService',
             'Plugin\AiChatAssistant42\Service\McpClientMetadataDocumentFetcher',
         ];
 
