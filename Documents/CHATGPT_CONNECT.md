@@ -90,7 +90,7 @@ https://<店舗ドメイン>/.well-known/mcp.json
 | 接続できるが「ツールが利用可能になっていない」 | OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を `Content-Type: application/octet-stream` で送るため、古い版では `POST /mcp` が 415 を返し `tools/list` を取れない | 1.3.2 以降に更新する（`application/octet-stream` を JSON として受け付ける） |
 | 接続できるがツールが出ない | プロトコルバージョンの不一致 | 1.1.3 以降に更新する（要求値の交渉に対応） |
 | 429 が頻発する | レート制限は未認証は IP 単位、OAuth は会員単位（既定 120 req/min、`get_stock` 60、`prepare_order` 20、`place_order` 5） | 利用が少ない店舗では通常起きない。頻発する場合は共有 IP の範囲（プロキシ設定）や同一会員の連打を確認する |
-| 商品 URL が `https://www.example.com/...` になる | 店舗の URL が正しく取得できていない | `framework.trusted_proxies` を設定する（`Documents/LOCAL_VERIFICATION.md` のプロキシ節） |
+| 商品 URL が `https://www.example.com/...` になる、OAuth のメタデータが偽のホストを指す | 店舗の URL が正しく取得できていない | 環境変数 `AI_CHAT_BASE_URL` に正規 URL（例: `https://shop.example.com`）を設定する（未設定時は Symfony の router context を使う。リクエストの Host ヘッダは使わない）。あわせて `framework.trusted_proxies` を設定する（`Documents/LOCAL_VERIFICATION.md` のプロキシ節） |
 | 価格が税込で案内される | EC-CUBE の `price02` は税抜保存 | 仕様。ツール説明にも税抜と明記済み |
 
 ---

@@ -314,6 +314,54 @@ SQL;
     }
 
     // ------------------------------------------------------------------
+    //  Host ヘッダに依存しないベース URL（#33）
+    // ------------------------------------------------------------------
+
+    public function testUnauthorizedChallengeUsesBaseUrlNotForgedHost(): void
+    {
+        $controller = $this->makeController();
+        $request = Request::create(
+            'https://evil.example/mcp',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer nope'],
+            (string) json_encode($this->initialize())
+        );
+
+        $response = $controller->handle($request);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $challenge = (string) $response->headers->get('WWW-Authenticate');
+        $this->assertStringContainsString(
+            self::BASE_URL . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP,
+            $challenge
+        );
+        $this->assertStringNotContainsString('evil.example', $challenge);
+    }
+
+    public function testWellKnownUsesBaseUrlNotForgedHost(): void
+    {
+        $controller = $this->makeController();
+        $request = Request::create(
+            'https://evil.example/.well-known/mcp.json',
+            'GET',
+            [],
+            [],
+            [],
+            ['REMOTE_ADDR' => '203.0.113.11']
+        );
+
+        $response = $controller->wellKnown($request);
+        $body = json_decode((string) $response->getContent(), true);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(self::BASE_URL . '/mcp', $body['transport']['url']);
+        $this->assertStringNotContainsString('evil.example', (string) $response->getContent());
+    }
+
+    // ------------------------------------------------------------------
     //  静的トークン（従来動作）
     // ------------------------------------------------------------------
 

@@ -94,6 +94,38 @@ class McpOAuthMetadataControllerTest extends TestCase
         $this->assertStringContainsString('max-age=300', (string) $response->headers->get('Cache-Control'));
     }
 
+    /**
+     * 偽の Host ヘッダを付けたリクエストでも、issuer / resource は正規のベース URL になる（#33）。
+     */
+    public function testMetadataIgnoresForgedHostHeader(): void
+    {
+        $baseInfo = new \Eccube\Entity\BaseInfo();
+        $baseInfo->setShopName('テストストア');
+        $baseInfoRepository = $this->createMock(\Eccube\Repository\BaseInfoRepository::class);
+        $baseInfoRepository->method('get')->willReturn($baseInfo);
+
+        $urlGenerator = $this->createMock(\Symfony\Component\Routing\Generator\UrlGeneratorInterface::class);
+        $urlGenerator->method('getContext')->willReturn(
+            new \Symfony\Component\Routing\RequestContext('', 'GET', 'evil.example', 'https')
+        );
+
+        $requestStack = new \Symfony\Component\HttpFoundation\RequestStack();
+        $requestStack->push(\Symfony\Component\HttpFoundation\Request::create('https://evil.example/.well-known/oauth-authorization-server', 'GET'));
+
+        // 正規 URL を明示設定しておく（本番で推奨する設定）
+        $shopContext = new ShopContextService($baseInfoRepository, $requestStack, $urlGenerator, 'https://shop.example.com');
+        $controller = new McpOAuthMetadataController($shopContext);
+
+        $server = json_decode((string) $controller->authorizationServer()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $resource = json_decode((string) $controller->protectedResource()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertSame('https://shop.example.com', $server['issuer']);
+        $this->assertStringStartsWith('https://shop.example.com/ai-chat-assistant/oauth/', $server['token_endpoint']);
+        $this->assertSame('https://shop.example.com/mcp', $resource['resource']);
+        $this->assertSame(['https://shop.example.com'], $resource['authorization_servers']);
+        $this->assertStringNotContainsString('evil.example', (string) $controller->authorizationServer()->getContent());
+    }
+
     public function testMetadataUsesShopOriginForSubdirectoryDeployments(): void
     {
         $body = $this->payload($this->controller('https://shop.example.com/eccube'), 'authorizationServer');

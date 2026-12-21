@@ -77,7 +77,7 @@ class McpHttpController
             return $this->wellKnownRateLimitResponse($e, $this->corsOrigin($request));
         }
 
-        $baseUrl = $this->resolveBaseUrl($request);
+        $baseUrl = $this->resolveBaseUrl();
         // DRY: ツールマッピングは McpHttpService::buildWellKnownPayload() に集約
         $data = $this->mcpHttpService->buildWellKnownPayload($baseUrl);
 
@@ -196,7 +196,7 @@ class McpHttpController
         // どちらも未設定・未提示なら従来どおり公開（後方互換）。
         $authentication = $this->authenticate($request);
         if (!$authentication->isAllowed()) {
-            return $this->unauthorizedResponseFor($id, $origin, $request, $authentication, $ip);
+            return $this->unauthorizedResponseFor($id, $origin, $authentication, $ip);
         }
 
         // OAuth トークンに紐づいた会員 ID は、注文系ツールが後段で参照する。
@@ -215,7 +215,7 @@ class McpHttpController
         // 静的トークンと公開モードは管理用途なので制限しない。
         $requiredScope = McpToolScopeMap::forMethod(is_string($method) ? $method : '', $calledTool);
         if (!$authentication->satisfies($requiredScope)) {
-            return $this->forbiddenResponse($id, $origin, $request, (string) $requiredScope);
+            return $this->forbiddenResponse($id, $origin, (string) $requiredScope);
         }
 
         // notifications/initialized は通知（id 無し）→ 204 で応答不要
@@ -367,7 +367,7 @@ class McpHttpController
             $request->headers->get('Authorization'),
             $request->headers->get('X-MCP-Token'),
             // 正本は ShopContextService::getBaseUrl()（401 の resource_metadata と同じ値）
-            $this->resolveBaseUrl($request) . '/mcp'
+            $this->resolveBaseUrl() . '/mcp'
         );
     }
 
@@ -419,7 +419,6 @@ class McpHttpController
     private function unauthorizedResponseFor(
         mixed $id,
         ?string $origin,
-        Request $request,
         McpAuthenticationResult $authentication,
         string $clientIp,
     ): JsonResponse {
@@ -436,7 +435,7 @@ class McpHttpController
 
         $this->auditAuthFailure($reason, $clientIp);
 
-        return $this->unauthorizedResponse($id, $origin, $request, $invalidToken);
+        return $this->unauthorizedResponse($id, $origin, $invalidToken);
     }
 
     /**
@@ -477,7 +476,6 @@ class McpHttpController
     private function unauthorizedResponse(
         mixed $id,
         ?string $origin,
-        Request $request,
         bool $invalidToken,
     ): JsonResponse {
         $message = $invalidToken
@@ -486,7 +484,7 @@ class McpHttpController
         $error = $this->mcpHttpService->writeErrorResponse($id, -32001, $message);
         $response = $this->jsonResponseWithCors($error, 401, $origin);
 
-        $resourceMetadata = $this->resolveBaseUrl($request) . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
+        $resourceMetadata = $this->resolveBaseUrl() . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
         $challenge = $invalidToken
             ? sprintf('Bearer realm="mcp", error="invalid_token", resource_metadata="%s"', $resourceMetadata)
             : sprintf('Bearer realm="mcp", resource_metadata="%s"', $resourceMetadata);
@@ -505,7 +503,6 @@ class McpHttpController
     private function forbiddenResponse(
         mixed $id,
         ?string $origin,
-        Request $request,
         string $requiredScope,
     ): JsonResponse {
         $error = $this->mcpHttpService->writeErrorResponse(
@@ -515,7 +512,7 @@ class McpHttpController
         );
         $response = $this->jsonResponseWithCors($error, 403, $origin);
 
-        $resourceMetadata = $this->resolveBaseUrl($request) . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
+        $resourceMetadata = $this->resolveBaseUrl() . McpOAuthMetadataController::PROTECTED_RESOURCE_PATH_MCP;
         $response->headers->set('WWW-Authenticate', sprintf(
             'Bearer realm="mcp", error="insufficient_scope", scope="%s", resource_metadata="%s"',
             $requiredScope,
@@ -525,37 +522,16 @@ class McpHttpController
         return $response;
     }
 
-    private function resolveBaseUrl(Request $request): string
+    /**
+     * この店舗の絶対 URL のベース。
+     *
+     * 正本は ShopContextService::getBaseUrl()（明示設定 AI_CHAT_BASE_URL、または
+     * Symfony の router context）。リクエストの Host ヘッダや X-Forwarded-Proto は
+     * 直接読まない（偽の Host を OAuth メタデータや WWW-Authenticate に載せない。#33）。
+     * TLS 終端プロキシの https 補正は framework.trusted_proxies / trusted_headers に委ねる。
+     */
+    private function resolveBaseUrl(): string
     {
-        // 正本は ShopContextService::getBaseUrl()。fallback は https を優先する。
-        // Cloudflare 等で X-Forwarded-Proto: https が付与される環境では
-        // framework.trusted_proxies / trusted_headers が正しく設定されている必要がある。
-        // 未設定時は getSchemeAndHttpHost() が http を返し transport.url が http になるため
-        // mixed content で接続失敗する。framework.yaml で以下を設定すること:
-        //   framework:
-        //     trusted_proxies: ['127.0.0.1', 'REMOTE_ADDR']
-        //     trusted_headers: ['x-forwarded-for', 'x-forwarded-proto']
-        if ($this->shopContextService !== null) {
-            $baseUrl = $this->shopContextService->getBaseUrl();
-            if ($baseUrl !== '') {
-                // TLS 終端プロキシ配下の https 補正は ShopContextService 側で済ませる
-                // （OAuth のメタデータとリダイレクトでも同じ規則を使うため一箇所に集約）。
-                return $baseUrl;
-            }
-        }
-
-        // Fallback to request scheme+host — trusted_proxies 設定時は https を正しく得られる
-        $schemeAndHost = $request->getSchemeAndHttpHost();
-        if ($schemeAndHost !== '') {
-            $baseUrl = rtrim($schemeAndHost . $request->getBaseUrl(), '/');
-            // https 強制: X-Forwarded-Proto が https なら置換（trusted_proxies 未設定時の保険）
-            if (str_starts_with($baseUrl, 'http://') && $request->headers->get('X-Forwarded-Proto') === 'https') {
-                $baseUrl = 'https://' . substr($baseUrl, 7);
-            }
-
-            return $baseUrl;
-        }
-
-        return '';
+        return $this->shopContextService?->getBaseUrl() ?? '';
     }
 }

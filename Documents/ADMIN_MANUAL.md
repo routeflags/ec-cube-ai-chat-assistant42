@@ -447,3 +447,12 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 | （その他） | — | — | `app/PluginData/AiChatAssistant42/*.json` は公開側に置かず非公開領域に保存 |
 
 > 上記以外は `app/Plugin/AiChatAssistant42/` 配下に展開され、公開ディレクトリには複製されません（ガイドライン「むやみに公開側にファイルを設置せず」準拠）。
+
+## 付録D: 環境変数
+
+| 変数名 | 既定 | 説明 |
+|--------|------|------|
+| `AI_CHAT_BASE_URL` | 未設定 | この店舗の正規 URL（例: `https://shop.example.com`、サブディレクトリ設置なら `https://shop.example.com/eccube`）。OAuth の issuer / resource、`WWW-Authenticate` の `resource_metadata`、通知メールの管理画面リンク、商品詳細 URL はここから組み立てます。**未設定時は Symfony の router context（`url_generator` の context）を使い、リクエストの Host ヘッダは読みません**（偽の Host で URL が攻撃者ホストになるのを防ぐため。設定を推奨）。`http` / `https` の URL 以外は無視されます |
+| `AI_CHAT_SYNC_ENDPOINT` | 未設定 | チャットログの外部同期先（`app:ai-chat-assistant:sync-logs`）。**https のみ**許可。未設定・https 以外なら送信しません |
+
+補足: リクエスト時の router context は Symfony の `framework.trusted_proxies` / `trusted_headers` と `RouterListener` の設定に従います（TLS 終端プロキシ配下の `https` 判定も同様）。許可する Host を固定したい場合は `framework.trusted_hosts` も併用してください。
