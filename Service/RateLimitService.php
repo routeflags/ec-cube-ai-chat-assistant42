@@ -24,6 +24,7 @@ use Psr\Cache\CacheItemPoolInterface;
  * バケットの幅は既定 60 秒（分単位）。WINDOW_SECONDS に載っているツールだけその秒数になる。
  * get_stock と authorize は 60/min、register（DCR）は 10/hour、
  * prepare_order は 20/min、place_order は 5/min、他は 120/min。
+ * IP 単位の試行制限として mcp_request（全 POST）600/min・mcp_auth_fail（認証失敗）30/15分 がある。
  *
  * {client} は呼び出し側が渡す識別子（OAuth の会員 / トークン / IP）。
  */
@@ -44,6 +45,11 @@ class RateLimitService
         'prepare_order' => 20,
         // 確定は取り消せない。1 分 5 回を超える連打は操作ミスとみなす。
         'place_order' => 5,
+        // /mcp の POST 全体に掛ける IP 単位の試行制限（認証の成否に関係なく数える）。
+        // ChatGPT は共有 IP から来るので、会員・トークン単位の制限よりは緩くする。
+        'mcp_request' => 600,
+        // 認証失敗だけを数える IP 単位の制限。総当たりを抑えるため厳しめ（15 分 30 回）。
+        'mcp_auth_fail' => 30,
         'default' => 120,
     ];
 
@@ -54,6 +60,7 @@ class RateLimitService
      */
     private const WINDOW_SECONDS = [
         'register' => 3600,
+        'mcp_auth_fail' => 900,
     ];
 
     private const DEFAULT_WINDOW_SECONDS = 60;

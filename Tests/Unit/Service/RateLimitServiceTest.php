@@ -127,4 +127,28 @@ class RateLimitServiceTest extends TestCase
         $service->enforce('10.0.0.3', 'well_known');
         self::assertTrue(true);
     }
+
+    // ------------------------------------------------------------------
+    //  IP 単位の試行制限（#31）— 既存キーの上限は変えない
+    // ------------------------------------------------------------------
+
+    public function testMcpRequestLimitIsDefinedLooseEnoughForSharedIps(): void
+    {
+        self::assertSame(600, RateLimitService::LIMITS['mcp_request']);
+        // 会員・トークン単位の既定（120/分）より緩い（ChatGPT は共有 IP から来る）
+        self::assertGreaterThan(RateLimitService::LIMITS['default'], RateLimitService::LIMITS['mcp_request']);
+    }
+
+    public function testMcpAuthFailLimitIs30(): void
+    {
+        $cache = new ArrayAdapter();
+        $service = new RateLimitService($cache);
+
+        for ($i = 0; $i < 30; $i++) {
+            $service->enforce('ip.10.0.0.9', 'mcp_auth_fail');
+        }
+
+        $this->expectException(RateLimitExceededException::class);
+        $service->enforce('ip.10.0.0.9', 'mcp_auth_fail');
+    }
 }

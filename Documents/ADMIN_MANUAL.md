@@ -433,6 +433,8 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 | メール返信依頼 | `POST /api/ai-chat-assistant/email-reply-request` | 公開 | 同上（1時間10回）、`email_reply_address` 保存 |
 | フィードバック | `POST /api/ai-chat-assistant/feedback` | 公開 | セッション検証 |
 | モデル一覧 | `GET /api/ai-chat-assistant/models` | 公開 | 認証不要（公開情報のみ） |
+| MCP HTTP | `POST /mcp` | 公開（接続トークンまたは OAuth で認証） | 接続トークン（32 文字以上で保存可）または OAuth アクセストークン。IP 単位の試行制限（`mcp_request` 600/分）、認証失敗は別枠（`mcp_auth_fail` 30/15分、超過は 429）、ツール・会員単位の制限。認証失敗は監査ログに記録（IP はハッシュ、トークンの値は先頭・末尾も記録しない） |
+| MCP Discovery | `GET /.well-known/mcp.json` | 公開 | IP 固定のレート制限（120/分） |
 | ダッシュボード等 | `/%eccube_admin_route%/ai-chat-assistant/*` | 管理者 | `isTokenValid`（CSRF）+ `isCsrfTokenValid`（*_token 個別ID）、管理者認証必須 |
 | モデル/デザイン同期 | `routeflags.com/dist/ec_chat/*` | その他（サーバ間） | HTTPS限定（`scheme==='https'` 検証）、`verify:true`、`allow_redirects` は https のみ/Webhookは禁止、`NO_PRIV_RANGE|NO_RES_RANGE` でSSRF防止 |
 

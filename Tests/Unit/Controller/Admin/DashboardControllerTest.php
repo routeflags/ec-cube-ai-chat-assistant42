@@ -420,7 +420,10 @@ class DashboardControllerTest extends TestCase
         $controller->method('isTokenValid')->willReturn(true);
         $controller->expects($this->once())
             ->method('addError')
-            ->with('外部AI接続トークンは16文字以上で入力してください。', 'admin');
+            ->with(
+                '外部AI接続トークンは32文字以上で入力してください。「トークンを生成」ボタンで生成した値をご利用ください。',
+                'admin'
+            );
         $controller->method('redirectToRoute')
             ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
 
@@ -430,6 +433,51 @@ class DashboardControllerTest extends TestCase
 
         $this->assertSame(302, $response->getStatusCode());
         $this->assertSame('existing-token-123456', $config->getMcpAccessToken(), '短いトークンでは既存値を保つ');
+    }
+
+    /**
+     * 32 文字未満（境界の 31 文字）は拒否し、保存済みの短いトークンは消さない（#31）。
+     */
+    public function testSettingsPostRejectsTokenAt31Characters(): void
+    {
+        $config = (new Config())->setMcpAccessToken('existing-short-token');
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())
+            ->method('addError')
+            ->with($this->stringContains('32文字以上'), 'admin');
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => str_repeat('a', 31),
+        ]));
+
+        $this->assertSame('existing-short-token', $config->getMcpAccessToken());
+    }
+
+    public function testSettingsPostAccepts32CharacterToken(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->expects($this->never())->method('addError');
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $token = str_repeat('b', 32);
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => $token,
+        ]));
+
+        $this->assertSame($token, $config->getMcpAccessToken());
     }
 
     public function testSettingsPostKeepsExistingMcpAccessTokenWhenBlank(): void

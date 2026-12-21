@@ -138,6 +138,7 @@ services:
             - '@Plugin\AiChatAssistant42\Service\RateLimitService'
             - '@Plugin\AiChatAssistant42\Service\ShopContextService'
             - '@Plugin\AiChatAssistant42\Service\McpAccessPolicy'
+            - '@Plugin\AiChatAssistant42\Repository\McpAuditRepository'
 
     Plugin\AiChatAssistant42\Service\AiAgentFactory: ~
 

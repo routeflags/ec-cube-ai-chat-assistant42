@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Controller;
 
+use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
 use Plugin\AiChatAssistant42\Service\McpAuthenticationResult;
@@ -54,6 +55,7 @@ class McpHttpController
         private RateLimitService $rateLimitService,
         private ?ShopContextService $shopContextService = null,
         private ?McpAccessPolicy $accessPolicy = null,
+        private ?McpAuditRepository $auditRepository = null,
     ) {
     }
 
@@ -180,11 +182,21 @@ class McpHttpController
             return $this->jsonResponseWithCors($error, 200, $origin);
         }
 
+        $ip = $request->getClientIp() ?? 'unknown';
+
+        // IP 単位の試行制限（認証の成否に関係なく数える）。
+        // 未検証のトークンをキーにすると、値を毎回変えるだけで回避できるため IP に固定する。
+        try {
+            $this->rateLimitService->enforce($this->ipRateLimitKey($ip), 'mcp_request');
+        } catch (RateLimitExceededException $e) {
+            return $this->rateLimitResponse($id, $e, $origin);
+        }
+
         // 認証: 管理画面の静的トークン、または OAuth のアクセストークン。
         // どちらも未設定・未提示なら従来どおり公開（後方互換）。
         $authentication = $this->authenticate($request);
         if (!$authentication->isAllowed()) {
-            return $this->unauthorizedResponse($id, $origin, $request, $authentication->isTokenPresented());
+            return $this->unauthorizedResponseFor($id, $origin, $request, $authentication, $ip);
         }
 
         // OAuth トークンに紐づいた会員 ID は、注文系ツールが後段で参照する。
@@ -217,7 +229,6 @@ class McpHttpController
         // レート制限 — toolName で分岐（get_stock は 60、他は 120）
         $toolName = $calledTool ?? 'default';
 
-        $ip = $request->getClientIp() ?? 'unknown';
         try {
             $this->rateLimitService->enforce($this->rateLimitKey($request, $ip, $customerId), $toolName);
         } catch (RateLimitExceededException $e) {
@@ -396,6 +407,61 @@ class McpHttpController
         }
 
         return $this->accessPolicy->allowedOrigin($request->headers->get('Origin'));
+    }
+
+    /**
+     * 認証失敗の応答。
+     *
+     * 認証失敗だけを数える IP 単位の制限（`mcp_auth_fail`）を通し、監査ログに残す。
+     * 上限超過は既存のレート制限応答（429）と同じ形式で返す。
+     * 401 のメッセージはトークン長や誤り種別を含めない現行のものを維持する。
+     */
+    private function unauthorizedResponseFor(
+        mixed $id,
+        ?string $origin,
+        Request $request,
+        McpAuthenticationResult $authentication,
+        string $clientIp,
+    ): JsonResponse {
+        $invalidToken = $authentication->isTokenPresented();
+        $reason = $invalidToken ? 'invalid_token' : 'missing_token';
+
+        try {
+            $this->rateLimitService->enforce($this->ipRateLimitKey($clientIp), 'mcp_auth_fail');
+        } catch (RateLimitExceededException $e) {
+            $this->auditAuthFailure('rate_limited', $clientIp);
+
+            return $this->rateLimitResponse($id, $e, $origin);
+        }
+
+        $this->auditAuthFailure($reason, $clientIp);
+
+        return $this->unauthorizedResponse($id, $origin, $request, $invalidToken);
+    }
+
+    /**
+     * 認証失敗を監査ログに残す。
+     *
+     * 記録するのはイベント名（mcp.auth）・結果・理由コード・IP のハッシュだけ。
+     * トークンの値は先頭・末尾も含めて記録しない。記録失敗は応答に影響させない。
+     */
+    private function auditAuthFailure(string $reason, string $clientIp): void
+    {
+        if ($this->auditRepository === null) {
+            return;
+        }
+
+        try {
+            $this->auditRepository->record(
+                'mcp.auth',
+                'error',
+                $reason,
+                null,
+                hash('sha256', $clientIp)
+            );
+        } catch (\Throwable) {
+            // 監査の失敗で 401 / 429 の応答を変えない
+        }
     }
 
     /**

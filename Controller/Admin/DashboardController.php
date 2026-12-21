@@ -515,7 +515,9 @@ class DashboardController extends AbstractController
     /**
      * 外部 AI 接続トークンの長さを検証する。
      *
-     * 短いトークンは総当たりで破られるため、16 文字未満は保存させない。
+     * 短いトークンは総当たりで破られるため、32 文字未満は保存させない（#31）。
+     * 生成ボタン（JS）は 32 文字の hex を作るので、それを使えば必ず通る。
+     * 検証は保存時だけなので、保存済みの短いトークンでの認証は壊さない。
      */
     private function validateMcpTokenOrRedirect(Request $request): ?Response
     {
@@ -528,8 +530,8 @@ class DashboardController extends AbstractController
             return null;
         }
 
-        if (mb_strlen($token) < 16) {
-            $this->addError('外部AI接続トークンは16文字以上で入力してください。', 'admin');
+        if (mb_strlen($token) < 32) {
+            $this->addError('外部AI接続トークンは32文字以上で入力してください。「トークンを生成」ボタンで生成した値をご利用ください。', 'admin');
 
             return $this->redirectToRoute('admin_ai_chat_assistant_settings');
         }

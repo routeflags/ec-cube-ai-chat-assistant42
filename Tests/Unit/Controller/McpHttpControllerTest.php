@@ -158,8 +158,9 @@ SQL;
         array $server = [],
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
+        ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
     ): array {
-        $controller = $this->makeController($staticToken, $rateLimit);
+        $controller = $this->makeController($staticToken, $rateLimit, $auditRepository);
 
         $request = Request::create(
             self::MCP_URL,
@@ -180,6 +181,7 @@ SQL;
     private function makeController(
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
+        ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
     ): McpHttpController {
         // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
         $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
@@ -199,7 +201,8 @@ SQL;
             )),
             $rateLimit ?? $this->createMock(RateLimitService::class),
             $shopContext,
-            $accessPolicy
+            $accessPolicy,
+            $auditRepository
         );
     }
 
@@ -485,7 +488,12 @@ SQL;
     public function testOAuthAccessTokenIsRateLimitedPerCustomer(): void
     {
         $rateLimit = $this->createMock(RateLimitService::class);
-        $rateLimit->expects(self::once())->method('enforce')->with('cust.42', 'default');
+        $calls = [];
+        $rateLimit->expects(self::exactly(2))
+            ->method('enforce')
+            ->willReturnCallback(static function (string $key, string $bucket) use (&$calls): void {
+                $calls[] = [$key, $bucket];
+            });
 
         [$response] = $this->post(
             $this->initialize(),
@@ -495,6 +503,145 @@ SQL;
         );
 
         $this->assertSame(200, $response->getStatusCode());
+        // 1 回目は認証の成否に関係なく通る IP 単位の試行制限、2 回目は会員単位の本制限
+        $this->assertSame(['mcp_request', 'default'], array_column($calls, 1));
+        $this->assertStringStartsWith('ip.', $calls[0][0]);
+        $this->assertSame(['cust.42', 'default'], $calls[1]);
+    }
+
+    // ------------------------------------------------------------------
+    //  認証失敗の試行制限・監査（#31）
+    // ------------------------------------------------------------------
+
+    public function testIpAttemptLimitAppliesEvenWhenAuthenticated(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $calls = [];
+        $rateLimit->method('enforce')
+            ->willReturnCallback(static function (string $key, string $bucket) use (&$calls): void {
+                $calls[] = [$key, $bucket];
+            });
+
+        $controller = $this->makeController(self::ACCESS_TOKEN, $rateLimit);
+        $request = Request::create(
+            self::MCP_URL,
+            'POST',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'REMOTE_ADDR' => '203.0.113.7',
+                'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN,
+            ],
+            (string) json_encode($this->initialize())
+        );
+
+        self::assertSame(200, $controller->handle($request)->getStatusCode());
+        self::assertSame(['ip.203.0.113.7', 'mcp_request'], $calls[0], '認証成功でも IP 単位の試行制限を通る');
+    }
+
+    public function testInvalidTokenIsLimitedPerIpAndBecome429(): void
+    {
+        $rateLimit = new RateLimitService(new \Symfony\Component\Cache\Adapter\ArrayAdapter());
+        $controller = $this->makeController(self::ACCESS_TOKEN, $rateLimit);
+
+        $send = static function () use ($controller): Response {
+            $request = Request::create(
+                self::MCP_URL,
+                'POST',
+                [],
+                [],
+                [],
+                [
+                    'CONTENT_TYPE' => 'application/json',
+                    'REMOTE_ADDR' => '203.0.113.7',
+                    'HTTP_AUTHORIZATION' => 'Bearer invalid-token-value',
+                ],
+                (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize'])
+            );
+
+            return $controller->handle($request);
+        };
+
+        // mcp_auth_fail の上限は 30（15 分）。30 回までは 401
+        for ($i = 0; $i < 30; $i++) {
+            self::assertSame(401, $send()->getStatusCode(), ($i + 1) . ' 回目は 401');
+        }
+
+        // 31 回目で 429（既存のレート制限応答と同じ形式）
+        $limited = $send();
+        self::assertSame(429, $limited->getStatusCode());
+        self::assertSame((string) RateLimitService::LIMITS['mcp_auth_fail'], $limited->headers->get('X-RateLimit-Limit'));
+        $body = json_decode((string) $limited->getContent(), true);
+        self::assertSame(-32000, $body['error']['code']);
+    }
+
+    public function testAuthFailureIsAuditedWithoutTokenValue(): void
+    {
+        $audit = $this->createMock(\Plugin\AiChatAssistant42\Repository\McpAuditRepository::class);
+        $recorded = [];
+        $audit->expects(self::once())
+            ->method('record')
+            ->willReturnCallback(static function (...$args) use (&$recorded): bool {
+                $recorded = $args;
+
+                return true;
+            });
+
+        $secret = 'Bearer super-secret-invalid-token-0123456789';
+        [$response] = $this->post(
+            $this->initialize(),
+            ['HTTP_AUTHORIZATION' => $secret, 'REMOTE_ADDR' => '203.0.113.9'],
+            self::ACCESS_TOKEN,
+            null,
+            $audit
+        );
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame('mcp.auth', $recorded[0]);
+        $this->assertSame('error', $recorded[1]);
+        $this->assertSame('invalid_token', $recorded[2]);
+        $this->assertNull($recorded[3]);
+        // IP はハッシュ、トークンの値（先頭・末尾も）は含めない
+        $this->assertSame(hash('sha256', '203.0.113.9'), $recorded[4]);
+        $flattened = implode('|', array_map(static fn ($v) => (string) json_encode($v), $recorded));
+        $this->assertStringNotContainsString('super-secret-invalid-token', $flattened);
+        $this->assertStringNotContainsString('Bearer', $flattened);
+    }
+
+    public function testMissingTokenIsAlsoAudited(): void
+    {
+        $audit = $this->createMock(\Plugin\AiChatAssistant42\Repository\McpAuditRepository::class);
+        $audit->expects(self::once())
+            ->method('record')
+            ->with('mcp.auth', 'error', 'missing_token', null, $this->isType('string'))
+            ->willReturn(true);
+
+        [$response] = $this->post($this->initialize(), [], self::ACCESS_TOKEN, null, $audit);
+
+        $this->assertSame(401, $response->getStatusCode());
+    }
+
+    public function testUnauthorizedMessageDoesNotRevealTokenLengthOrReason(): void
+    {
+        [$shortToken] = $this->post(
+            $this->initialize(),
+            ['HTTP_X_MCP_TOKEN' => 'abc']
+        );
+        [$longToken] = $this->post(
+            $this->initialize(),
+            ['HTTP_X_MCP_TOKEN' => str_repeat('z', 200)]
+        );
+
+        $shortBody = json_decode((string) $shortToken->getContent(), true);
+        $longBody = json_decode((string) $longToken->getContent(), true);
+
+        $this->assertSame(401, $shortToken->getStatusCode());
+        $this->assertSame(401, $longToken->getStatusCode());
+        $this->assertSame($shortBody['error']['message'], $longBody['error']['message']);
+        $this->assertStringNotContainsString('abc', $shortBody['error']['message']);
+        $this->assertStringNotContainsString('length', strtolower($shortBody['error']['message']));
     }
 
     public function testStaticTokenDoesNotSetCustomerAttribute(): void

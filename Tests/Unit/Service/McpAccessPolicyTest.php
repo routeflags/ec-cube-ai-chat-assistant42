@@ -314,6 +314,17 @@ class McpAccessPolicyTest extends TestCase
         );
     }
 
+    /**
+     * トークンの長さ検証は保存時のみ。保存済みの短いトークンでも認証は通る（#31）。
+     */
+    public function testShortStoredTokenStillAuthenticates(): void
+    {
+        $short = 'short-stored-token';
+        $policy = $this->policyForStoredToken($short, new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('test-app-secret'));
+
+        $this->assertTrue($policy->authenticate('Bearer ' . $short, null, self::MCP_URL)->isAllowed());
+    }
+
     public function testUndecryptableStoredTokenIsDeniedNotPublic(): void
     {
         $writer = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('old-app-secret');
