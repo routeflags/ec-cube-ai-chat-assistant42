@@ -488,7 +488,7 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 
 | コマンド / 対象 | 結果 |
 | --- | --- |
-| `php vendor/bin/phpunit Tests/Unit` | **664 tests / 2116 assertions OK**（着手時 541） |
+| `php vendor/bin/phpunit Tests/Unit` | **666 tests / 2126 assertions OK**（着手時 541） |
 | `php vendor/bin/phpunit Tests/Integration` | **44 tests / 295 assertions OK** |
 | `Tests/Matrix`（検証コンテナの SQLite / MySQL 8 / PostgreSQL 15） | **54 tests / 288 assertions OK**（**スキップ 0**。ホスト既定は SQLite + ローカル MariaDB で 36 / 192） |
 | `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |
@@ -498,6 +498,7 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 
 | 検証 | 結果 |
 | --- | --- |
+| e2e `e2e/mcp.spec.ts`（SQLite 8088、トークン未設定で公開モード） | **35 passed**（カタログ・エラー・CORS・レート制限・非破壊。`OPTIONS` と 429 の CORS ヘッダ欠落を修正済み） |
 | e2e `e2e/mcp-orders.spec.ts`（SQLite 8088） | **1 passed**（`shipping` 引数なしの `prepare_order` で注文確定まで通る） |
 | e2e `e2e/mcp-orders.spec.ts`（PostgreSQL 8090） | **1 passed**（入れ子トランザクションの savepoint を含む経路を PG で実測） |
 | 失敗時の監査ログ（SQLite / MySQL、pre-apply の価格変更と post-apply の送料変更） | `place_order / error / ToolError` が残り、`dtb_order` と在庫は増えない。ドラフトは `prepared` のまま |

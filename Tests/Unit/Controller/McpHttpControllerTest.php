@@ -32,6 +32,7 @@ use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\McpPkce;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
+use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
 use Symfony\Component\HttpFoundation\Request;
@@ -158,26 +159,7 @@ SQL;
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
     ): array {
-        // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
-        $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
-
-        $shopContext = $this->createMock(ShopContextService::class);
-        $shopContext->method('getBaseUrl')->willReturn(self::BASE_URL);
-
-        $productRepository = $this->createMock(ProductRepository::class);
-        $productRepository->method('executeTool')->willReturn([['id' => 1]]);
-
-        $controller = new McpHttpController(
-            $productRepository,
-            new McpHttpService($productRepository, null, null, new ProductToolExecutor(
-                $productRepository,
-                $this->orderRepository,
-                $this->createEntityManagerWithFilters()
-            )),
-            $rateLimit ?? $this->createMock(RateLimitService::class),
-            $shopContext,
-            $accessPolicy
-        );
+        $controller = $this->makeController($staticToken, $rateLimit);
 
         $request = Request::create(
             self::MCP_URL,
@@ -190,6 +172,35 @@ SQL;
         );
 
         return [$controller->handle($request), $request];
+    }
+
+    /**
+     * テスト用のコントローラーを組み立てる。
+     */
+    private function makeController(
+        ?string $staticToken = self::ACCESS_TOKEN,
+        ?RateLimitService $rateLimit = null,
+    ): McpHttpController {
+        // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
+        $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
+
+        $shopContext = $this->createMock(ShopContextService::class);
+        $shopContext->method('getBaseUrl')->willReturn(self::BASE_URL);
+
+        $productRepository = $this->createMock(ProductRepository::class);
+        $productRepository->method('executeTool')->willReturn([['id' => 1]]);
+
+        return new McpHttpController(
+            $productRepository,
+            new McpHttpService($productRepository, null, null, new ProductToolExecutor(
+                $productRepository,
+                $this->orderRepository,
+                $this->createEntityManagerWithFilters()
+            )),
+            $rateLimit ?? $this->createMock(RateLimitService::class),
+            $shopContext,
+            $accessPolicy
+        );
     }
 
     /**
@@ -259,6 +270,52 @@ SQL;
         [$response] = $this->post($this->toolsCall('search_products'), ['HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]);
 
         $this->assertSame(200, $response->getStatusCode());
+    }
+
+    // --------------------------------------------------------------
+    //  CORS preflight（OPTIONS）
+    // --------------------------------------------------------------
+
+    public function testOptionsPreflightIncludesCorsHeaders(): void
+    {
+        // ブラウザの preflight は Access-Control-Allow-Origin を要求する。
+        // 受け取った origin を付け忘れると OPTIONS が失敗する（e2e の T-05/T-06/T-07 で検出）。
+        $request = Request::create(
+            self::MCP_URL,
+            'OPTIONS',
+            [],
+            [],
+            [],
+            ['HTTP_ORIGIN' => 'https://evil.com']
+        );
+
+        $response = $this->makeController()->handle($request);
+
+        $this->assertSame(204, $response->getStatusCode());
+        $this->assertSame('*', $response->headers->get('Access-Control-Allow-Origin'));
+        $this->assertSame('Origin', $response->headers->get('Vary'));
+        $this->assertStringContainsString('POST', (string) $response->headers->get('Access-Control-Allow-Methods'));
+        $this->assertStringContainsString('Content-Type', (string) $response->headers->get('Access-Control-Allow-Headers'));
+        $this->assertSame('86400', $response->headers->get('Access-Control-Max-Age'));
+    }
+
+    public function testRateLimitResponseKeepsCorsHeaders(): void
+    {
+        // 429 でも CORS ヘッダを外さない（ブラウザは ACAO が無いと中身を読めない）
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->method('enforce')->willThrowException(new RateLimitExceededException(120, 60));
+
+        [$response] = $this->post(
+            $this->initialize(),
+            ['HTTP_ORIGIN' => 'https://evil.com', 'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN],
+            self::ACCESS_TOKEN,
+            $rateLimit
+        );
+
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertSame('*', $response->headers->get('Access-Control-Allow-Origin'));
+        $this->assertSame('Origin', $response->headers->get('Vary'));
+        $this->assertSame('60', $response->headers->get('Retry-After'));
     }
 
     // --------------------------------------------------------------

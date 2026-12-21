@@ -269,7 +269,7 @@ class McpHttpController
         $response->headers->set('Retry-After', (string) $e->getRetryAfterSeconds());
         $response->headers->set('X-RateLimit-Limit', (string) $e->getLimit());
         $response->headers->set('X-RateLimit-Remaining', '0');
-        $this->addCorsHeaders($response);
+        $this->addCorsHeaders($response, $origin);
         $response->headers->set('Content-Type', 'application/json; charset=utf-8');
         $response->setPrivate();
         $response->headers->addCacheControlDirective('no-store', true);
@@ -284,7 +284,7 @@ class McpHttpController
         $response->headers->set('Retry-After', (string) $e->getRetryAfterSeconds());
         $response->headers->set('X-RateLimit-Limit', (string) $e->getLimit());
         $response->headers->set('X-RateLimit-Remaining', '0');
-        $this->addCorsHeaders($response);
+        $this->addCorsHeaders($response, $origin);
         $response->headers->set('Content-Type', 'application/json; charset=utf-8');
         $response->setPrivate();
         $response->headers->addCacheControlDirective('no-store', true);
@@ -295,7 +295,7 @@ class McpHttpController
     private function optionsResponse(?string $origin = null): Response
     {
         $response = new Response('', 204);
-        $this->addCorsHeaders($response);
+        $this->addCorsHeaders($response, $origin);
         $response->headers->set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         $response->headers->set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-MCP-Token, Accept');
         $response->headers->set('Access-Control-Max-Age', '86400');

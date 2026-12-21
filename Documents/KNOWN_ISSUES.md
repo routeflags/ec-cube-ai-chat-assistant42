@@ -5,7 +5,7 @@
 `/Documents/plans` が gitignore 対象のため、恒久記録は本ファイルを正本とする。
 
 - 対象バージョン: プラグイン 1.3.2（EC-CUBE 4.2）
-- 検証: `vendor/bin/phpunit Tests/Unit`（664 tests / 2116 assertions）/ `vendor/bin/phpunit Tests/Integration`（44 tests / 295 assertions）/ `Tests/Matrix`（検証コンテナの 3 DB で 54 tests / 288 assertions、スキップ 0。ホスト既定は SQLite + ローカル MariaDB の 36 / 192）/ `make verify`（6/6、PHPCS 含む）
+- 検証: `vendor/bin/phpunit Tests/Unit`（666 tests / 2126 assertions）/ `vendor/bin/phpunit Tests/Integration`（44 tests / 295 assertions）/ `Tests/Matrix`（検証コンテナの 3 DB で 54 tests / 288 assertions、スキップ 0。ホスト既定は SQLite + ローカル MariaDB の 36 / 192）/ `make verify`（6/6、PHPCS 含む）
 
 ## 一覧
 

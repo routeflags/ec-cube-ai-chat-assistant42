@@ -2,12 +2,13 @@
 
 ## [1.3.2] - 2026-12-21
 
-独立レビュー（2026-12-22）で挙がった指摘の修正。
+独立レビュー（2026-12-22）の指摘修正、ChatGPT に接続してもツールが使えなかった不具合の修正、接続トークンの生成ボタン追加。
 
 ### Added
 - 管理画面の「外部AI接続（MCP）」の接続トークン欄に **「トークンを生成」** ボタンを追加した。16 バイトの暗号論的乱数（32 文字の hex、`bin2hex(random_bytes(16))` 相当）を入力欄に生成する。生成だけでは保存せず、「保存する」を押すまで DB は変わらない。生成後は値を確認・コピーできるよう入力欄を表示する
 
 ### Changed
+- 注文系ツールのレート制限を会員単位にした（OAuth トークンで会員が確定できる場合は `cust.<customer_id>`、静的トークンは `tok.<hash>`、未提示は `ip.<ip>`）。NAT 配下や再同意でトークンが変わっても、同じ会員の上限を共有する
 - 検証用 Docker（`Tests/Docker/dbs/docker-compose.dbs.yml`）の生成 `.env` に `TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR` を追加した。トンネル越しの https を EC-CUBE が認識できず、ログインフォームの `action` が `http://` になって会員ログインできない（ブラウザが送信を止める）状態を避けるため
 - `prepare_order` から `shipping` 引数を削除した。届け先は OAuth で認証した会員の既定の届け先だけを使い、注文者住所も `prepare_order` 時点のスナップショットに揃える。引数を渡しても無視される（将来 `shipping` で届け先を変える拡張は計画書の保留リストへ）
 - 管理画面の「注文確定に使う支払方法」の候補を、可視配送ごとの `Cash` 支払方法の**和集合**に変更。積集合（`findAllowedPayments()`）では販売種別や配送が 2 つ以上ある店舗で候補が消えていた
@@ -16,6 +17,7 @@
 - `place_order` の金額上限と支払方法の検証を購入フロー適用の前に移し、受注作成・在庫減算のあとで上限超過に気付く経路をなくした
 
 ### Fixed
+- `OPTIONS /mcp` とレート制限（429）の応答に `Access-Control-Allow-Origin` が付いていなかったのを修正（受け取った origin を CORS ヘッダに渡していなかった）。ブラウザからの preflight と e2e の T-05/T-06/T-07 が失敗していた
 - **ChatGPT に接続してもツールが使えなかったのを修正**。OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を `Content-Type: application/octet-stream` で送るため、`POST /mcp` が 415 を返し `tools/list` を取得できなかった（Apache のアクセスログで `POST /mcp` が 415 になるのを実測）。`application/octet-stream`（と `text/octet-stream`）を JSON 本文として受け付ける（`text/plain` などは 415 のまま）
 - 入れ子トランザクション（EC-CUBE のリクエストトランザクションの中）で `place_order` が失敗すると、外側ごと巻き戻されて失敗の監査ログまで消えていた。自分の savepoint だけを巻き戻し、外側のトランザクションを生かす
 - `place_order` が明細ごとの数量・税抜単価を `prepare_order` 時のスナップショット（`OrderDraftItem`）と照合するようにした（2 明細の値上がり・値下がりが相殺されても検出する）
