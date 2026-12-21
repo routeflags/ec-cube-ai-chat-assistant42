@@ -124,6 +124,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 15. DCR（`POST /oauth/register`）は管理画面の設定 `mcp_oauth_dcr_enabled`（既定 1 = 有効、後方互換）で無効化できる。無効時は登録せず `invalid_client_metadata` を返す。CIMD は `mcp_oauth_cimd_enabled` で別に切り替えられる。どちらを無効にしても、組み込み既定クライアントと既存の登録済みクライアントの解決は変わらない（#29 / #34）。
 16. `/mcp` の POST は接続トークン未設定でも常に認証必須（fail-closed。#23）。未認証・不一致は 401（JSON-RPC `-32001`、`WWW-Authenticate` に `resource_metadata`、トークン提示時のみ `error="invalid_token"`）。`initialize` / `notifications/*` を含む全 JSON-RPC メソッドが対象。公開は `GET /.well-known/mcp.json` と `OPTIONS /mcp`（CORS preflight）だけ。認証失敗は監査ログ（`mcp.auth`）に加えて warning ログに理由コードと IP ハッシュを残し、トークン値・Authorization ヘッダ・ボディは記録しない。
 17. CORS は `mcp_allowed_origins` を設定したときだけ許可リストに一致する Origin を返す（未設定なら `Access-Control-Allow-Origin` を付けない。`Vary: Origin` は常に付く）。ブラウザから直接 `/mcp` を呼ぶには許可リスト設定が必要（#23）。
+18. `/api/ai-chat-assistant/*`（chat / email-reply-request / feedback / models）は訪問者向けの公開 API のまま。認証は付けず、原子的レート制限（chat は `rate_limit_per_minute` の N で session N/分・IP 2N/分、email-reply-request は session 10/時・IP 10/時、feedback は IP 60/時）と JSON ボディ 32 KiB 上限で守る（#25 / #26）。CSRF トークンは使わない（ステートレスで認証済みセッションを操作しない。#36）。
 
 ---
 

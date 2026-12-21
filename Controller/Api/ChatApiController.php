@@ -32,6 +32,8 @@ use Plugin\AiChatAssistant42\Service\EmailReplyService;
 use Plugin\AiChatAssistant42\Service\NotificationService;
 use Plugin\AiChatAssistant42\Service\PageContextService;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
+use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
+use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -53,6 +55,15 @@ class ChatApiController extends AbstractController
     private const MAX_EMAIL_REPLY_PER_HOUR = 10;
 
     /**
+     * JSON ボディのサイズ上限（バイト）。公開 API のため、極端に大きい入力を
+     * パース前に弾く（#25）。message の 2000 文字上限とは別に、全体の大きさを縛る。
+     */
+    private const MAX_JSON_BODY_BYTES = 32768;
+
+    private const RATE_LIMIT_WINDOW_SECONDS = 60;
+    private const EMAIL_REPLY_WINDOW_SECONDS = 3600;
+
+    /**
      * @SuppressWarnings(PHPMD.ExcessiveParameterList)
      */
     public function __construct(
@@ -71,6 +82,7 @@ class ChatApiController extends AbstractController
         private ?ChatLogRepository $chatLogRepository = null,
         private ?EmailHashService $emailHashService = null,
         private ?PageContextService $pageContextService = null,
+        private ?RateLimitService $rateLimitService = null,
     ) {
         $this->entityManager = $entityManager;
     }
@@ -108,6 +120,12 @@ class ChatApiController extends AbstractController
      */
     public function chat(Request $request): JsonResponse
     {
+        // 0. JSON ボディのサイズ上限（#25）
+        $oversized = $this->rejectOversizedBody($request);
+        if ($oversized !== null) {
+            return $oversized;
+        }
+
         // 1. リクエストの検証とパース
         $parsed = $this->parseChatRequest($request);
         if ($parsed instanceof JsonResponse) {
@@ -127,7 +145,7 @@ class ChatApiController extends AbstractController
             ], 403);
         }
 
-        // 3. セッション単位のレート制限をチェック（Requestから正しくIP取得するため $request を渡す）
+        // 3. セッション単位・IP 単位のレート制限を原子的リミッタで予約する（#25 / #26）
         $rateLimitResponse = $this->enforceRateLimit($request, $sessionId, $config->getRateLimitPerMinute());
         if ($rateLimitResponse !== null) {
             return $rateLimitResponse;
@@ -269,47 +287,70 @@ class ChatApiController extends AbstractController
     }
 
     /**
-     * レート制限をチェックする（セッション単位 + IP 単位を分離）。
-     * IP取得は Request::getClientIp()（trusted_proxies考慮）を使用する。
+     * JSON ボディが大きすぎる場合は 413 の JSON を返す（#25）。
+     *
+     * 公開 API なので、パース前に本文の大きさを縛る。エラー形式は既存の
+     * `success` / `error` に合わせる。
+     */
+    private function rejectOversizedBody(Request $request): ?JsonResponse
+    {
+        if (strlen($request->getContent()) <= self::MAX_JSON_BODY_BYTES) {
+            return null;
+        }
+
+        return $this->json([
+            'success' => false,
+            'error' => 'リクエストが大きすぎます。',
+        ], 413);
+    }
+
+    /**
+     * レート制限を原子的リミッタで予約する（セッション単位 + IP 単位を分離）。
+     *
+     * 上限は設定 `rate_limit_per_minute` の値 N で、session N/分・IP 2N/分。
+     * 処理の前に予約するため、並列リクエストでも上限を超えない（#25 / #26）。
+     * IP 取得は Request::getClientIp()（trusted_proxies 考慮）を使用する。
+     * リミッタの障害時は警告を残して制限をスキップする（旧実装のフェイルセーフを維持）。
      *
      * @return JsonResponse|null 制限超過時は JsonResponse、それ以外は null
      */
     private function enforceRateLimit(Request $request, string $sessionId, int $rateLimit): ?JsonResponse
     {
-        if ($rateLimit <= 0) {
+        if ($rateLimit <= 0 || $this->rateLimitService === null) {
             return null;
         }
 
-        $since = new DateTimeImmutable('-1 minute');
-
-        // セッション単位の制限: session:{sessionId} — Doctrine QueryBuilder 経由で集計
-        // 集計に失敗した場合は IP 制限だけで継続する（下の IP 集計と同じフェイルセーフ）
+        // セッション単位: session:{sessionId}
         try {
-            $recentCount = $this->getChatLogRepository()->countRecentBySession($sessionId, $since);
-            if ($recentCount >= $rateLimit) {
-                return $this->json([
-                    'success' => false,
-                    'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（session）',
-                ], 429);
-            }
+            $this->rateLimitService->consume(
+                'chat.session.' . $sessionId,
+                $rateLimit,
+                self::RATE_LIMIT_WINDOW_SECONDS
+            );
+        } catch (RateLimitExceededException) {
+            return $this->json([
+                'success' => false,
+                'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（session）',
+            ], 429);
         } catch (\Throwable $e) {
             $this->logger->warning('Session rate limit skipped: ' . $this->redactedMessage($e->getMessage()));
         }
 
-        // IP 単位の制限: ip:{clientIp}（trusted_proxies考慮、client_ip カラムが存在しない環境ではフォールバック）
+        // IP 単位: ip:{clientIp}（上限は session の 2 倍）
         $clientIp = $request->getClientIp() ?? '';
         if ($clientIp !== '') {
             try {
-                $ipCount = $this->getChatLogRepository()->countRecentByIp($clientIp, $since);
-                $ipLimit = $rateLimit * 2;
-                if ($ipCount >= $ipLimit) {
-                    return $this->json([
-                        'success' => false,
-                        'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（ip）',
-                    ], 429);
-                }
+                $this->rateLimitService->consume(
+                    'chat.ip.' . $clientIp,
+                    $rateLimit * 2,
+                    self::RATE_LIMIT_WINDOW_SECONDS
+                );
+            } catch (RateLimitExceededException) {
+                return $this->json([
+                    'success' => false,
+                    'error' => 'リクエスト数が多すぎます。しばらくお待ちください。（ip）',
+                ], 429);
             } catch (\Throwable $e) {
-                // カラム未作成の旧環境では IP制限をスキップ（セッション制限のみ有効）
                 $this->logger->warning('IP rate limit skipped: ' . $this->redactedMessage($e->getMessage()));
             }
         }
@@ -320,23 +361,26 @@ class ChatApiController extends AbstractController
     /**
      * メール返信依頼のレート制限（session + IP、1時間あたり上限）。
      *
-     * IP カラム欠落時は warning を残し session 制限のみで継続する。
-     * メール爆弾防止のため chat とは独立した 1時間窓でカウントする。
+     * 原子的リミッタで処理前に予約する（#25 / #26）。メール爆弾防止のため
+     * chat とは独立した 1時間窓でカウントする。
      */
     private function enforceEmailReplyRateLimit(Request $request, string $sessionId): ?JsonResponse
     {
-        $limit = self::MAX_EMAIL_REPLY_PER_HOUR;
-        $since = new DateTimeImmutable('-1 hour');
+        if ($this->rateLimitService === null) {
+            return null;
+        }
 
-        // session 単位: 同一 session からの email 依頼回数（email_reply_address が設定された行を数える）
+        $limit = self::MAX_EMAIL_REPLY_PER_HOUR;
+        $window = self::EMAIL_REPLY_WINDOW_SECONDS;
+
+        // session 単位
         try {
-            $sessionCount = $this->getChatLogRepository()->countEmailReplyBySession($sessionId, $since);
-            if ($sessionCount >= $limit) {
-                return $this->json([
-                    'success' => false,
-                    'error' => 'リクエスト数が多すぎます。しばらくお待ちください。',
-                ], 429);
-            }
+            $this->rateLimitService->consume('email_reply.session.' . $sessionId, $limit, $window);
+        } catch (RateLimitExceededException) {
+            return $this->json([
+                'success' => false,
+                'error' => 'リクエスト数が多すぎます。しばらくお待ちください。',
+            ], 429);
         } catch (\Throwable $e) {
             $this->logger->warning('Email session rate limit check failed: ' . $this->redactedMessage($e->getMessage()));
         }
@@ -349,13 +393,12 @@ class ChatApiController extends AbstractController
             return null;
         }
         try {
-            $ipCount = $this->getChatLogRepository()->countEmailReplyByIp($clientIp, $since);
-            if ($ipCount >= $limit) {
-                return $this->json([
-                    'success' => false,
-                    'error' => 'リクエスト数が多すぎます。しばらくお待ちください。',
-                ], 429);
-            }
+            $this->rateLimitService->consume('email_reply.ip.' . $clientIp, $limit, $window);
+        } catch (RateLimitExceededException) {
+            return $this->json([
+                'success' => false,
+                'error' => 'リクエスト数が多すぎます。しばらくお待ちください。',
+            ], 429);
         } catch (\Throwable $e) {
             $this->logger->warning('Email IP rate limit skipped: ' . $this->redactedMessage($e->getMessage()));
         }
@@ -526,6 +569,11 @@ class ChatApiController extends AbstractController
      */
     public function emailReplyRequest(Request $request): JsonResponse
     {
+        $oversized = $this->rejectOversizedBody($request);
+        if ($oversized !== null) {
+            return $oversized;
+        }
+
         $validation = $this->validateEmailReplyInput($request);
         if ($validation instanceof JsonResponse) {
             return $validation;
@@ -665,6 +713,16 @@ class ChatApiController extends AbstractController
      */
     public function feedback(Request $request): JsonResponse
     {
+        $oversized = $this->rejectOversizedBody($request);
+        if ($oversized !== null) {
+            return $oversized;
+        }
+
+        $rateLimitResponse = $this->enforceFeedbackRateLimit($request);
+        if ($rateLimitResponse !== null) {
+            return $rateLimitResponse;
+        }
+
         $validation = $this->validateFeedbackInput($request);
         if ($validation instanceof JsonResponse) {
             return $validation;
@@ -687,6 +745,37 @@ class ChatApiController extends AbstractController
             'success' => true,
             'message' => 'フィードバックありがとうございます。',
         ]);
+    }
+
+    /**
+     * フィードバック投稿の IP 単位レート制限（60/時。#25）。
+     *
+     * フィードバックは公開の書き込みなので、セッション単位の重複防止とは別に
+     * IP で抑える。リミッタの障害時は警告を残してスキップする。
+     */
+    private function enforceFeedbackRateLimit(Request $request): ?JsonResponse
+    {
+        if ($this->rateLimitService === null) {
+            return null;
+        }
+
+        $clientIp = $request->getClientIp() ?? '';
+        if ($clientIp === '') {
+            return null;
+        }
+
+        try {
+            $this->rateLimitService->enforce('ip.' . $clientIp, 'feedback');
+        } catch (RateLimitExceededException) {
+            return $this->json([
+                'success' => false,
+                'error' => 'リクエスト数が多すぎます。しばらくお待ちください。',
+            ], 429);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Feedback IP rate limit skipped: ' . $this->redactedMessage($e->getMessage()));
+        }
+
+        return null;
     }
 
     /**

@@ -33,7 +33,10 @@ use Plugin\AiChatAssistant42\Service\EmailReplyService;
 use Plugin\AiChatAssistant42\Service\NotificationService;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
+use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Psr\Log\LoggerInterface;
+use Psr\Log\Test\TestLogger;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Mailer\Exception\TransportException;
@@ -73,17 +76,7 @@ class ChatApiControllerTest extends TestCase
     /** @var array{matched: bool, response?: string, response_type?: string} */
     private array $scenarioResult = ['matched' => false];
 
-    /** 直近1分のセッション別リクエスト数（レート制限用） */
-    private int $sessionRecentCount = 0;
-
-    /** session 集計を失敗させる（IP 側と同じフェイルセーフを検証する用） */
-    private bool $sessionCountThrows = false;
-
-    /** 直近1分の IP 別リクエスト数（レート制限用） */
-    private int $ipRecentCount = 0;
-
-    /** 1時間あたりのメール返信依頼件数（レート制限用） */
-    private int $emailReplyRecentCount = 0;
+    private RateLimitService $rateLimitService;
 
     /** @var array{allowed: bool, reason?: string} checkAccessRules の戻り値 */
     private array $accessResult = ['allowed' => true];
@@ -96,9 +89,6 @@ class ChatApiControllerTest extends TestCase
 
     /** @var array<int, array{0: string, 1: string}> isValidModel の呼び出し記録 */
     private array $modelValidCalls = [];
-
-    /** @var array<int, array{0: string, 1: \DateTimeImmutable}> countRecentBySession の呼び出し記録 */
-    private array $sessionCountCalls = [];
 
     /** @var array<int, array{0: string, 1: string, 2: string, 3: int, 4: string}> create の呼び出し記録 */
     private array $factoryCalls = [];
@@ -130,23 +120,7 @@ class ChatApiControllerTest extends TestCase
             });
 
         $this->chatLogRepository = $this->createMock(ChatLogRepository::class);
-        $this->chatLogRepository->method('countRecentBySession')
-            ->willReturnCallback(function (string $sessionId, \DateTimeImmutable $since): int {
-                $this->sessionCountCalls[] = [$sessionId, $since];
-
-                if ($this->sessionCountThrows) {
-                    throw new \RuntimeException('client_ip column does not exist');
-                }
-
-                return $this->sessionRecentCount;
-            });
-        $this->chatLogRepository->method('countRecentByIp')
-            ->willReturnCallback(fn (string $ip, \DateTimeImmutable $since): int => $this->ipRecentCount);
-        $this->chatLogRepository->method('countEmailReplyBySession')
-            ->willReturnCallback(
-                fn (string $sessionId, \DateTimeImmutable $since): int => $this->emailReplyRecentCount
-            );
-        $this->chatLogRepository->method('countEmailReplyByIp')->willReturn(0);
+        $this->rateLimitService = new RateLimitService(new ArrayAdapter());
 
         $this->chatFlowService = $this->createMock(ChatFlowService::class);
         $this->chatFlowService->method('checkAccessRules')
@@ -197,8 +171,10 @@ class ChatApiControllerTest extends TestCase
     //  Helper
     // ================================================================
 
-    private function createController(?LoggerInterface $logger = null): ChatApiController
-    {
+    private function createController(
+        ?LoggerInterface $logger = null,
+        ?RateLimitService $rateLimitService = null,
+    ): ChatApiController {
         return new ChatApiController(
             $this->aiAgentFactory,
             $this->productRepository,
@@ -213,8 +189,30 @@ class ChatApiControllerTest extends TestCase
             $logger ?? $this->createMock(LoggerInterface::class),
             $this->productToolExecutor,
             $this->chatLogRepository,
-            $this->emailHashService
+            $this->emailHashService,
+            null,
+            $rateLimitService ?? $this->rateLimitService
         );
+    }
+
+    /**
+     * チャットの session バケットを上限まで使い切る（chat は session N/分）。
+     */
+    private function exhaustChatSession(int $limit): void
+    {
+        for ($i = 0; $i < $limit; $i++) {
+            $this->rateLimitService->consume('chat.session.' . self::VALID_SESSION_ID, $limit, 60);
+        }
+    }
+
+    /**
+     * チャットの IP バケットを上限まで使い切る（chat は IP 2N/分）。
+     */
+    private function exhaustChatIp(int $limit): void
+    {
+        for ($i = 0; $i < $limit; $i++) {
+            $this->rateLimitService->consume('chat.ip.127.0.0.1', $limit, 60);
+        }
     }
 
     /**
@@ -383,7 +381,7 @@ class ChatApiControllerTest extends TestCase
 
     public function testSessionRateLimitReturns429(): void
     {
-        $this->sessionRecentCount = 30;
+        $this->exhaustChatSession(30);
         $this->aiAgentFactory->expects(self::never())->method('create');
 
         $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
@@ -397,7 +395,7 @@ class ChatApiControllerTest extends TestCase
 
     public function testSessionRateLimitMessageIsTagged(): void
     {
-        $this->sessionRecentCount = 30;
+        $this->exhaustChatSession(30);
 
         $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
             'message' => 'こんにちは',
@@ -410,8 +408,7 @@ class ChatApiControllerTest extends TestCase
 
     public function testIpRateLimitReturns429(): void
     {
-        $this->sessionRecentCount = 0;
-        $this->ipRecentCount = 60;
+        $this->exhaustChatIp(60);
         $this->aiAgentFactory->expects(self::never())->method('create');
 
         $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
@@ -424,52 +421,195 @@ class ChatApiControllerTest extends TestCase
     }
 
     /**
-     * IP 上限が session 上限の 2 倍であることを境界で固定する。
-     *
-     * rate_limit_per_minute=30 のとき、session 29 + IP 59 は通過し、IP 60 で拒否。
+     * IP 上限が session 上限の 2 倍（rate_limit_per_minute=30 なら 60）であることを
+     * 境界で固定する。59 回消費済みなら 60 回目は通り、61 回目で拒否。
      */
     public function testIpRateLimitIsTwiceSessionLimit(): void
     {
         $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
-        $this->sessionRecentCount = 29;
-        $this->ipRecentCount = 59;
+        $this->exhaustChatIp(59);
 
         $allowed = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
             'message' => 'こんにちは',
             'session_id' => self::VALID_SESSION_ID,
         ]));
-        self::assertSame(200, $allowed->getStatusCode(), 'session 29 / IP 59 は上限未満');
-
-        $this->sessionRecentCount = 0;
-        $this->ipRecentCount = 60;
+        self::assertSame(200, $allowed->getStatusCode(), 'IP 60 回目は通る');
 
         $blocked = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
             'message' => 'こんにちは',
             'session_id' => self::VALID_SESSION_ID,
         ]));
-        self::assertSame(429, $blocked->getStatusCode(), 'IP 上限は session の 2 倍（60 で拒否）');
+        self::assertSame(429, $blocked->getStatusCode(), 'IP 上限は session の 2 倍（61 回目で拒否）');
+        self::assertStringContainsString('（ip）', $this->decode($blocked)['error']);
     }
 
     /**
-     * session 集計が失敗しても IP 側と同じフェイルセーフでチャットを継続する。
-     *
-     * 旧実装は session 集計だけ try/catch の外にあり、`client_ip` カラムが無い
-     * 旧環境などで集計が落ちるとチャットが 500 になっていた（不具合 D2）。
+     * レート制限は設定 rate_limit_per_minute の値 N を session 上限に使う（#25）。
      */
-    public function testSessionRateLimitFailureDoesNotBreakChat(): void
+    public function testChatRateLimitUsesConfiguredLimit(): void
+    {
+        $this->config->setRateLimitPerMinute(2);
+        $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
+
+        for ($i = 0; $i < 2; $i++) {
+            $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+                'message' => 'こんにちは',
+                'session_id' => self::VALID_SESSION_ID,
+            ]));
+            self::assertSame(200, $response->getStatusCode(), ($i + 1) . ' 回目は通る');
+        }
+
+        $blocked = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+            'message' => 'こんにちは',
+            'session_id' => self::VALID_SESSION_ID,
+        ]));
+        self::assertSame(429, $blocked->getStatusCode(), '3 回目は N=2 超過で拒否');
+        self::assertStringContainsString('（session）', $this->decode($blocked)['error']);
+    }
+
+    /**
+     * リミッタ障害時は warning を残してチャットを継続する（旧実装のフェイルセーフ）。
+     */
+    public function testRateLimitFailureDoesNotBreakChat(): void
     {
         $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
-        $this->sessionCountThrows = true;
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->method('consume')->willThrowException(new \RuntimeException('cache backend down'));
+        $logger = new TestLogger();
 
-        $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', [
+        $response = $this->createController($logger, $rateLimit)->chat($this->jsonRequest('/ai-chat-assistant/chat', [
             'message' => 'こんにちは',
             'session_id' => self::VALID_SESSION_ID,
         ]));
 
-        self::assertSame(200, $response->getStatusCode(), '集計失敗はレート制限スキップとして扱う');
+        self::assertSame(200, $response->getStatusCode(), 'リミッタ障害はレート制限スキップとして扱う');
         self::assertSame('ok', $this->decode($response)['reply']);
-        // session 集計は試行済み（スキップして IP 側へ進む）
-        self::assertCount(1, $this->sessionCountCalls);
+        $warnings = $logger->recordsByLevel['warning'] ?? [];
+        self::assertCount(2, $warnings, 'session と IP の 2 件を warning に残す');
+        self::assertStringContainsString('Session rate limit skipped', $warnings[0]['message']);
+        self::assertStringContainsString('IP rate limit skipped', $warnings[1]['message']);
+    }
+
+    // ================================================================
+    //  S13 ボディサイズ上限（#25）
+    // ================================================================
+
+    public function testOversizedChatBodyReturns413WithoutCallingAi(): void
+    {
+        $this->aiAgentFactory->expects(self::never())->method('create');
+        $body = json_encode(['message' => 'こんにちは', 'session_id' => self::VALID_SESSION_ID]);
+        $oversized = str_pad((string) $body, 32769, ' ');
+
+        $response = $this->chat(Request::create(
+            '/ai-chat-assistant/chat',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            $oversized
+        ));
+
+        self::assertSame(413, $response->getStatusCode());
+        self::assertFalse($this->decode($response)['success']);
+        self::assertStringContainsString('大きすぎます', $this->decode($response)['error']);
+    }
+
+    public function testOversizedEmailReplyBodyReturns413(): void
+    {
+        $this->chatLogRepository->expects(self::never())->method('updateEmailReplyAddressHashed');
+        $body = json_encode(['session_id' => self::VALID_SESSION_ID, 'email' => self::VALID_EMAIL]);
+        $oversized = str_pad((string) $body, 32769, ' ');
+
+        $response = $this->emailReply(Request::create(
+            '/ai-chat-assistant/email-reply-request',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            $oversized
+        ));
+
+        self::assertSame(413, $response->getStatusCode());
+        self::assertStringContainsString('大きすぎます', $this->decode($response)['error']);
+    }
+
+    public function testOversizedFeedbackBodyReturns413(): void
+    {
+        $body = json_encode(['session_id' => self::VALID_SESSION_ID, 'feedback' => 'positive']);
+        $oversized = str_pad((string) $body, 32769, ' ');
+
+        $response = $this->createController()->feedback(Request::create(
+            '/ai-chat-assistant/feedback',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            $oversized
+        ));
+
+        self::assertSame(413, $response->getStatusCode());
+        self::assertStringContainsString('大きすぎます', $this->decode($response)['error']);
+    }
+
+    /**
+     * JSON ボディが上限ちょうど（32 KiB）なら通常の処理へ進む。
+     */
+    public function testBodyAtSizeLimitIsStillAccepted(): void
+    {
+        $this->scenarioResult = ['matched' => true, 'response' => '定型応答', 'response_type' => 'text'];
+        $body = (string) json_encode(['message' => '返品について', 'session_id' => self::VALID_SESSION_ID]);
+        $padded = str_pad($body, 32768, ' ');
+
+        $response = $this->chat(Request::create(
+            '/ai-chat-assistant/chat',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            $padded
+        ));
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    public function testFeedbackRateLimitReturns429(): void
+    {
+        for ($i = 0; $i < RateLimitService::LIMITS['feedback']; $i++) {
+            $this->rateLimitService->enforce('ip.127.0.0.1', 'feedback');
+        }
+
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::never())->method('getRepository');
+        $controller = new ChatApiController(
+            $this->aiAgentFactory,
+            $this->productRepository,
+            $this->configRepository,
+            $this->chatLogger,
+            $this->aiModelRegistry,
+            $em,
+            $this->chatFlowService,
+            $this->emailReplyService,
+            $this->notificationService,
+            $this->apiKeyEncryptor,
+            $this->createMock(LoggerInterface::class),
+            $this->productToolExecutor,
+            $this->chatLogRepository,
+            $this->emailHashService,
+            null,
+            $this->rateLimitService
+        );
+
+        $response = $controller->feedback($this->jsonRequest('/ai-chat-assistant/feedback', [
+            'session_id' => self::VALID_SESSION_ID,
+            'feedback' => 'positive',
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('リクエスト数が多すぎます', $this->decode($response)['error']);
     }
 
     // ================================================================
@@ -617,9 +757,6 @@ class ChatApiControllerTest extends TestCase
         self::assertSame([[self::VALID_SESSION_ID, 'おすすめは？']], $this->accessRuleCalls);
         self::assertSame(['おすすめは？'], $this->scenarioCalls);
         self::assertSame([['openai', 'gpt-4o']], $this->modelValidCalls);
-        self::assertCount(1, $this->sessionCountCalls);
-        self::assertSame(self::VALID_SESSION_ID, $this->sessionCountCalls[0][0]);
-        self::assertInstanceOf(\DateTimeImmutable::class, $this->sessionCountCalls[0][1]);
         self::assertSame(
             [['openai', 'sk-test-dummy', 'gpt-4o', 4096, 'システムプロンプト']],
             $this->factoryCalls,
@@ -729,12 +866,31 @@ class ChatApiControllerTest extends TestCase
 
     public function testEmailReplyRateLimitReturns429(): void
     {
-        // MAX_EMAIL_REPLY_PER_HOUR = 10
-        $this->emailReplyRecentCount = 10;
+        // MAX_EMAIL_REPLY_PER_HOUR = 10。session バケットを使い切る
+        for ($i = 0; $i < 10; $i++) {
+            $this->rateLimitService->consume('email_reply.session.' . self::VALID_SESSION_ID, 10, 3600);
+        }
         $this->chatLogRepository->expects(self::never())->method('updateEmailReplyAddressHashed');
         // 上限超過時は通知も送らない（レート制限より前に通知が走る退行を検知）
         $this->emailReplyService->expects(self::never())->method('sendBoth');
         $this->notificationService->expects(self::never())->method('checkAndSend');
+
+        $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+            'session_id' => self::VALID_SESSION_ID,
+            'email' => self::VALID_EMAIL,
+        ]));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertStringContainsString('リクエスト数が多すぎます', $this->decode($response)['error']);
+    }
+
+    public function testEmailReplyIpRateLimitReturns429(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->rateLimitService->consume('email_reply.ip.127.0.0.1', 10, 3600);
+        }
+        $this->chatLogRepository->expects(self::never())->method('updateEmailReplyAddressHashed');
+        $this->emailReplyService->expects(self::never())->method('sendBoth');
 
         $response = $this->emailReply($this->jsonRequest('/ai-chat-assistant/email-reply-request', [
             'session_id' => self::VALID_SESSION_ID,

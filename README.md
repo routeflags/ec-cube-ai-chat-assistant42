@@ -655,6 +655,15 @@ Supported rules include:
 
 Rate limiting is also applied to the MCP HTTP endpoint.
 
+The public storefront APIs (`/api/ai-chat-assistant/*`) have no authentication by design
+(API keys cannot be embedded in a public widget), so they are protected by:
+
+* Atomic rate limiting that works across concurrent requests (inter-process lock):
+  * `chat`: session `N`/minute and IP `2N`/minute, where `N` is the `rate_limit_per_minute` setting
+  * `email-reply-request`: 10/hour per session and per IP
+  * `feedback`: 60/hour per IP
+* A 32 KiB JSON body limit (`413` when exceeded) in addition to the existing 2000-character `message` limit
+
 ---
 
 # Notifications
@@ -682,9 +691,10 @@ These include:
 * Log anonymization
 * Scenario input validation
 * Regular-expression injection protection
-* Session-based rate limiting
+* Atomic rate limiting across concurrent requests (session / IP / MCP tool buckets)
 * Per-IP MCP rate limiting
 * Tool-specific MCP rate limiting
+* Public chat API input limits (32 KiB JSON body, 2000-character message)
 * JSON-RPC 2.0 validation
 * Content-Type validation
 * SQL wildcard escaping
