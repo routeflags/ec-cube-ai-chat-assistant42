@@ -23,8 +23,12 @@ use Psr\Cache\CacheItemPoolInterface;
  * CacheItemPoolInterface (cache.app) に mcp.ratelimit.{client}.{tool}.{slot} キーでカウントを保存する。
  * バケットの幅は既定 60 秒（分単位）。WINDOW_SECONDS に載っているツールだけその秒数になる。
  * get_stock と authorize は 60/min、register（DCR）は 10/hour、
- * prepare_order は 20/min、place_order は 5/min、他は 120/min。
+ * prepare_order は 20/min、place_order は 5/min、feedback は 60/hour、他は 120/min。
  * IP 単位の試行制限として mcp_request（全 POST）600/min・mcp_auth_fail（認証失敗）30/15分 がある。
+ *
+ * 読み書きは RateLimitLock（flock）でプロセス間排他する（#26）。
+ * PHP-FPM の複数ワーカーが同じファイルキャッシュを共有する構成でも、
+ * 同じキーのカウントを失わない（マルチホストでロックを共有しない構成は残課題）。
  *
  * {client} は呼び出し側が渡す識別子（OAuth の会員 / トークン / IP）。
  */
@@ -50,6 +54,8 @@ class RateLimitService
         'mcp_request' => 600,
         // 認証失敗だけを数える IP 単位の制限。総当たりを抑えるため厳しめ（15 分 30 回）。
         'mcp_auth_fail' => 30,
+        // フィードバック投稿は公開の書き込み。セッション単位の重複防止とは別に IP で抑える。
+        'feedback' => 60,
         'default' => 120,
     ];
 
@@ -61,13 +67,19 @@ class RateLimitService
     private const WINDOW_SECONDS = [
         'register' => 3600,
         'mcp_auth_fail' => 900,
+        'feedback' => 3600,
     ];
 
     private const DEFAULT_WINDOW_SECONDS = 60;
 
+    /** @var RateLimitLock */
+    private $lock;
+
     public function __construct(
         private CacheItemPoolInterface $cache,
+        ?RateLimitLock $lock = null,
     ) {
+        $this->lock = $lock ?? new RateLimitLock();
     }
 
     /**
@@ -85,10 +97,9 @@ class RateLimitService
      * trusted_headers: ['x-forwarded-for','x-forwarded-proto'] を設定すること。
      * 未設定時は全ユーザが同一バケット (127.0.0.1) を共有し誤爆 DoS になる。
      *
-     * 注意 (非アトミック): 本実装は read-modify-write のため並行リクエストで競合し
-     * 制限を超過し得る（本来 15 になるべきところ 6 のまま等）。Phase2 で
-     * symfony/rate-limiter (RateLimiterFactory) への移行を検討する。短期は
-     * 閾値超過を許容する旨をコメントし、必要に応じて limit * 0.9 等の緩和を検討する。
+     * 注意 (非アトミック): read-modify-write の競合は RateLimitLock（flock）で
+     * プロセス間排他する（#26）。ロックファイルが開けない環境では警告を残して
+     * ロックなしで続行する（RateLimitLock のコメントを参照）。
      *
      * @param string $ip       クライアント識別キー（McpAccessPolicy が会員 / トークン / IP から作る）
      * @param string $toolName ツール名（get_stock / authorize は 60、register は 10、他は 120）
@@ -108,14 +119,55 @@ class RateLimitService
         $raw = sprintf('mcp.ratelimit.%s.%s.%d', $sanitizedIp, $normalizedTool, $slot);
         $key = preg_replace('/[^A-Za-z0-9_.]/', '_', $raw);
 
-        $item = $this->cache->getItem($key);
-        $count = $item->isHit() ? (int) $item->get() : 0;
-        $count++;
+        $this->increment($key, $limit, $window);
+    }
 
-        $item->set($count);
-        // バケット幅で失効させる（分単位なら 60 秒、時単位なら 3600 秒）
-        $item->expiresAfter($window);
-        $this->cache->save($item);
+    /**
+     * 呼び出し側が上限と窓（秒）を決めてカウントを消費する。
+     *
+     * チャット API の `chat` / `email-reply-request` のように上限が設定や
+     * エンドポイントごとに違う場所で使う（#25）。
+     * 処理の前に呼んでバケットを予約するため、並列リクエストでも上限を超えない。
+     *
+     * `$key` は他の用途と被らない接頭辞付きの文字列（例: `chat.session.<uuid>`）。
+     *
+     * @throws RateLimitExceededException
+     */
+    public function consume(string $key, int $limit, int $windowSeconds): void
+    {
+        if ($limit <= 0 || $windowSeconds <= 0) {
+            return;
+        }
+
+        $slot = intdiv(time(), $windowSeconds);
+        $sanitized = str_replace([':', '.', '/'], '_', $key);
+        $raw = sprintf('mcp.ratelimit.%s.%d', $sanitized, $slot);
+        $psrKey = preg_replace('/[^A-Za-z0-9_.]/', '_', $raw);
+
+        $this->increment($psrKey, $limit, $windowSeconds);
+    }
+
+    /**
+     * 1 回分を数えて上限を超えていれば例外にする。
+     *
+     * 読み書きはロックで囲む。超過後も数は増やし続ける（Retry-After は窓の
+     * 残りではなく窓幅を返す既存仕様を維持する）。
+     *
+     * @throws RateLimitExceededException
+     */
+    private function increment(string $key, int $limit, int $window): void
+    {
+        $count = 0;
+        $this->lock->synchronized($key, function () use ($key, $window, &$count): void {
+            $item = $this->cache->getItem($key);
+            $count = $item->isHit() ? (int) $item->get() : 0;
+            $count++;
+
+            $item->set($count);
+            // バケット幅で失効させる（分単位なら 60 秒、時単位なら 3600 秒）
+            $item->expiresAfter($window);
+            $this->cache->save($item);
+        });
 
         if ($count > $limit) {
             throw new RateLimitExceededException($limit, $window);

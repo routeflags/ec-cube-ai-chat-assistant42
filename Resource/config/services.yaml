@@ -65,9 +65,14 @@ services:
     Plugin\AiChatAssistant42\Service\OrderFlowInterface:
         alias: Plugin\AiChatAssistant42\Service\PurchaseFlowOrderFlow
 
+    # レート制限の読み書きをプロセス間で排他するロック（#26）。
+    # $directory は未指定なら sys_get_temp_dir()。$logger は autowire。
+    Plugin\AiChatAssistant42\Service\RateLimitLock: ~
+
     Plugin\AiChatAssistant42\Service\RateLimitService:
         arguments:
-            - '@cache.app'
+            $cache: '@cache.app'
+            $lock: '@Plugin\AiChatAssistant42\Service\RateLimitLock'
 
     Plugin\AiChatAssistant42\Service\McpAccessPolicy:
         arguments:

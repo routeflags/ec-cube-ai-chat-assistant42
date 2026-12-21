@@ -151,4 +151,102 @@ class RateLimitServiceTest extends TestCase
         $this->expectException(RateLimitExceededException::class);
         $service->enforce('ip.10.0.0.9', 'mcp_auth_fail');
     }
+
+    // ------------------------------------------------------------------
+    //  呼び出し側が上限を決める consume()（#25 / #26）
+    // ------------------------------------------------------------------
+
+    public function testConsumeAllowsExactlyTheLimitAndThenThrows(): void
+    {
+        $service = new RateLimitService(new ArrayAdapter());
+        $key = 'chat.session.' . uniqid('', true);
+
+        $service->consume($key, 3, 60);
+        $service->consume($key, 3, 60);
+        $service->consume($key, 3, 60);
+
+        $this->expectException(RateLimitExceededException::class);
+        $this->expectExceptionMessage('Retry after 60 seconds');
+        $service->consume($key, 3, 60);
+    }
+
+    public function testConsumeReturnsLimitAndWindowInException(): void
+    {
+        $service = new RateLimitService(new ArrayAdapter());
+        $key = 'email_reply.session.' . uniqid('', true);
+        $service->consume($key, 1, 3600);
+
+        try {
+            $service->consume($key, 1, 3600);
+            $this->fail('RateLimitExceededException が投げられませんでした');
+        } catch (RateLimitExceededException $e) {
+            $this->assertSame(1, $e->getLimit());
+            $this->assertSame(3600, $e->getRetryAfterSeconds());
+        }
+    }
+
+    public function testConsumeKeepsDifferentKeysSeparate(): void
+    {
+        $service = new RateLimitService(new ArrayAdapter());
+        $keyA = 'chat.session.same' . uniqid('', true);
+        $keyB = 'chat.ip.203.0.113.9';
+
+        $service->consume($keyA, 1, 60);
+        $service->consume($keyB, 1, 60);
+
+        // それぞれ 1 回分を使い切った。別キーなので互いに影響しない
+        $this->assertTrue(true);
+        try {
+            $service->consume($keyA, 1, 60);
+            $this->fail('A は上限超過');
+        } catch (RateLimitExceededException) {
+            // expected
+        }
+        try {
+            $service->consume($keyB, 1, 60);
+            $this->fail('B も上限超過');
+        } catch (RateLimitExceededException) {
+            // expected
+        }
+    }
+
+    public function testConsumeWithNonPositiveLimitIsIgnored(): void
+    {
+        $service = new RateLimitService(new ArrayAdapter());
+
+        $service->consume('chat.session.disabled', 0, 60);
+        $service->consume('chat.session.disabled', 0, 60);
+        $service->consume('chat.session.disabled', -1, 0);
+
+        $this->assertTrue(true);
+    }
+
+    public function testFeedbackLimitIsDefined(): void
+    {
+        $this->assertSame(60, RateLimitService::LIMITS['feedback']);
+        $this->assertGreaterThan(RateLimitService::LIMITS['place_order'], RateLimitService::LIMITS['feedback']);
+    }
+
+    public function testEnforceUsesLockForReadModifyWrite(): void
+    {
+        $lock = new class () extends \Plugin\AiChatAssistant42\Service\RateLimitLock {
+            /** @var array<int, string> */
+            public array $keys = [];
+
+            public function synchronized(string $key, callable $callback): mixed
+            {
+                $this->keys[] = $key;
+
+                return $callback();
+            }
+        };
+        $service = new RateLimitService(new ArrayAdapter(), $lock);
+
+        $service->enforce('10.0.0.5', 'get_stock');
+        $service->consume('chat.session.lock-check', 5, 60);
+
+        $this->assertCount(2, $lock->keys);
+        $this->assertStringContainsString('mcp.ratelimit.10_0_0_5.get_stock.', $lock->keys[0]);
+        $this->assertStringContainsString('mcp.ratelimit.chat_session_lock_check.', $lock->keys[1]);
+    }
 }
