@@ -293,18 +293,6 @@ class Config extends \Eccube\Entity\AbstractEntity
     }
 
     /**
-     * 管理画面表示用のマスク済みトークン。末尾 4 文字のみ残す。
-     */
-    public function getMaskedMcpAccessToken(): string
-    {
-        if ($this->mcp_access_token === null) {
-            return '';
-        }
-
-        return '••••' . substr($this->mcp_access_token, -4);
-    }
-
-    /**
      * CORS 許可オリジンの生文字列（未設定なら null）。
      */
     public function getMcpAllowedOrigins(): ?string
