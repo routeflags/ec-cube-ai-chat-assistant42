@@ -130,6 +130,7 @@ AI チャットの基本設定を行います。
 | AI応答生成 | `api.openai.com` / `api.anthropic.com` / `generativelanguage.googleapis.com` | HTTPS (TLS 1.2+) | 選択したプロバイダのみ。ペイロードは `messages` + `tools` の最小限 |
 | モデル定義同期 | `routeflags.com/dist/ec_chat/ai_models.json` | HTTPS | 1日1回、ETag/Last-Modified による条件付き取得。失敗時は同梱 `Resource/config/ai_models.json` にフォールバック |
 | デザイン同期 | `routeflags.com/dist/ec_chat/design_settings.json` | HTTPS | 同上。`license_*` のみリモート正本、`widget_*` はローカル保持 |
+| チャットログ同期（任意） | `AI_CHAT_SYNC_ENDPOINT` で指定した先 | **HTTPS のみ** | 未設定なら送信しません（`app:ai-chat-assistant:sync-logs`）。平文の http やリダイレクトは使いません（警告を残して無効化）。 |
 
 #### ログ
 

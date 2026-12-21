@@ -33,6 +33,10 @@ use DateTimeImmutable;
  *   - ユーザーメッセージは文字列長のみ記録（本文は送信しない）
  *   - アシスタント返答も文字列長のみ記録
  *   - IP アドレス・メールアドレス・個人を特定する情報は一切送信しない
+ *
+ * 転送先は `AI_CHAT_SYNC_ENDPOINT` で指定し、**https のみ**を許可する（#40）。
+ * 他の外部送信（AiModelSyncService / AbstractPluginDataSyncService /
+ * NotificationService）と規則を揄える。
  */
 class LogSyncService
 {
@@ -76,6 +80,9 @@ class LogSyncService
                 $this->httpClient->request('POST', $endpoint, [
                     'json' => $payload,
                     'timeout' => 30,
+                    // 平文の http やリダイレクトで会話内容を含む送信結果が漏れないようにする。
+                    'protocols' => ['https'],
+                    'allow_redirects' => false,
                 ]);
 
                 $chatLog->setSyncedAt($now);
@@ -138,12 +145,29 @@ class LogSyncService
     /**
      * 同期先のリモートエンドポイント URL を取得する。
      *
-     * @return string|null 未設定の場合は null
+     * https 以外のスキームは使わない（警告を残して null）。リモートには
+     * 会話本文を含む匿名化ログを送るため、平文の http で経路上から読まれない
+     * ようにする。
+     *
+     * @return string|null 未設定または無効な場合は null
      */
     private function getRemoteEndpoint(): ?string
     {
         $endpoint = getenv(self::REMOTE_ENDPOINT_ENV);
+        $endpoint = is_string($endpoint) ? trim($endpoint) : '';
+        if ($endpoint === '') {
+            return null;
+        }
 
-        return ($endpoint !== false && $endpoint !== '') ? $endpoint : null;
+        $scheme = parse_url($endpoint, PHP_URL_SCHEME);
+        if (!is_string($scheme) || strtolower($scheme) !== 'https') {
+            $this->logger->warning('AI_CHAT_SYNC_ENDPOINT must use https; the configured endpoint is ignored.', [
+                'scheme' => is_string($scheme) ? $scheme : '',
+            ]);
+
+            return null;
+        }
+
+        return $endpoint;
     }
 }
