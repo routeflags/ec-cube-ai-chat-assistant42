@@ -127,10 +127,15 @@ class McpHttpController
 
         $origin = $this->corsOrigin($request);
 
-        // 軽量 Content-Type 415: JSON 以外は 415 で拒否（MCP Inspector は JSON を送るため影響なし）
-        $contentType = $request->headers->get('Content-Type', '');
-        if ($contentType !== '' && stripos($contentType, 'application/json') === false) {
-            $error = $this->mcpHttpService->writeErrorResponse(null, -32700, 'Parse error: Content-Type must be application/json');
+        // Content-Type 415: JSON-RPC を載せられない型は拒否する。
+        // 許可する型は acceptsJsonRpcContentType() を参照。
+        $contentType = (string) $request->headers->get('Content-Type', '');
+        if (!$this->acceptsJsonRpcContentType($contentType)) {
+            $error = $this->mcpHttpService->writeErrorResponse(
+                null,
+                -32700,
+                sprintf('Parse error: Content-Type must be application/json (got %s)', substr($contentType, 0, 60))
+            );
             $resp = $this->jsonResponseWithCors($error, 415, $origin);
             $resp->headers->set('Content-Type', 'application/json; charset=utf-8');
 
@@ -307,6 +312,31 @@ class McpHttpController
         // Do not set Allow-Credentials with wildcard
         // WebMCP tools permission: top-level documents may register tools; cross-origin iframes need allow="tools"
         $response->headers->set('Permissions-Policy', 'tools=self');
+    }
+
+    /**
+     * POST /mcp の本文を JSON-RPC として受け取れる Content-Type か。
+     *
+     * MCP の仕様は `application/json` だが、OpenAI（ChatGPT）の MCP クライアントは
+     * `application/octet-stream` で JSON-RPC を送ってくる（ChatGPT の
+     * カスタム MCP コネクタで POST /mcp が 415 になり、tools/list を取れない実測がある）。
+     * `text/plain` など JSON-RPC を載せる意図のない型は 415 のままにする。
+     */
+    private function acceptsJsonRpcContentType(string $contentType): bool
+    {
+        $mediaType = strtolower(trim(explode(';', $contentType, 2)[0]));
+
+        // ヘッダが無い場合は従来どおり本文の JSON 検証に任せる
+        if ($mediaType === '') {
+            return true;
+        }
+
+        if (str_starts_with($mediaType, 'application/json') || str_ends_with($mediaType, '+json')) {
+            return true;
+        }
+
+        // ChatGPT / OpenAI の MCP クライアント
+        return $mediaType === 'application/octet-stream' || $mediaType === 'text/octet-stream';
     }
 
     /**

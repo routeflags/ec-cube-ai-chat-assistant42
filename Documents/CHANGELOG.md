@@ -15,6 +15,7 @@
 - `place_order` の金額上限と支払方法の検証を購入フロー適用の前に移し、受注作成・在庫減算のあとで上限超過に気付く経路をなくした
 
 ### Fixed
+- **ChatGPT に接続してもツールが使えなかったのを修正**。OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を `Content-Type: application/octet-stream` で送るため、`POST /mcp` が 415 を返し `tools/list` を取得できなかった（Apache のアクセスログで `POST /mcp` が 415 になるのを実測）。`application/octet-stream`（と `text/octet-stream`）を JSON 本文として受け付ける（`text/plain` などは 415 のまま）
 - 入れ子トランザクション（EC-CUBE のリクエストトランザクションの中）で `place_order` が失敗すると、外側ごと巻き戻されて失敗の監査ログまで消えていた。自分の savepoint だけを巻き戻し、外側のトランザクションを生かす
 - `place_order` が明細ごとの数量・税抜単価を `prepare_order` 時のスナップショット（`OrderDraftItem`）と照合するようにした（2 明細の値上がり・値下がりが相殺されても検出する）
 - `prepare_order` がドラフトと明細を 2 回の flush で保存していたのを 1 回にした（明細の保存に失敗して「明細なしドラフト」だけが残る余地をなくす）

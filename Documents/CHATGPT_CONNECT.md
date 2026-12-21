@@ -86,6 +86,7 @@ https://<店舗ドメイン>/.well-known/mcp.json
 | --- | --- | --- |
 | 「接続できません」 | 店舗が HTTP / ベーシック認証 / WAF で保護されている | HTTPS で公開し、`/mcp` と `/.well-known/mcp.json` を認証不要で通す |
 | 404 | EC-CUBE のルーティングに載っていない | プラグインを有効化し、キャッシュを削除する |
+| 接続できるが「ツールが利用可能になっていない」 | OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を `Content-Type: application/octet-stream` で送るため、古い版では `POST /mcp` が 415 を返し `tools/list` を取れない | 1.3.2 以降に更新する（`application/octet-stream` を JSON として受け付ける） |
 | 接続できるがツールが出ない | プロトコルバージョンの不一致 | 1.1.3 以降に更新する（要求値の交渉に対応） |
 | 429 が頻発する | レート制限は未認証は IP 単位、OAuth は会員単位（既定 120 req/min、`get_stock` 60、`prepare_order` 20、`place_order` 5） | 利用が少ない店舗では通常起きない。頻発する場合は共有 IP の範囲（プロキシ設定）や同一会員の連打を確認する |
 | 商品 URL が `https://www.example.com/...` になる | 店舗の URL が正しく取得できていない | `framework.trusted_proxies` を設定する（`Documents/LOCAL_VERIFICATION.md` のプロキシ節） |

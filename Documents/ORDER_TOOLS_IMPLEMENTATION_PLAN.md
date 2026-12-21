@@ -488,7 +488,7 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 
 | コマンド / 対象 | 結果 |
 | --- | --- |
-| `php vendor/bin/phpunit Tests/Unit` | **650 tests / 2065 assertions OK**（着手時 541） |
+| `php vendor/bin/phpunit Tests/Unit` | **664 tests / 2116 assertions OK**（着手時 541） |
 | `php vendor/bin/phpunit Tests/Integration` | **44 tests / 295 assertions OK** |
 | `Tests/Matrix`（検証コンテナの SQLite / MySQL 8 / PostgreSQL 15） | **54 tests / 288 assertions OK**（**スキップ 0**。ホスト既定は SQLite + ローカル MariaDB で 36 / 192） |
 | `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |

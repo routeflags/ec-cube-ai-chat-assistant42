@@ -261,6 +261,46 @@ SQL;
         $this->assertSame(200, $response->getStatusCode());
     }
 
+    // --------------------------------------------------------------
+    //  Content-Type（ChatGPT は application/octet-stream で送る）
+    // --------------------------------------------------------------
+
+    public function testAcceptsOctetStreamContentTypeFromChatGptClient(): void
+    {
+        // OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を
+        // `application/octet-stream` で送ってくる。ここで 415 にすると
+        // ChatGPT のカスタム MCP コネクタが tools/list を取得できない。
+        [$response] = $this->post(
+            $this->initialize(),
+            ['CONTENT_TYPE' => 'application/octet-stream', 'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testAcceptsJsonContentTypeWithCharset(): void
+    {
+        [$response] = $this->post(
+            $this->initialize(),
+            ['CONTENT_TYPE' => 'application/json; charset=utf-8', 'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testRejectsTextPlainContentTypeWith415(): void
+    {
+        [$response] = $this->post(
+            $this->initialize(),
+            ['CONTENT_TYPE' => 'text/plain', 'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN]
+        );
+
+        $this->assertSame(415, $response->getStatusCode());
+        $body = json_decode((string) $response->getContent(), true);
+        $this->assertSame(-32700, $body['error']['code']);
+        $this->assertStringContainsString('Content-Type must be application/json', $body['error']['message']);
+    }
+
     // ------------------------------------------------------------------
     //  OAuth アクセストークン
     // ------------------------------------------------------------------

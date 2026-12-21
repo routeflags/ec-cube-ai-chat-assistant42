@@ -357,6 +357,21 @@ test.describe('T-05 Error handling (JSON-RPC)', () => {
     await api.dispose();
   });
 
+  test('application/octet-stream (ChatGPT) → 200', async () => {
+    // OpenAI（ChatGPT）の MCP クライアントは JSON-RPC を
+    // application/octet-stream で送ってくる。ここで 415 にすると
+    // ChatGPT のコネクタが tools/list を取得できない。
+    const api = await request.newContext();
+    const res = await api.post(`${baseURL}/mcp`, {
+      data: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      headers: { 'Content-Type': 'application/octet-stream', Accept: 'application/json' },
+    });
+    expect(res.status()).toBe(200);
+    const body = await res.json();
+    expect(Array.isArray(body.result?.tools)).toBe(true);
+    await api.dispose();
+  });
+
   test('GET /mcp → 405 + Allow: POST', async () => {
     const api = await request.newContext();
     const res = await api.get(`${baseURL}/mcp`);
