@@ -39,7 +39,9 @@ https://<店舗ドメイン>/.well-known/mcp.json
    - 説明: 任意（例: 「商品検索・注文履歴」）
    - サーバー URL: `https://<店舗ドメイン>/mcp`
    - 認証: 空欄のままでよい。初回接続時にサーバーの OAuth（`401` と
-     `WWW-Authenticate`）を見つけて、**会員ログイン → 同意**へ自動で進む
+     `WWW-Authenticate`）を見つけて、**会員ログイン → 同意**へ自動で進む。
+     ChatGPT は独自ヘッダを送れないため、管理画面で接続トークンを設定
+     していても ChatGPT では OAuth が使われる
 6. リスク警告を確認して **作成** し、そのプラグインを **インストール** する
 7. 認証を求められたら店舗の会員でログインし、同意画面で許可する
    （表示は公開するスコープ = `catalog.read` / `orders.read` / `orders.write`）
@@ -70,9 +72,9 @@ https://<店舗ドメイン>/.well-known/mcp.json
 
 | 項目 | 期待値 |
 | --- | --- |
-| ツール数 | 7 |
-| ツール名 | `search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag` |
-| 安全注釈 | 7 ツールすべて読み取り専用（`readOnlyHint: true`） |
+| ツール数 | 11 |
+| ツール名 | 商品カタログ 7: `search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`。注文 4: `get_order_history` / `get_order_detail` / `prepare_order` / `place_order` |
+| 安全注釈 | 商品カタログ 7 ツールは読み取り専用（`readOnlyHint: true`）。`prepare_order` は `readOnlyHint: false`、`place_order` は `destructiveHint: true` + `oauth2/orders.write` |
 | 価格 | 税抜表示 |
 | 商品 URL | 店舗の商品詳細ページの絶対 URL |
 
@@ -85,7 +87,7 @@ https://<店舗ドメイン>/.well-known/mcp.json
 | 「接続できません」 | 店舗が HTTP / ベーシック認証 / WAF で保護されている | HTTPS で公開し、`/mcp` と `/.well-known/mcp.json` を認証不要で通す |
 | 404 | EC-CUBE のルーティングに載っていない | プラグインを有効化し、キャッシュを削除する |
 | 接続できるがツールが出ない | プロトコルバージョンの不一致 | 1.1.3 以降に更新する（要求値の交渉に対応） |
-| 429 が頻発する | レート制限はクライアント IP 単位（120 req/min）で、ChatGPT は共有 IP から来る | 利用が少ない店舗では通常起きない。頻発する場合はトークン単位の制限への変更が必要（計画に記載） |
+| 429 が頻発する | レート制限は未認証は IP 単位、OAuth は会員単位（既定 120 req/min、`get_stock` 60、`prepare_order` 20、`place_order` 5） | 利用が少ない店舗では通常起きない。頻発する場合は共有 IP の範囲（プロキシ設定）や同一会員の連打を確認する |
 | 商品 URL が `https://www.example.com/...` になる | 店舗の URL が正しく取得できていない | `framework.trusted_proxies` を設定する（`Documents/LOCAL_VERIFICATION.md` のプロキシ節） |
 | 価格が税込で案内される | EC-CUBE の `price02` は税抜保存 | 仕様。ツール説明にも税抜と明記済み |
 
@@ -93,10 +95,10 @@ https://<店舗ドメイン>/.well-known/mcp.json
 
 ## 5. セキュリティ上の注意
 
-- この接続は **読み取り専用**。注文・カート・顧客情報には触れない。
+- 商品カタログは **読み取り専用**。注文の読み書きは OAuth で会員を認証した場合のみで、会員本人の注文に限られる（`prepare_order` / `place_order` は管理者が支払方法を設定した場合のみ有効）。
 - エンドポイントは公開されている。誰でも店舗の商品カタログを読める状態になる（店頭に並んでいる情報と同じ）。
 - 接続はいつでも解除できる。解除後は相手側からツールは見えない。
-- 注文機能を追加する段階では認証（OAuth）が必須になる。詳細は [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md) の第 7 章。
+- 注文機能は認証（OAuth）が必須。詳細は [MCP OAuth 実装設計](MCP_OAUTH_DESIGN.md) と [注文ツール設計](ORDER_TOOLS_DESIGN.md)。
 
 ### 接続を絞りたい場合
 

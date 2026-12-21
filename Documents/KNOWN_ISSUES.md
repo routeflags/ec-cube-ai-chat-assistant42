@@ -4,8 +4,8 @@
 **追跡対象として**記録する。作業計画 `Documents/plans/dev/chat-usecase-tests.md` は
 `/Documents/plans` が gitignore 対象のため、恒久記録は本ファイルを正本とする。
 
-- 対象バージョン: プラグイン 1.3.0（EC-CUBE 4.2）
-- 検証: `vendor/bin/phpunit Tests/Unit`（541 + 注文書き込み分）/ `vendor/bin/phpunit Tests/Integration`（40）/ `make verify`（6 項目、PHPCS 含む）
+- 対象バージョン: プラグイン 1.3.1（EC-CUBE 4.2）
+- 検証: `vendor/bin/phpunit Tests/Unit`（634 tests / 2015 assertions、1.3.1 時点 632 / 2010 + 会員単位レート制限 2）/ `vendor/bin/phpunit Tests/Integration`（44 tests / 293 assertions）/ `vendor/bin/phpunit Tests/Matrix`（3 DB で 45 tests / 225 assertions、スキップ 0）/ `make verify`（6/6、PHPCS 含む）
 
 ## 一覧
 
@@ -136,11 +136,12 @@ PHPUnit は警告を例外に変換するため、単体テストでは見かけ
 ## 共通の残る制約
 
 - **PHPMD は `make verify` に入れていない。** 既存コードがしきい値を超えており（例: `Service/ProductToolExecutor.php` のクラス循環的複雑度 66 > 65）、ゲートにすると新しい変更と無関係な失敗で常時赤になる。`make lint-phpmd` で単体実行できる。しきい値見直しか既存違反の解消は別タスク。
-- **注文系ツールのレート制限は IP 単位。** `prepare_order` 20/分、`place_order` 5/分を IP キーで数えるため、NAT 配下の複数利用者が上限を共有する。会員単位キーへの変更は follow-up（token は単回使用・15 分で、`prepare_order` 自体にも制限があるため実害は小さい）。
+- **注文系ツールのレート制限は会員・トークン・IP 単位。** OAuth トークンで会員が確定できる場合は会員単位（`cust.<customer_id>`）、静的トークンはトークン単位（`tok.<hash>`）、未提示は IP 単位（`ip.<ip>`）。`prepare_order` 20/分、`place_order` 5/分。会員単位にしたため、NAT 配下や再同意でトークンが変わっても同じ会員の上限を共有する（カウンタの read-modify-write は非アトミックのまま）。
 
 - 外部 AI API・ネットワーク・`sleep` に依存するテストは追加していない（決定論のみ）。
 - `Tests/Matrix`（SQLite / MySQL / PostgreSQL）と `Tests/Functional`（EC-CUBE
-  フルスタック）は本修正の検証に含めていない。実 DB でのアクセスルール一致判定は
+  フルスタック）は本修正（A〜E）の検証に含めていない。実 DB でのアクセスルール一致判定は
   EC-CUBE 実環境で確認する（`Documents/LOCAL_VERIFICATION.md`）。
+  （1.3.1 時点の `Tests/Matrix` は 3 DB で 45 tests / 225 assertions OK を実測済み）
 - `throttle` は現状「許可＋ログ」のみ。ルール単位の回数制限を実装するのは別作業。
 - 既知の未対応範囲は `Tests/README.md` の「未カバー・間接カバーの理由」に一覧がある。

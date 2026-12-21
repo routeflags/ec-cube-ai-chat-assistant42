@@ -213,8 +213,11 @@ docker exec <container> php bin/console doctrine:migrations:migrate prev --confi
 
 2026-12-05 に SQLite / MySQL / PostgreSQL の 3 DB で `up` → `down` → `up` が通ることを
 確認済み（DDL は `PlatformDdl` 経由なので方言差はない）。
-なお SQLite は履歴が空だと 13 件まとめて適用されるが、`IF NOT EXISTS` と
-`hasColumn` ガードにより冪等であることも同時に確認した。
+1.3.1 で `Version20261206000000`（`response_mode`）を追加して 14 件になった
+（`MigrationDialectTest` が 14 本と Config 全列のマイグレーション被覆を固定。
+当該バージョンでの 3 DB の down/up 再実行は未実施）。なお SQLite は履歴が空だと 14 件
+まとめて適用されるが、`IF NOT EXISTS` と `hasColumn` ガードにより冪等であることも
+同時に確認した。
 
 ---
 

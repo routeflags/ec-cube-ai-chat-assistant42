@@ -20,12 +20,12 @@ use Psr\Cache\CacheItemPoolInterface;
 /**
  * MCP レート制限サービス。
  *
- * CacheItemPoolInterface (cache.app) に mcp.ratelimit.{ip}.{tool}.{slot} キーでカウントを保存する。
+ * CacheItemPoolInterface (cache.app) に mcp.ratelimit.{client}.{tool}.{slot} キーでカウントを保存する。
  * バケットの幅は既定 60 秒（分単位）。WINDOW_SECONDS に載っているツールだけその秒数になる。
  * get_stock と authorize は 60/min、register（DCR）は 10/hour、
  * prepare_order は 20/min、place_order は 5/min、他は 120/min。
  *
- * キーは IP 単位のまま（会員単位化は follow-up）。
+ * {client} は呼び出し側が渡す識別子（OAuth の会員 / トークン / IP）。
  */
 class RateLimitService
 {
@@ -83,7 +83,7 @@ class RateLimitService
      * symfony/rate-limiter (RateLimiterFactory) への移行を検討する。短期は
      * 閾値超過を許容する旨をコメントし、必要に応じて limit * 0.9 等の緩和を検討する。
      *
-     * @param string $ip       クライアント IP（null の場合は 'unknown' を渡すこと）
+     * @param string $ip       クライアント識別キー（McpAccessPolicy が会員 / トークン / IP から作る）
      * @param string $toolName ツール名（get_stock / authorize は 60、register は 10、他は 120）
      *
      * @throws RateLimitExceededException

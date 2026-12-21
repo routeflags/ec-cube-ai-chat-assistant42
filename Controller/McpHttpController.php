@@ -212,7 +212,7 @@ class McpHttpController
 
         $ip = $request->getClientIp() ?? 'unknown';
         try {
-            $this->rateLimitService->enforce($this->rateLimitKey($request, $ip), $toolName);
+            $this->rateLimitService->enforce($this->rateLimitKey($request, $ip, $customerId), $toolName);
         } catch (RateLimitExceededException $e) {
             return $this->rateLimitResponse($id, $e, $origin);
         }
@@ -329,9 +329,10 @@ class McpHttpController
     }
 
     /**
-     * レート制限のキー。トークン提示時はトークン単位、未提示時は IP 単位。
+     * レート制限のキー。OAuth で会員が確定できれば会員単位、
+     * トークン提示時はトークン単位、未提示時は IP 単位。
      */
-    private function rateLimitKey(Request $request, string $clientIp): string
+    private function rateLimitKey(Request $request, string $clientIp, ?int $customerId = null): string
     {
         if ($this->accessPolicy === null) {
             return $clientIp;
@@ -340,7 +341,8 @@ class McpHttpController
         return $this->accessPolicy->rateLimitKey(
             $clientIp,
             $request->headers->get('Authorization'),
-            $request->headers->get('X-MCP-Token')
+            $request->headers->get('X-MCP-Token'),
+            $customerId
         );
     }
 

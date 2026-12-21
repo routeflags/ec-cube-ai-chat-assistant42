@@ -3,8 +3,8 @@
 注文系ツール（会員固有の読み書き）を追加するための認可基盤。ChatGPT / Claude は「独自 API キー」を送れないため、会員の識別は OAuth 2.1 でしか実現できない。
 
 - 前提: [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md) 第 7 章、[接続手順](CHATGPT_CONNECT.md)
-- ステータス: **認可サーバー一式を実装済み**。`/authorize`（GET/POST）・同意画面・会員ログイン誘導・`/token`・`/revoke`・`/register`（DCR）・CIMD・メタデータ 2 本・`/mcp` の Bearer 受理・管理画面の接続一覧と解除まで入っている。残りは注文系ツール（PR 5）と実機 ChatGPT での接続確認。
-- 検証: Unit 541 / Integration 40 / `make verify` 緑。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
+- ステータス: **認可サーバー一式と注文系ツール（読み取り 2 + 書き込み 2）を実装済み**。`/authorize`（GET/POST）・同意画面・会員ログイン誘導・`/token`・`/revoke`・`/register`（DCR）・CIMD・メタデータ 2 本・`/mcp` の Bearer 受理・管理画面の接続一覧と解除まで入っている。残りは実機 ChatGPT での接続確認。
+- 検証: Unit 634 / Integration 44 / Matrix 45（3 DB）/ `make verify` 6/6（PHPCS 0）。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
 
 ---
 
@@ -182,7 +182,7 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
   - コントローラ分岐: `Tests/Unit/Controller/McpOAuthAuthorizeControllerTest.php`（10）— 同意→コード発行→交換、拒否、改竄された hidden、未ログイン時の戻り先、429
   - メタデータ: `Tests/Unit/Controller/McpOAuthMetadataControllerTest.php`（5）、店舗オリジン: `Tests/Unit/Service/ShopContextServiceTest.php`（7）
 - テンプレート: Twig 2.16（EC-CUBE 4.2 の `^2.15`）で構文コンパイルを確認済み。テーマを継承した実際の描画は Docker（11.3 C）。
-- e2e（Playwright, Docker）: `e2e/mcp.spec.ts`（9 ツール、エラー・CORS・レート制限・非破壊）は実装済み。
+- e2e（Playwright, Docker）: `e2e/mcp.spec.ts`（11 ツール、エラー・CORS・レート制限・非破壊）は実装済み。
   OAuth 注文系は `e2e/mcp-orders.spec.ts`（同意 → `/token` → Bearer `/mcp` → `prepare_order` → `place_order` → 履歴）に分離し、
   実注文を作るため明示フラグ時のみ実行する。
 - 手動: MCP Inspector の Auth 設定でフローを通す。実機 ChatGPT（Pro）で接続。
@@ -220,14 +220,14 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | メタデータ | `Cache-Control: public, max-age=300`、`Access-Control-Allow-Origin: *` | 公開情報。ブラウザベースのクライアント（MCP Inspector）が取得できるようにする |
 | メタデータの発見経路 | ルート形とパス挿入形（`/mcp`）の両方で同じ文書を返し、401 の `WWW-Authenticate` に `resource_metadata` を付ける | MCP の認可仕様は 401 通知 / パス挿入形を起点にする。どちらか一方しか無いと実クライアントが認可サーバーを見つけられない |
 | `/mcp` の受け付ける資格情報 | 静的トークン（`Authorization: Bearer` / `X-MCP-Token`）**または** OAuth アクセストークン（`Authorization: Bearer` のみ）。どちらも未設定・未提示なら公開 | 既存の管理用トークンを残しつつ、ChatGPT は OAuth で通す。`X-MCP-Token` は OAuth の運搬形式ではないので OAuth 検証の対象外 |
-| scope の割り当て | `Service/McpToolScopeMap.php` が唯一の正本。現行 7 ツールは `catalog.read`、`initialize` / `tools/list` / `notifications/*` / `ping` は有効なトークンで可、不足は 403（JSON-RPC `-32003` + `insufficient_scope`）。静的トークンは制限なし | ツールを追加したときの漏れは `McpToolScopeMapTest` が検出する |
+| scope の割り当て | `Service/McpToolScopeMap.php` が唯一の正本。商品カタログ 7 ツールは `catalog.read`、注文読み取り 2 ツールは `orders.read`、注文書き込み 2 ツールは `orders.write`、`initialize` / `tools/list` / `notifications/*` / `ping` は有効なトークンで可、不足は 403（JSON-RPC `-32003` + `insufficient_scope`）。静的トークンは制限なし | ツールを追加したときの漏れは `McpToolScopeMapTest` が検出する |
 | OAuth トークンの `resource` 束縛 | 発行時の `resource` が `<店舗>/mcp` と一致しないトークンは 401（末尾 `/` の差のみ許容、比較は `hash_equals`） | 他店の URL を持つトークンを通さない |
 | `iss`（RFC 9207） | 認可応答（成功・エラーとも）に `iss=<店舗のベース URL>` を付ける | 複数の認可サーバーを扱うクライアントの mix-up 対策 |
 | 監査ログ | `plg_ai_chat_assistant_mcp_audit` に `oauth.authorize.approve` / `.deny` / `oauth.authorize`（失敗）/ `oauth.token.<grant>` / `oauth.revoke` を記録。IP は SHA-256 でハッシュ化 | 既存のツール監査と同じテーブル・同じ扱いに揃える。記録失敗は応答に影響させない |
 | 失効 UI | 設定画面に「接続中のアプリ」（接続元・会員メール・scope・接続日時・有効期限）を出し、POST で `revokeById()` | 会員が同意を撤回できないと運用できない。代理店・店舗側からの解除も同じ画面で行える |
 | プラグインマイグレーションの実行 | `PluginManager::install` / `update` / `enable` から `AbstractPluginManager::migration()` を呼ぶ | EC-CUBE 4.2 のコアはプラグインの `DoctrineMigrations` を**呼ばない**。エンティティを持たないテーブル（今回の `mcp_oauth` など）は schema-update でも作られない |
 
-未対応（今回のスコープ外）: 注文系ツール本体（PR 5）、CIMD の DNS 解決後の IP 検証（SSRF。ホスト名ベースの拒否とリダイレクト不追従までは実装）、レート制限カウンタのアトミック化。
+未対応（今回のスコープ外）: CIMD の DNS 解決後の IP 検証（SSRF。ホスト名ベースの拒否とリダイレクト不追従までは実装）、レート制限カウンタのアトミック化。
 
 ### 11.2 ログイン誘導の実装（EC-CUBE 4.2 の実装に合わせた方式）
 
@@ -339,7 +339,7 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 - 実機 ChatGPT（Pro）からの接続と、その際の `client_id` / `redirect_uri` の実値（公開ドキュメントの値とは一致を確認済み）
 - ~~注文明細の実データでの確認~~ → **確認済み**。ブラウザで実際に購入（`PurchaseFlow` 経由）して作った注文で、明細・送料・支払方法が返ることを確認した。あわせて購入処理中（`order_no` 未採番）の受注が履歴に混ざる不具合を見つけ、マイページと同じ `incomplete_order_status_hidden` フィルタを適用して修正した
 - MCP Inspector からの接続（公式 MCP SDK のクライアントでの接続・`tools/list`・`tools/call` で代替）
-- 注文の書き込み系（カート投入・注文確定）。`orders.write` はまだどのツールにも割り当てていない。設計判断（ドラフトの持ち方）は `Documents/ORDER_TOOLS_DESIGN.md` に ER 付きで整理した
+- 注文の書き込み系（カート投入・注文確定）。1.3.0 で `prepare_order` / `place_order` に `orders.write` を割り当て済み。設計判断（ドラフトの持ち方）は `Documents/ORDER_TOOLS_DESIGN.md` に ER 付きで整理した
 
 ---
 
@@ -372,7 +372,7 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 
 ## 14. 注文履歴ツール（読み取り）
 
-`orders.read` を要求する 2 ツールを追加した。**書き込み系（カート・注文確定）は未実装**。
+`orders.read` を要求する 2 ツールを追加した。書き込み系（`prepare_order` / `place_order`）は 1.3.0 で実装済み（[ORDER_TOOLS_DESIGN.md](ORDER_TOOLS_DESIGN.md)）。
 
 | ツール | 引数 | 返すもの | scope |
 | --- | --- | --- | --- |
@@ -382,7 +382,7 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 **不変条件**
 
 - 「誰の注文か」は **OAuth で認証した会員 ID だけ**で決める。`Request` 属性 `mcp_oauth_customer_id` に `McpHttpController` が設定し、`McpHttpService::handleToolsCall(..., ?int $customerId)` → `ProductToolExecutor::execute(..., ?int $customerId)` と受け渡す。**ツール引数から会員 ID を受け取る経路は作らない**（AI が他人の ID を指定できない）。
-- 会員を特定できない場合（静的トークン・無認証）は、注文系ツールを実行せず「OAuth が必要」というエラー結果を返す。`tools/list` には常に 9 ツールを出す（`_meta.securitySchemes` が `oauth2` なので、クライアントは接続時に認可が要ると判断できる）。
+- 会員を特定できない場合（静的トークン・無認証）は、注文系ツールを実行せず「OAuth が必要」というエラー結果を返す。`tools/list` には常に 11 ツールを出す（`_meta.securitySchemes` が `oauth2` なので、クライアントは接続時に認可が要ると判断できる）。
 - 一覧・詳細とも `['Customer' => $customerId]` を **クエリ条件**に入れる。他人の `order_no` は「存在しない」と完全に同じ応答にする。
 - 個人情報は返さない: 氏名・カナ・会社名・郵便番号・住所2・電話・メール・備考。住所1も先頭 20 文字で切る。
 - `OrderRepository` は nullable 注入。未注入の環境（チャット単体など）では注文ツールだけ「注文機能は未設定です」を返し、他は動く。

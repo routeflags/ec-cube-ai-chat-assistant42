@@ -95,10 +95,19 @@ final class McpAccessPolicy
      * レート制限に使うクライアントキー。
      *
      * ChatGPT は共有 IP から来るため、IP 単位の制限は全利用者で共有されてしまう。
-     * トークンがあればトークン単位（SHA-256 の先頭 16 文字）に切り替える。
+     * OAuth トークンで会員が確定できる場合は会員単位、
+     * それ以外にトークンがあればトークン単位（SHA-256 の先頭 16 文字）に切り替える。
      */
-    public function rateLimitKey(string $clientIp, ?string $authorizationHeader, ?string $tokenHeader): string
-    {
+    public function rateLimitKey(
+        string $clientIp,
+        ?string $authorizationHeader,
+        ?string $tokenHeader,
+        ?int $customerId = null,
+    ): string {
+        if ($customerId !== null) {
+            return 'cust.' . $customerId;
+        }
+
         $presented = $this->extractPresentedToken($authorizationHeader, $tokenHeader);
         if ($presented !== null) {
             return 'tok.' . substr(hash('sha256', $presented), 0, 16);

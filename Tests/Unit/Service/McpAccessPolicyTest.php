@@ -90,6 +90,19 @@ class McpAccessPolicyTest extends TestCase
         $this->assertSame('ip.203.0.113.9', $policy->rateLimitKey('203.0.113.9', null, null));
     }
 
+    public function testRateLimitKeyUsesCustomerWhenKnown(): void
+    {
+        $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
+
+        $withToken = $policy->rateLimitKey('203.0.113.9', 'Bearer oauth-access-token', null, 42);
+        $otherIp = $policy->rateLimitKey('198.51.100.7', 'Bearer another-token', null, 42);
+        $otherCustomer = $policy->rateLimitKey('203.0.113.9', 'Bearer oauth-access-token', null, 43);
+
+        $this->assertSame('cust.42', $withToken);
+        $this->assertSame($withToken, $otherIp, 'OAuth の同一会員は IP・トークンが変わっても同じバケット');
+        $this->assertNotSame($withToken, $otherCustomer);
+    }
+
     public function testAllowedOriginDefaultsToWildcard(): void
     {
         $policy = new McpAccessPolicy(null, null, null);

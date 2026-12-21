@@ -156,6 +156,7 @@ SQL;
         array $payload,
         array $server = [],
         ?string $staticToken = self::ACCESS_TOKEN,
+        ?RateLimitService $rateLimit = null,
     ): array {
         // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
         $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
@@ -173,7 +174,7 @@ SQL;
                 $this->orderRepository,
                 $this->createEntityManagerWithFilters()
             )),
-            $this->createMock(RateLimitService::class),
+            $rateLimit ?? $this->createMock(RateLimitService::class),
             $shopContext,
             $accessPolicy
         );
@@ -316,6 +317,21 @@ SQL;
         );
 
         $this->assertSame(42, $request->attributes->get(McpHttpController::ATTR_OAUTH_CUSTOMER_ID));
+    }
+
+    public function testOAuthAccessTokenIsRateLimitedPerCustomer(): void
+    {
+        $rateLimit = $this->createMock(RateLimitService::class);
+        $rateLimit->expects(self::once())->method('enforce')->with('cust.42', 'default');
+
+        [$response] = $this->post(
+            $this->initialize(),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken()],
+            self::ACCESS_TOKEN,
+            $rateLimit
+        );
+
+        $this->assertSame(200, $response->getStatusCode());
     }
 
     public function testStaticTokenDoesNotSetCustomerAttribute(): void

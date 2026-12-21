@@ -46,7 +46,7 @@ npx playwright install --with-deps chromium
 
 # 通常は E2E_BASE_URL が無いと全テスト skip (graceful)
 npx playwright test --config=playwright.config.ts --reporter=list
-# → 34 skipped
+# → 35 skipped
 ```
 
 ## Docker での試験実施 (推奨)
@@ -104,12 +104,12 @@ e2e は Docker 上でのみ実行する explicit な `npm run test:e2e` に分�
 
 | 症状 | 原因 | 対処 |
 |------|------|------|
-| `34 skipped` | `E2E_BASE_URL` 未設定 | `E2E_BASE_URL=http://localhost:8080` を付けて実行 |
+| `35 skipped` | `E2E_BASE_URL` 未設定 | `E2E_BASE_URL=http://localhost:8080` を付けて実行 |
 | `E2E target not reachable` | `docker compose up` していない | `docker compose -f /tmp/eccube-verify-4.2/docker-compose.verify.yml ps` で確認 |
 | `E2E target not reachable` on `8080` | host `8080` が code-server 等に占拠 | `ECCUBE_PORT=8085` で起動し `E2E_BASE_URL=http://localhost:8085` で実行（例: `ECCUBE_PORT=8085 docker compose -f docker-compose.verify.yml up -d && E2E_BASE_URL=http://localhost:8085 npx playwright test`） |
 | `500` on `/mcp` | `cache:clear` 未実行 / `trusted_proxies` 未設定 | `bin/console cache:clear --no-warmup && cache:warmup` |
 | `405` on `POST /mcp` | ルートが登録されていない | `bin/console debug:router | grep mcp` で 3ルート確認 |
-| `GC: 429 not reached` | 前分の bucket がリセット (分跨ぎ) | `RateLimitService` は `YmdHi`（分）バケット `mcp.ratelimit.{ip}.well_known.{YmdHi}` のため、分を跨ぐとカウントがリセットされる。hotfix で上限 240（2分分）に延長済みのため通常は再現しない。依然発生する場合は分境界付近を避けて再実行 |
+| `GC: 429 not reached` | 前分の bucket がリセット (分跨ぎ) | `RateLimitService` は `mcp.ratelimit.{client}.well_known.{slot}`（分単位のスロット）のため、分を跨ぐとカウントがリセットされる。依然発生する場合は分境界付近を避けて再実行 |
 
 ## 成果物
 

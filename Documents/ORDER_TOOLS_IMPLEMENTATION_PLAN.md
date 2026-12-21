@@ -140,7 +140,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | 1 | `Entity/Config` に `mcp_order_payment_id`（`integer`, `unsigned`, nullable）を追加。既存の `mcp_access_token` / `mcp_allowed_origins` と同じ流儀（getter/setter 付き） |
 | 2 | マイグレーションで `plg_ai_chat_assistant_config` に列追加（3 DB、`hasColumn` ガード、`down` で削除）— 既存 `Version20260910000000` のパターンに合わせる |
 | 3 | 管理画面（`settings.twig` の MCP カード + `DashboardController`）に select を 1 つ追加。候補は **`Cash` クラスの可視支払方法のみ** |
-| 4 | 初期値の自動選択は「`payment_method` が銀行振込に一致するものが**ちょうど 1 件**のときだけ」（入力補助。保存されるのは ID で、実行時に名前は見ない）。0 件・複数件は未選択のまま |
+| 4 | 未設定時の表示: 保存済み ID が無いあいだは select を未選択で描く。`payment_method` が銀行振込に一致するものが**ちょうど 1 件**のときは候補名をヒント文で出すだけ（入力補助。保存するまで注文ツールは閉じたまま。1.3.1 で修正）。0 件・複数件は候補も出さない |
 | 5 | `prepare_order` と `place_order` の**両方**で同じ検証を通す（place は prepare 後に設定が変わった場合に備えて必須） |
 
 実行時の検証（1 か所に集約し、prepare / place で共有する）:
@@ -155,7 +155,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 - 代引は **管理者が明示的に選べば許可する**（名前で除外しない）。「代引は発送が先になり、入金前に出荷される」旨を
   `Documents/ADMIN_MANUAL.md` と設計書に警告として書く。
 - テスト（T-09 の一部）: `Tests/Unit/Controller/Admin/DashboardControllerTest.php` に
-  「候補が `Cash` クラスのみ」「自動選択は該当 1 件のときだけ」「保存されるのは ID」「0/複数件は未選択」を追加。
+  「候補が `Cash` クラスのみ」「未設定は select 未選択で候補はヒント文のみ」「保存されるのは ID」「0/複数件は候補なし」を追加。
   マイグレーションは `Tests/Unit/DoctrineMigrations/` の既存パターン（方言テスト）に 1 件追加。
 - エラー応答: 未設定・取得不可・非表示・クラス違い・`findAllowedPayments` 対象外は**ユーザー向けに同一の汎用文言**
   （`Ordering is not available on this shop.`）を返し、**理由の詳細はログにだけ**出す（設定ミスを AI 経由で晒さない）。
@@ -338,7 +338,8 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 
 - **Given** `make package`
 - **When** 1.2.0（または §5 で決めた版）の tarball を作る
-- **Then** `Documents/` と `Tests/` を除いた配布物になり、`app/Plugin/AiChatAssistant42` に展開できる
+- **Then** `Documents/` と `Tests/` を除いた配布物になり、`PluginManager.php` を含み、`app/Plugin/AiChatAssistant42` に展開できる
+  （1.3.1 で `bin/package.sh` の同梱リストに `PluginManager.php` を追加。欠けると新規インストールが停止する）
 
 - 管理画面アップロードはブラウザ操作が要るため、**tarball の中身検証まで**を本作業の完了条件とする。
 
@@ -346,7 +347,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 
 ## 4. 受け入れ条件（検収チェックリスト）
 
-1. `php vendor/bin/phpunit Tests/Unit` が全件 OK（541 + 追加分）
+1. `php vendor/bin/phpunit Tests/Unit` が全件 OK（1.3.1 時点 632 / 2010、会員単位レート制限込み 634 / 2015）
 2. `php vendor/bin/phpunit Tests/Integration` が全件 OK
 3. `./bin/verify-plugin.sh` が 6 チェック緑（PHPCS 込み）
 4. `php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0` が 0 errors
@@ -398,7 +399,7 @@ EC-CUBE コア（4.2 / Symfony 5.4）側の前提も実コードで確認した:
 | R-01 | `prepare_order` は `Order` を **persist も flush もしない**。一次 `Order` を組み立てて `validate()` → 金額を読む → 捨てる（`OrderNoProcessor` は id があると `order_no` を採番するため） |
 | R-02 | `place_order` は **persist が validate より前**（`OrderNoProcessor` の前提）。順序をコード上のコメントでも明示する |
 | R-03 | 二重実行の排他は**条件付き UPDATE**（`SET status = placing WHERE id = ? AND status = prepared AND expires_at > now`）で affected rows = 1 を取った側だけ続行。失敗時は `prepared` に戻す。SQLite でも動く形にする |
-| R-04 | `RateLimitService::LIMITS` に `prepare_order` 20/分、`place_order` 5/分を追加。キーは **IP 単位のまま**（会員単位化は follow-up）とし、その制約を `Documents/KNOWN_ISSUES.md` に 1 行追加 |
+| R-04 | `RateLimitService::LIMITS` に `prepare_order` 20/分、`place_order` 5/分を追加。キーは当初 IP 単位のまま（会員単位化は follow-up）とし、その制約を `Documents/KNOWN_ISSUES.md` に 1 行追加。**1.3.1 追補で会員単位キーに解決済み**: OAuth の `customer_id` があれば `cust.<id>`、静的トークンは `tok.<hash>`、未提示は `ip.<ip>` |
 
 ### Plan Architect のレースで判明した計画の誤り（実コード根拠、2026-12-05）
 
@@ -431,9 +432,18 @@ cp -a <親worktree>/vendor ./vendor && composer dump-autoload --no-interaction
 
 php vendor/bin/phpunit Tests/Unit
 php vendor/bin/phpunit Tests/Integration
-php vendor/bin/phpunit Tests/Matrix          # SQLite のみ（ホストに MySQL/PG クライアント無し）
+php vendor/bin/phpunit Tests/Matrix          # ホスト既定は SQLite + ローカル MariaDB（PG skip）。3 DB は下のコンテナ手順で
 ./bin/verify-plugin.sh
 php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0
+
+# Matrix を検証コンテナの 3 DB で実行（プラグイン一式と vendor をコンテナ内 /tmp に置く）
+COPYFILE_DISABLE=1 tar --exclude=.git --exclude=node_modules -cf - . | \
+  docker exec -i eccube-verify-dbs-eccube-mysql-1 bash -lc \
+  'rm -rf /tmp/aichat-matrix && mkdir -p /tmp/aichat-matrix && tar -xf - -C /tmp/aichat-matrix'
+docker exec -e MATRIX_MYSQL_URL='mysql://root:root@mysql:3306/matrix_test' \
+  -e MATRIX_PGSQL_URL='pgsql://eccube:eccube@postgres:5432/matrix_test' \
+  eccube-verify-dbs-eccube-mysql-1 bash -lc \
+  'cd /tmp/aichat-matrix && php vendor/bin/phpunit Tests/Matrix'
 
 # Docker 実機（共有コンテナ。直列に実行し、終わったら戻す）
 docker cp ./Plugin  eccube-verify-dbs-eccube-sqlite-1:/var/www/html/app/Plugin/AiChatAssistant42
@@ -454,13 +464,13 @@ docker exec eccube-verify-dbs-eccube-sqlite-1 bash -c 'cd /var/www/html && php b
 | 2026-12-05 | Reviewer 検収 | 完了（差分レビューで `Account/token` が応答に漏れないこと、エラー文言の分類、Unit seam の妥当性を確認） |
 | 2026-12-05 | QA（テスト・PHPCS・verify・実機） | 完了。下の検証結果を参照 |
 
-### 検証結果（2026-12-05 実測）
+### 検証結果（2026-12-05 実測、1.3.1 / 2026-12-21 追補）
 
 | コマンド / 対象 | 結果 |
 | --- | --- |
-| `php vendor/bin/phpunit Tests/Unit` | **631 tests / 1983 assertions OK**（着手時 541 → +90） |
+| `php vendor/bin/phpunit Tests/Unit` | **634 tests / 2015 assertions OK**（1.3.1 時点 632 / 2010、会員単位レート制限の 2 件を追加。着手時 541） |
 | `php vendor/bin/phpunit Tests/Integration` | **44 tests / 293 assertions OK**（+4） |
-| `php vendor/bin/phpunit Tests/Matrix` | **30 tests / 150 assertions OK**（SQLite のみ。ホストに MySQL/PG クライアントが無くスキップ） |
+| `php vendor/bin/phpunit Tests/Matrix` | **45 tests / 225 assertions OK**（SQLite / MySQL 8 / PostgreSQL 15 の 3 DB、**スキップ 0**） |
 | `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |
 | `php vendor/bin/phpcs --standard=phpcs.xml.dist --warning-severity=0` | 0 errors |
 
@@ -486,11 +496,25 @@ Docker 実機（Bearer 付き `/mcp` 経由、`orders.write` トークン）:
 | 5 万円超（93000 円 ×1） | `Order total exceeds the limit (50000 JPY).` |
 | 在庫不足 / 販売制限 / 存在しない規格 / 明細空 / token 未指定 | それぞれ固有の文言 |
 | `tools/list` | **11 ツール**、`prepare_order` は `readOnlyHint:false`、`place_order` は `destructiveHint:true` + `oauth2/orders.write` |
-| マイグレーション down → up | 3 DB すべてで成功（MySQL/PG は `--configuration` でプラグインの migrations を指定、SQLite は全 13 件を再適用しても冪等だった） |
+| マイグレーション down → up | 1.3.0 時点で 3 DB すべて成功（MySQL/PG は `--configuration` でプラグインの migrations を指定、SQLite は当時 13 件を再適用しても冪等だった）。1.3.1 で `Version20261206000000`（`response_mode`）を追加して 14 件になり、`MigrationDialectTest` が 14 本と Config 全列のマイグレーション被覆を固定 |
 
 検証で作った副作用（申し送り）:
 
 - SQLite: 注文 `12`（1 件）を追加。ドラフト表は down/up で空に戻った。`mcp_order_payment_id = 3` を再設定済み。
 - MySQL / PG: 設定行（`plg_ai_chat_assistant_config`）が無かったため 1 行追加し、`mcp_order_payment_id = 3` を設定。注文を各 1 件追加（MySQL 9 / PG 5）。
 - 検証用に `plg_ai_chat_assistant_mcp_oauth` へアクセストークン行を数件追加（`customer_id` 1 / 2 / 999）。
-- 作業中に一時的に `Tests/Docker/dbs` のプラグインを差し替えたが、コンテナ上のコードは HEAD 相当に戻してある。
+- 作業中に一時的に `Tests/Docker/dbs` のプラグインを差し替えたが、1.3.1 追補では 3 コンテナのプラグインを HEAD + 会員単位レート制限に同期し、`cache:clear --no-warmup` 済み（親 worktree の `Tests/Docker/dbs` は gitignore 対象）。
+
+### 検証結果（1.3.1 追補 / 2026-12-21 実測）
+
+| コマンド / 対象 | 結果 |
+| --- | --- |
+| `php vendor/bin/phpunit Tests/Unit` | **634 tests / 2015 assertions OK**（1.3.1 時点 632 / 2010 + 会員単位レート制限 2） |
+| `php vendor/bin/phpunit Tests/Integration` | **44 tests / 293 assertions OK** |
+| `Tests/Matrix`（SQLite / MySQL 8 / PostgreSQL 15） | **45 tests / 225 assertions OK**（15 シナリオ × 3 DB、**スキップ 0**） |
+| `./bin/verify-plugin.sh` | **6/6 緑**（PHPCS 0 errors） |
+| e2e `e2e/mcp-orders.spec.ts`（MySQL 8089） | **1 passed**（OAuth 登録 → 同意 → `/token` → `prepare_order` → `place_order` → `get_order_history`。注文 5 → 6 件、id 11 / order_no 11） |
+
+- Matrix の実行方法: ホスト既定 DSN（`127.0.0.1:3306`）はローカル MariaDB に当たり、検証コンテナの MySQL 8 / PostgreSQL 15 には届かない。プラグイン一式（vendor 込み）を `eccube-verify-dbs-eccube-mysql-1` の `/tmp/aichat-matrix` に置き、`MATRIX_MYSQL_URL=mysql://root:root@mysql:3306/matrix_test` / `MATRIX_PGSQL_URL=pgsql://eccube:eccube@postgres:5432/matrix_test` を明示して `php vendor/bin/phpunit Tests/Matrix` を実行した。旧記載の「30 tests / 150 assertions（SQLite のみ）」は実際は SQLite + ホスト MariaDB の 2 DB 分だった（PostgreSQL は未接続）。3 DB 化で 45 tests / 225 assertions、スキップは解消。
+- 1.3.1 の修正との整合: `PluginManager.php` は `bin/package.sh` の `INCLUDE_FILES` に含まれる。`Version20261206000000` が `plg_ai_chat_assistant_config.response_mode` を追加し、`MigrationDialectTest` は 14 本・Config 全列を確認。管理画面は未設定時に select を未選択で描き候補をヒント文にのみ出す（`DashboardControllerTest`）。e2e はログイン CSRF の `_csrf_token` / `_token` 両対応と scope `orders.read orders.write` で通過した。
+- 1.3.1 追補の e2e（MySQL）で作成した副作用: `dtb_order` 1 件（id 11 / order_no 11）、OAuth クライアント `e2e-mysql`、customer_id=4 のアクセストークン 1 件。
