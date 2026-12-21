@@ -24,8 +24,14 @@ use Psr\Log\LoggerInterface;
  * （`cache.app`）なので、同じキャッシュを共有するプロセス間でロックを共有できれば
  * 読み書きの競合を防げる。
  *
- * キーの SHA-256 ごとに別のロックファイルを作り、
- * `flock(LOCK_EX)` で 1 つのクリティカルセクションに閉じる。
+ * ロックファイルはキーごとには作らず、キーの SHA-256 の先頭 2 桁（16 進）で
+ * 256 個の固定シャードに分ける（`ai_chat_assistant_ratelimit_<shard>.lock`）。
+ * レート制限のキーはスロット番号（分・時・15 分）や IP・セッション ID を含み
+ * 無制限に増え続けるため、キーごとにファイルを作ると `/tmp` が埋まる。
+ * 異なるキーが同じシャードを共有することになるが、クリティカルセクションは
+ * キャッシュの読み書きだけでマイクロ秒なので、実用上問題ない。
+ * ファイル数は 256 で頭打ちになり、削除も不要。
+ *
  * ロックファイルは `sys_get_temp_dir()` 配下に置く（テストでは
  * コンストラクタでディレクトリを差し替えられる）。
  *
@@ -37,6 +43,9 @@ use Psr\Log\LoggerInterface;
  */
 class RateLimitLock
 {
+    /** ロックファイルのシャード数（SHA-256 の先頭 2 桁 hex = 256 個）。 */
+    public const SHARD_COUNT = 256;
+
     public function __construct(
         private ?string $directory = null,
         private ?LoggerInterface $logger = null,
@@ -44,7 +53,7 @@ class RateLimitLock
     }
 
     /**
-     * キー単位のロックを取ってコールバックを実行する。
+     * キーに対応するシャードのロックを取ってコールバックを実行する。
      *
      * @template T
      *
@@ -82,9 +91,10 @@ class RateLimitLock
     private function lockPath(string $key): string
     {
         $directory = $this->directory ?? sys_get_temp_dir();
+        $shard = substr(hash('sha256', $key), 0, 2);
 
         return rtrim($directory, "/\\") . DIRECTORY_SEPARATOR
-            . 'ai_chat_assistant_ratelimit_' . hash('sha256', $key) . '.lock';
+            . 'ai_chat_assistant_ratelimit_' . $shard . '.lock';
     }
 
     private function warn(string $message, string $path): void
