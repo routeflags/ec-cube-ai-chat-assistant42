@@ -89,7 +89,11 @@ class Config extends \Eccube\Entity\AbstractEntity
     /**
      * 外部 AI 接続用のアクセストークン。未設定なら従来どおり無認証で公開する。
      *
-     * @ORM\Column(name="mcp_access_token", type="string", length=128, nullable=true)
+     * 保存時は ApiKeyEncryptor（AES-256-GCM）で暗号化する。暗号文は base64 で
+     * 4/3 倍 + 28 バイトに膨らむため、32 文字のトークンでも 128 文字に収まるよう
+     * 512 文字にする（#32）。
+     *
+     * @ORM\Column(name="mcp_access_token", type="string", length=512, nullable=true)
      */
     private ?string $mcp_access_token = null;
 

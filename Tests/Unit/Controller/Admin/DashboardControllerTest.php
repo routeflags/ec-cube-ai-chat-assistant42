@@ -491,6 +491,58 @@ class DashboardControllerTest extends TestCase
         $this->assertSame(200, $response->getStatusCode());
     }
 
+    /**
+     * 接続トークンは暗号文で保存し、画面では復号後の末尾 4 文字を出す（#32）。
+     */
+    public function testSettingsPostEncryptsMcpAccessToken(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $encryptor = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('test-secret-for-mcp-token');
+        $controller = $this->createController();
+        (new \ReflectionProperty(DashboardController::class, 'apiKeyEncryptor'))->setValue($controller, $encryptor);
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')
+            ->willReturn(new RedirectResponse('/admin-dev/ai-chat-assistant/settings', 302));
+
+        $token = bin2hex(random_bytes(16));
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_access_token' => $token,
+        ]));
+
+        $this->assertSame(302, $response->getStatusCode());
+        $stored = (string) $config->getMcpAccessToken();
+        $this->assertNotSame($token, $stored, '平文では保存しない');
+        $this->assertTrue($encryptor->isEncrypted($stored));
+        $this->assertSame($token, $encryptor->decrypt($stored));
+    }
+
+    public function testSettingsGetMasksDecryptedMcpToken(): void
+    {
+        $encryptor = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('test-secret-for-mcp-token');
+        $config = (new Config())->setMcpAccessToken($encryptor->encrypt('abcdefghijklmnopqrstuvwxyz012345'));
+        $this->configRepository->method('findOneBy')->willReturn($config);
+
+        $controller = $this->createController();
+        (new \ReflectionProperty(DashboardController::class, 'apiKeyEncryptor'))->setValue($controller, $encryptor);
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame('••••2345', $params['maskedMcpToken']);
+            $this->assertStringNotContainsString(
+                substr((string) $params['config']->getMcpAccessToken(), 0, 12),
+                (string) $params['maskedMcpToken']
+            );
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
     // ================================================================
     //  Entity: getMaskedApiKey
     // ================================================================

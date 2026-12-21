@@ -237,6 +237,23 @@ class PlatformDdlTest extends TestCase
         }
     }
 
+    public function testWidenNullableStringColumnPerPlatform(): void
+    {
+        $this->assertSame(
+            ['ALTER TABLE plg_example MODIFY COLUMN name VARCHAR(512) DEFAULT NULL'],
+            $this->ddl(new MySQLPlatform())->widenNullableStringColumn('plg_example', 'name', 512)
+        );
+        $this->assertSame(
+            ['ALTER TABLE plg_example ALTER COLUMN name TYPE VARCHAR(512)'],
+            $this->ddl(new PostgreSQLPlatform())->widenNullableStringColumn('plg_example', 'name', 512)
+        );
+        // SQLite は列型の長さを強制しないので DDL を出さない
+        $this->assertSame(
+            [],
+            $this->ddl(new SqlitePlatform())->widenNullableStringColumn('plg_example', 'name', 512)
+        );
+    }
+
     public function testUnsupportedPlatformIsRejected(): void
     {
         $this->expectException(RuntimeException::class);

@@ -224,6 +224,28 @@ final class PlatformDdl
         return sprintf('DROP TABLE IF EXISTS %s', $table);
     }
 
+    /**
+     * NULL 可能な文字列列の長さを変える。
+     *
+     * SQLite は列型の長さを強制しない（型アフィニティ）ため変更不要で、
+     * 空配列を返す。PostgreSQL は型だけを変え、NULL 制約は既存のまま残す。
+     * MySQL の MODIFY COLUMN は列定義を丸ごと書き換えるので DEFAULT NULL を明示する。
+     *
+     * @return string[]
+     */
+    public function widenNullableStringColumn(string $table, string $column, int $length): array
+    {
+        if ($this->family === self::SQLITE) {
+            return [];
+        }
+
+        if ($this->family === self::POSTGRESQL) {
+            return [sprintf('ALTER TABLE %s ALTER COLUMN %s TYPE VARCHAR(%d)', $table, $column, $length)];
+        }
+
+        return [sprintf('ALTER TABLE %s MODIFY COLUMN %s VARCHAR(%d) DEFAULT NULL', $table, $column, $length)];
+    }
+
     private function detectFamily(AbstractPlatform $platform): string
     {
         if ($platform instanceof MySQLPlatform) {

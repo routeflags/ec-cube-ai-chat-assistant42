@@ -118,6 +118,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 9. 監査は既存 `McpAudit` に記録（トークン・会員 ID は保存しない。顧客 ID はハッシュ化）。
 10. スコープは要求と発行の**積**のみ許可。未知のスコープは `invalid_scope`。
 11. 同意画面・エラー画面の応答には `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付ける（iframe に重ねた誤クリック対策。#37）。
+12. 管理画面の接続トークンは AES-256-GCM（`ApiKeyEncryptor`）で暗号化して保存し、復号できない値は不一致として 401 にする（暗号文をトークンとして比較しない）。既存の平文保存トークンは後方互換で認証できる（#32）。
 
 ---
 

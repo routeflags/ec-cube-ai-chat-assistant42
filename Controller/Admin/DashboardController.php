@@ -252,7 +252,7 @@ class DashboardController extends AbstractController
             'modelsByProvider' => $modelsByProvider,
             'allModelIds' => $allModelIds,
             'maskedKeys' => $maskedKeys,
-            'maskedMcpToken' => $config->getMaskedMcpAccessToken(),
+            'maskedMcpToken' => $this->getMaskedMcpToken($config->getMcpAccessToken()),
             'oauth_connections' => $this->fetchOAuthConnections(),
             'order_payment_options' => $orderPaymentOptions,
             // 表示するのは保存済みの ID だけ。未保存のときに候補を「選択済み」で
@@ -739,7 +739,9 @@ class DashboardController extends AbstractController
         if ($request->request->has('mcp_access_token')) {
             $token = trim((string) $request->request->get('mcp_access_token', ''));
             if ($token !== '') {
-                $config->setMcpAccessToken($token);
+                // DB には暗号文で保存する（#32）。既存の平文トークンは
+                // 読み出し側（McpAccessPolicy）がそのまま受け付ける。
+                $config->setMcpAccessToken($this->encryptApiKey($token));
             }
         }
 
@@ -901,6 +903,26 @@ class DashboardController extends AbstractController
     /**
      * 暗号化された API キーを復号してマスク表示用に整形する.
      */
+    /**
+     * 接続トークンのマスク表示（復号後の平文の末尾 4 文字）。
+     *
+     * DB には暗号文を保存するため、表示前に復号する（#32）。
+     * 復号できない場合は暗号文の末尾を見せず、伏せ字だけにする。
+     */
+    private function getMaskedMcpToken(?string $stored): string
+    {
+        if ($stored === null || $stored === '') {
+            return '';
+        }
+
+        $plain = $this->apiKeyEncryptor?->decrypt($stored) ?? $stored;
+        if ($plain === $stored && $this->apiKeyEncryptor?->isEncrypted($stored) === true) {
+            return '••••';
+        }
+
+        return '••••' . substr($plain, -4);
+    }
+
     private function getMaskedApiKey(?string $encrypted): string
     {
         if ($encrypted === null || $encrypted === '') {

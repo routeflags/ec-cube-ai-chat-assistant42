@@ -29,6 +29,10 @@ use Plugin\AiChatAssistant42\Repository\ConfigRepository;
  * 静的トークンと一致しない Bearer は OAuth のアクセストークンとして検証する
  * （authenticate()）。どちらで認証されたかは McpAuthenticationResult が持ち、
  * scope 制限をかけるかはそこから決まる。
+ *
+ * 管理画面の接続トークンは DB に暗号文（AES-256-GCM）で保存される（#32）。
+ * 復号できない値は「設定済みだが一致しない」として扱い（公開モードに戻さない）、
+ * 暗号文のまま比較しない。既存の平文トークンも後方互換で認証できる。
  */
 final class McpAccessPolicy
 {
@@ -37,6 +41,7 @@ final class McpAccessPolicy
         private ?string $accessToken = null,
         private ?string $allowedOrigins = null,
         private ?McpOAuthService $oauthService = null,
+        private ?ApiKeyEncryptor $apiKeyEncryptor = null,
     ) {
     }
 
@@ -45,7 +50,7 @@ final class McpAccessPolicy
      */
     public function requiresToken(): bool
     {
-        return $this->resolveToken() !== null;
+        return $this->configuredToken() !== null;
     }
 
     /**
@@ -72,10 +77,12 @@ final class McpAccessPolicy
     ): McpAuthenticationResult {
         $bearer = $this->extractBearer($authorizationHeader);
         $presented = $bearer ?? $this->extractCustomHeaderToken($tokenHeader);
-        $expected = $this->resolveToken();
+        $configuredRaw = $this->configuredToken();
+        $expected = $configuredRaw === null ? null : $this->decryptToken($configuredRaw);
 
         if ($presented === null) {
-            return $expected === null
+            // 設定済みだが復号できない場合も「トークンが必要」のままにする（公開に戻さない）
+            return $configuredRaw === null
                 ? McpAuthenticationResult::publicAccess()
                 : McpAuthenticationResult::denied(false);
         }
@@ -162,14 +169,40 @@ final class McpAccessPolicy
     }
 
     /**
-     * 設定済みトークン（管理画面の値）。
+     * 設定済みトークンの生値（管理画面の値、暗号文のまま）。未設定なら null。
      */
-    private function resolveToken(): ?string
+    private function configuredToken(): ?string
     {
         $token = $this->accessToken ?? $this->readConfig()?->getMcpAccessToken();
         $token = $token === null ? '' : trim($token);
 
         return $token === '' ? null : $token;
+    }
+
+    /**
+     * 設定済みトークンを平文に直す。復号できない・空なら null（＝不一致扱い）。
+     *
+     * テスト用に注入された $accessToken は平文として扱い、DB 由来の値だけ
+     * 復号を試す。既存の平文保存トークンは isEncrypted() が false のため
+     * そのまま使う（後方互換）。
+     */
+    private function decryptToken(string $raw): ?string
+    {
+        if ($this->accessToken !== null || $this->apiKeyEncryptor === null) {
+            return $raw;
+        }
+
+        if (!$this->apiKeyEncryptor->isEncrypted($raw)) {
+            return $raw;
+        }
+
+        $plain = $this->apiKeyEncryptor->decrypt($raw);
+        if ($plain === '' || $plain === $raw) {
+            // 復号失敗（APP_SECRET 変更等）。暗号文をトークンとして比較しない。
+            return null;
+        }
+
+        return $plain;
     }
 
     /**

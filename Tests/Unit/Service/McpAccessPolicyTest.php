@@ -268,4 +268,75 @@ class McpAccessPolicyTest extends TestCase
         $this->assertFalse($result->isAllowed(), 'X-MCP-Token は OAuth の運搬形式ではない');
         $this->assertTrue($result->isTokenPresented());
     }
+
+    // ------------------------------------------------------------------
+    //  接続トークンの暗号化保存（#32）
+    // ------------------------------------------------------------------
+
+    private function policyForStoredToken(string $storedToken, ?\Plugin\AiChatAssistant42\Service\ApiKeyEncryptor $encryptor): McpAccessPolicy
+    {
+        $config = (new \Plugin\AiChatAssistant42\Entity\Config())->setMcpAccessToken($storedToken);
+        $repository = $this->createMock(\Plugin\AiChatAssistant42\Repository\ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAccessPolicy($repository, null, null, null, $encryptor);
+    }
+
+    public function testAuthenticateDecryptsStoredToken(): void
+    {
+        $encryptor = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('test-app-secret');
+        $plain = 'abcdefghijklmnopqrstuvwxyz012345';
+        $stored = $encryptor->encrypt($plain);
+        $this->assertNotSame($plain, $stored);
+
+        $policy = $this->policyForStoredToken($stored, $encryptor);
+
+        $this->assertTrue($policy->requiresToken());
+        $result = $policy->authenticate('Bearer ' . $plain, null, self::MCP_URL);
+        $this->assertTrue($result->isAllowed());
+        $this->assertSame(McpAuthenticationResult::MODE_STATIC, $result->mode());
+        $this->assertFalse(
+            $policy->authenticate('Bearer ' . $stored, null, self::MCP_URL)->isAllowed(),
+            '暗号文そのままでは認証できない'
+        );
+    }
+
+    public function testAuthenticateAcceptsLegacyPlaintextStoredToken(): void
+    {
+        $encryptor = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('test-app-secret');
+        $plain = 'legacy-plain-token-value';
+
+        $policy = $this->policyForStoredToken($plain, $encryptor);
+
+        $this->assertTrue(
+            $policy->authenticate('Bearer ' . $plain, null, self::MCP_URL)->isAllowed(),
+            '既存の平文保存トークンは後方互換で認証できる'
+        );
+    }
+
+    public function testUndecryptableStoredTokenIsDeniedNotPublic(): void
+    {
+        $writer = new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('old-app-secret');
+        $plain = 'abcdefghijklmnopqrstuvwxyz012345';
+        $stored = $writer->encrypt($plain);
+
+        // APP_SECRET が変わった想定: 別の鍵で復号しても失敗する
+        $policy = $this->policyForStoredToken(
+            $stored,
+            new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('new-app-secret')
+        );
+
+        $this->assertTrue($policy->requiresToken());
+        $this->assertFalse(
+            $policy->authenticate(null, null, self::MCP_URL)->isAllowed(),
+            '復号できない設定でも公開モードに戻さない'
+        );
+        $this->assertFalse(
+            $policy->authenticate('Bearer ' . $plain, null, self::MCP_URL)->isAllowed()
+        );
+        $this->assertFalse(
+            $policy->authenticate('Bearer ' . $stored, null, self::MCP_URL)->isAllowed(),
+            '暗号文をトークンとして比較しない'
+        );
+    }
 }
