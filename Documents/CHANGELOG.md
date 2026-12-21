@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.4.0] - 2026-12-22
+
+セキュリティレビューの指摘（#23〜#40 の 17 件）に対応した。**`/mcp` の認証必須化・CORS 既定の変更・接続トークンの保存条件変更など、挙動が変わる点がある**（下記 Changed）。
+
+### Added
+- MCP の接続トークンに保存時の最小長 32 文字を設けた（「トークンを生成」ボタンの出力はそのまま使える）。検証は保存時だけで、保存済みの短いトークンでの認証は壊さない（#31）
+- MCP の接続トークンを AES-256-GCM（`ApiKeyEncryptor`）で暗号化して保存する。`mcp_access_token` を 512 文字に広げるマイグレーションを追加。既存の平文保存トークンは後方互換で認証でき、復号できない値は「不一致」として 401 にする（#32）
+- 環境変数 `AI_CHAT_BASE_URL` で店舗の正規 URL を明示できるようにした。優先順位は `AI_CHAT_BASE_URL` → Symfony の router context → 空（#33）
+- MCP OAuth の CIMD 取得を管理画面で無効化できる設定（`mcp_oauth_cimd_enabled`、既定は有効）（#34）
+- MCP OAuth の動的クライアント登録（DCR）を管理画面で無効化できる設定（`mcp_oauth_dcr_enabled`、既定は有効）。無効時は `invalid_client_metadata` で拒否する（#29）
+- 同意画面に接続先の origin（scheme + host + ポート）を必ず表示し、組み込み既定クライアント以外は「未確認のアプリ」と明示。DCR クライアントは登録日時と登録元 IP ハッシュ（先頭 12 桁）も表示し、`orders.write` を要求する場合は「注文を確定できる権限」の強い注意を出す（#29）
+- 公開チャット API に JSON ボディ 32 KiB の上限（超過は 413）を追加した。`feedback` は IP 単位 60 回/時のレート制限を追加（#25）
+
+### Changed
+- **`POST /mcp` は接続トークンが未設定でも常に認証必須**にした（未認証は 401、`WWW-Authenticate` に `resource_metadata`）。`initialize` / `notifications/*` を含む全 JSON-RPC メソッドが対象。`OPTIONS`（CORS preflight）と `/.well-known/mcp.json`（Discovery）は公開のまま（#23）
+- **CORS の `Access-Control-Allow-Origin` は `mcp_allowed_origins` を設定したときだけ返す**ようにした（未設定ならヘッダなし。ブラウザから直接 `/mcp` を呼ぶ場合は設定が必要）（#23）
+- レート制限の読み書きを `RateLimitLock`（256 シャードの `flock`）でプロセス間排他し、並列リクエストでも上限を超えないようにした。`chat` は `rate_limit_per_minute` の値 N で session N/分・IP 2N/分を処理前に予約し、`email-reply-request` は session/IP 10 回/時（#26, #25）
+- 公開チャット API（`/api/ai-chat-assistant/*`）は CSRF トークンを使わない方針に統一した。ウィジェット JS の `X-ECCUBE-CSRF-TOKEN` 送信と `meta[name="csrf-token"]` 参照を削除し、README の CSRF の記述を管理画面 POST と OAuth 同意画面 POST に具体化した（#36）
+- 認証失敗を監査ログに加えて warning ログにも記録する（理由コードと IP ハッシュのみ。トークン値・Authorization ヘッダ・ボディは記録しない）（#31）
+- `/.well-known/mcp.json` のレート制限キーを IP に固定し、未検証の `X-MCP-Token` / `Authorization` を変えてもバケットを回避できないようにした（#35）
+- README（英・日）・`eccube-plugin.yaml`・`Documents/` の食い違いを解消した（PHP 要件 `>=8.1`、対象 EC-CUBE 4.2 / 4.3、MCP 11 ツール・OAuth・注文制約の記載）（#28）
+
+### Fixed
+- 利用者宛ての確認メールからチャット履歴を外した（セッション ID・受付日時・店舗 URL のみ。管理者宛て通知には従来どおり含む）（#30）
+- メール返信の失敗ログ・LINE/Webhook のデバッグログから平文メールアドレスを除いた（`email_hash` とマスク）（#39）
+- `AI_CHAT_SYNC_ENDPOINT` は https のみ許可し、リダイレクトを追わないようにした（http / ftp などは警告を残して送信しない）（#40）
+- OAuth 同意画面・エラー画面の応答に `X-Frame-Options: DENY`・`Content-Security-Policy: frame-ancestors 'none'`・`Referrer-Policy: no-referrer` を付けた（#37）
+- 認可コードの消費を条件付き UPDATE（`code_used_at IS NULL`）にし、トークン保存と同一トランザクションにまとめた。リフレッシュトークンのローテーションも条件付き UPDATE にし、同時交換で成功するのは 1 件だけにした（#38）
+- CIMD の取得前に DNS 解決し、解決した全 IP が公開アドレスでなければ通信しないようにした（IPv6・IPv4 射影 IPv6・NAT64 等も拒否）。cURL がある環境では `CURLOPT_RESOLVE` で接続先 IP を固定する（#34）
+- `ShopContextService` / `McpHttpController` がリクエストの Host ヘッダと `X-Forwarded-Proto` を直接読まないようにした。偽の Host ヘッダで OAuth の issuer / resource・`WWW-Authenticate`・通知メールのリンクが攻撃者ホストにならない（#33）
+- `default_frame.twig` を購読する他プラグインのスニペット（クーポン欄など）を上書きしないようにした（#24）
+
 ## [1.3.2] - 2026-12-21
 
 独立レビュー（2026-12-22）の指摘修正、ChatGPT に接続してもツールが使えなかった不具合の修正、接続トークンの生成ボタン追加。
