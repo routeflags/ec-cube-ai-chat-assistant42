@@ -608,11 +608,12 @@ class ChatApiController extends AbstractController
         try {
             $this->emailReplyService->sendBoth($sessionId, $email);
         } catch (TransportExceptionInterface | \InvalidArgumentException $e) {
-            // MAILER_DSN=null://null（現行開発）でも 500 にしないため warning に留める
+            // MAILER_DSN=null://null（現行開発）でも 500 にしないため warning に留める。
+            // メールアドレスは平文で残さない（#39）。
             $this->logger->warning('メール返信依頼の送信に失敗しました', [
                 'session_id' => $sessionId,
-                'email' => $email,
-                'error' => $e->getMessage(),
+                'email_hash' => $this->emailHashForLog($email),
+                'error' => $this->redactEmailAddresses($e->getMessage()),
             ]);
         }
 
@@ -626,9 +627,33 @@ class ChatApiController extends AbstractController
             $this->logger->warning('LINE/Webhook 通知の送信に失敗しました', [
                 'session_id' => $sessionId,
                 'event' => 'email_reply_request',
-                'error' => $e->getMessage(),
+                'error' => $this->redactEmailAddresses($e->getMessage()),
             ]);
         }
+    }
+
+    /**
+     * ログ照合用のメールハッシュ。
+     *
+     * EmailHashService 注入時は同じ照合規則（HMAC）を使い、未注入でも平文は残さない。
+     */
+    private function emailHashForLog(string $email): string
+    {
+        if ($this->emailHashService !== null) {
+            return $this->emailHashService->hash($email);
+        }
+
+        return hash('sha256', strtolower(trim($email)));
+    }
+
+    /**
+     * 例外メッセージ等に含まれるメールアドレスを伏せる（#39）。
+     */
+    private function redactEmailAddresses(string $message): string
+    {
+        $redacted = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[email]', $message);
+
+        return $redacted ?? $message;
     }
 
     /**

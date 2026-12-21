@@ -197,7 +197,7 @@ class ChatApiControllerTest extends TestCase
     //  Helper
     // ================================================================
 
-    private function createController(): ChatApiController
+    private function createController(?LoggerInterface $logger = null): ChatApiController
     {
         return new ChatApiController(
             $this->aiAgentFactory,
@@ -210,7 +210,7 @@ class ChatApiControllerTest extends TestCase
             $this->emailReplyService,
             $this->notificationService,
             $this->apiKeyEncryptor,
-            $this->createMock(LoggerInterface::class),
+            $logger ?? $this->createMock(LoggerInterface::class),
             $this->productToolExecutor,
             $this->chatLogRepository,
             $this->emailHashService
@@ -761,6 +761,40 @@ class ChatApiControllerTest extends TestCase
         ]));
 
         self::assertSame(200, $response->getStatusCode(), 'Mailer が落ちても依頼自体は成功させる');
+    }
+
+    /**
+     * メール送信・通知の失敗ログに生のメールアドレスを残さない（#39）。
+     */
+    public function testEmailReplyFailureLogsDoNotContainPlaintextEmail(): void
+    {
+        $this->chatLogRepository->method('updateEmailReplyAddressHashed')->willReturn(1);
+        $this->emailReplyService->expects(self::once())
+            ->method('sendBoth')
+            ->willThrowException(new TransportException('550 mailbox ' . self::VALID_EMAIL . ' not found'));
+        $this->notificationService->expects(self::once())
+            ->method('checkAndSend')
+            ->willThrowException(new \RuntimeException('LINE rejected ' . self::VALID_EMAIL));
+
+        $logger = new \Psr\Log\Test\TestLogger();
+        $response = $this->createController($logger)->emailReplyRequest(
+            $this->jsonRequest('/ai-chat-assistant/email-reply-request', [
+                'session_id' => self::VALID_SESSION_ID,
+                'email' => self::VALID_EMAIL,
+            ])
+        );
+
+        self::assertSame(200, $response->getStatusCode());
+
+        $warnings = $logger->recordsByLevel['warning'] ?? [];
+        self::assertCount(2, $warnings, 'メール送信と通知の 2 件が warning になる');
+        foreach ($warnings as $record) {
+            $flattened = $record['message'] . ' ' . json_encode($record['context'], JSON_UNESCAPED_UNICODE);
+            self::assertStringNotContainsString(self::VALID_EMAIL, (string) $flattened);
+            self::assertArrayHasKey('session_id', $record['context']);
+        }
+        self::assertSame('hashed-email', $warnings[0]['context']['email_hash']);
+        self::assertArrayNotHasKey('email', $warnings[0]['context']);
     }
 
     // ================================================================

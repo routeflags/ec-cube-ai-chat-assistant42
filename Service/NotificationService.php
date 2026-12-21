@@ -251,6 +251,29 @@ class NotificationService
     }
 
     /**
+     * ログ用にコンテキスト内のメールアドレスを伏せる（#39）。
+     *
+     * email_reply_request のコンテキストには利用者のメールアドレスが入る。
+     * 値をそのままデバッグログに残さない。
+     *
+     * @param array<string, mixed> $context
+     *
+     * @return array<string, mixed>
+     */
+    private function redactEmailAddresses(array $context): array
+    {
+        $redacted = [];
+        foreach ($context as $key => $value) {
+            if (is_string($value)) {
+                $value = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[email]', $value) ?? $value;
+            }
+            $redacted[$key] = $value;
+        }
+
+        return $redacted;
+    }
+
+    /**
      * LINE 経由で通知を送信する。
      *
      * LINE Messaging API の HTTP API を使用して送信する。
@@ -271,7 +294,7 @@ class NotificationService
         ];
         $eventLabel = $eventLabels[$event] ?? $event;
         $message = $config['message'] ?? sprintf('【AIチャットアシスタント】%sが発生しました。', $eventLabel);
-        $this->logger->debug('sendLine context', $context);
+        $this->logger->debug('sendLine context', $this->redactEmailAddresses($context));
 
         try {
             $client = new HttpClient();
