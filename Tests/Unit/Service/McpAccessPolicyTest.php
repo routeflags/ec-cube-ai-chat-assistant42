@@ -22,35 +22,30 @@ use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 
 /**
- * MCP 公開ポリシーの検証。
+ * MCP 認証・CORS ポリシーの検証。
  *
- * トークン未設定時は従来動作（無認証・全オリジン許可）のままであることを含めて確認する。
- * OAuth のアクセストークン部分は、resource の照合と scope の適用をここで固定する
- * （DB を伴うトークン検証は McpOAuthServiceTest / McpHttpControllerTest 側）。
+ * `/mcp` は接続トークン未設定でも常に認証必須（公開モードなし。#23）。
+ * CORS も未設定ならヘッダを返さない。OAuth のアクセストークン部分は
+ * resource の照合と scope の適用をここで固定する（DB を伴うトークン検証は
+ * McpOAuthServiceTest / McpHttpControllerTest 側）。
  */
 class McpAccessPolicyTest extends TestCase
 {
     private const MCP_URL = 'https://shop.example.com/mcp';
 
-    public function testRequiresTokenIsFalseWhenUnset(): void
+    /**
+     * 接続トークンが未設定・空でも、未認証の呼び出しは必ず不許可（#23）。
+     */
+    public function testMissingCredentialsAreDeniedEvenWhenNoTokenIsConfigured(): void
     {
-        $policy = new McpAccessPolicy(null, null, null);
+        foreach ([null, '   '] as $configured) {
+            $policy = new McpAccessPolicy(null, $configured, null);
+            $result = $policy->authenticate(null, null, self::MCP_URL);
 
-        $this->assertFalse($policy->requiresToken());
-    }
-
-    public function testRequiresTokenIsFalseWhenBlank(): void
-    {
-        $policy = new McpAccessPolicy(null, '   ', null);
-
-        $this->assertFalse($policy->requiresToken());
-    }
-
-    public function testRequiresTokenIsTrueWhenConfigured(): void
-    {
-        $policy = new McpAccessPolicy(null, 'abcdefghijklmnop', null);
-
-        $this->assertTrue($policy->requiresToken());
+            $this->assertFalse($result->isAllowed(), '公開モードは無い');
+            $this->assertSame(McpAuthenticationResult::MODE_DENIED, $result->mode());
+            $this->assertFalse($result->isTokenPresented(), '未提示は error="invalid_token" を付けない');
+        }
     }
 
     public function testAuthenticatesBearerToken(): void
@@ -115,12 +110,15 @@ class McpAccessPolicyTest extends TestCase
         $this->assertNotSame($withToken, $otherCustomer);
     }
 
-    public function testAllowedOriginDefaultsToWildcard(): void
+    /**
+     * 許可オリジン未設定では Access-Control-Allow-Origin を返さない（#23）。
+     */
+    public function testAllowedOriginIsNullWhenUnset(): void
     {
         $policy = new McpAccessPolicy(null, null, null);
 
-        $this->assertSame('*', $policy->allowedOrigin('https://anything.example'));
-        $this->assertSame('*', $policy->allowedOrigin(null));
+        $this->assertNull($policy->allowedOrigin('https://anything.example'));
+        $this->assertNull($policy->allowedOrigin(null));
     }
 
     public function testAllowedOriginEchoesConfiguredMatch(): void
@@ -168,13 +166,12 @@ class McpAccessPolicyTest extends TestCase
         return $oauth;
     }
 
-    public function testAuthenticateStaysPublicWhenNothingIsConfigured(): void
+    public function testAuthenticateDeniesWhenNothingIsConfigured(): void
     {
-        $result = (new McpAccessPolicy(null, null, null))->authenticate(null, null, self::MCP_URL);
+        $policy = new McpAccessPolicy(null, null, null);
 
-        $this->assertTrue($result->isAllowed());
-        $this->assertFalse($result->isTokenPresented());
-        $this->assertSame(McpAuthenticationResult::MODE_PUBLIC, $result->mode());
+        $this->assertFalse($policy->authenticate(null, null, self::MCP_URL)->isAllowed());
+        $this->assertFalse($policy->authenticate('Bearer whatever', null, self::MCP_URL)->isAllowed());
     }
 
     public function testAuthenticateAsksForTokenWithoutInvalidTokenWhenNonePresented(): void
@@ -291,7 +288,6 @@ class McpAccessPolicyTest extends TestCase
 
         $policy = $this->policyForStoredToken($stored, $encryptor);
 
-        $this->assertTrue($policy->requiresToken());
         $result = $policy->authenticate('Bearer ' . $plain, null, self::MCP_URL);
         $this->assertTrue($result->isAllowed());
         $this->assertSame(McpAuthenticationResult::MODE_STATIC, $result->mode());
@@ -337,7 +333,6 @@ class McpAccessPolicyTest extends TestCase
             new \Plugin\AiChatAssistant42\Service\ApiKeyEncryptor('new-app-secret')
         );
 
-        $this->assertTrue($policy->requiresToken());
         $this->assertFalse(
             $policy->authenticate(null, null, self::MCP_URL)->isAllowed(),
             '復号できない設定でも公開モードに戻さない'

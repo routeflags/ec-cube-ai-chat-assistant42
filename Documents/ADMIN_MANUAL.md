@@ -91,7 +91,7 @@ AI チャットの基本設定を行います。
 | 最大トークン数 | AI 応答の最大文字数 | 4096 |
 | レート制限 | 1分間あたりのリクエスト上限 | 30 |
 | システムプロンプト | AI の振る舞いを定義するテキスト | （空） |
-| 接続トークン（MCP） | `/mcp` に接続するクライアント用のトークン（32 文字以上）。未設定のあいだは未認証で公開されます | 未設定 |
+| 接続トークン（MCP） | `/mcp` に接続するクライアント用のトークン（32 文字以上）。**未設定でも `/mcp` は公開されません**（常に認証が必要）。接続トークンは curl・社内ツール用で、ChatGPT / Claude は OAuth で接続します。 | 未設定 |
 | 動的クライアント登録を許可（MCP OAuth） | 新しいアプリが `POST /ai-chat-assistant/oauth/register`（DCR）で自分を登録してよいか。外すと新規登録は `invalid_client_metadata` で拒否されます。登録済みのアプリ・組み込みクライアント・CIMD（許可時）の接続はそのまま使えます | 有効 |
 | CIMD 登録を許可（MCP OAuth） | `client_id` が https URL のクライアントメタデータ文書（CIMD）を取得してよいか。外すと組み込みクライアントと動的登録（DCR）だけを受け付けます | 有効 |
 | 注文の支払方法（MCP） | AI（ChatGPT / Claude）経由で注文を確定したときの支払方法。**候補は現金系（`Cash` クラス）の支払方法だけ**。未設定のあいだは注文系ツールが使えません | 未設定（銀行振込が 1 件だけある店舗では候補名をヒント表示。保存するまで未設定のまま） |
@@ -431,12 +431,12 @@ A: ブラウザのキャッシュをクリアしてから、フロントペー�
 
 | 航路 | パス | 分類 | アクセス規制 |
 |------|------|------|--------------|
-| チャットAPI | `POST /api/ai-chat-assistant/chat` | 公開 | レート制限（デフォルト30回/分、session/IP分離 429 session/ip）、アクセスルール（IP/time/keyword）、入力長 2000文字制限 |
-| メール返信依頼 | `POST /api/ai-chat-assistant/email-reply-request` | 公開 | 同上（1時間10回）、`email_reply_address` 保存 |
-| フィードバック | `POST /api/ai-chat-assistant/feedback` | 公開 | セッション検証 |
+| チャットAPI | `POST /api/ai-chat-assistant/chat` | 公開 | レート制限（`rate_limit_per_minute` の値 N で session N/分・IP 2N/分、超過は 429 で AI を呼ばない。原子的リミッタで処理前に予約）、アクセスルール（IP/time/keyword）、入力長 2000文字制限、JSON ボディ 32 KiB 上限（超過 413） |
+| メール返信依頼 | `POST /api/ai-chat-assistant/email-reply-request` | 公開 | レート制限（session 10/時・IP 10/時）、`email_reply_address` 保存、JSON ボディ 32 KiB 上限（超過 413） |
+| フィードバック | `POST /api/ai-chat-assistant/feedback` | 公開 | セッション検証、IP 単位 60/時のレート制限、JSON ボディ 32 KiB 上限（超過 413） |
 | モデル一覧 | `GET /api/ai-chat-assistant/models` | 公開 | 認証不要（公開情報のみ） |
-| MCP HTTP | `POST /mcp` | 公開（接続トークンまたは OAuth で認証） | 接続トークン（32 文字以上で保存可）または OAuth アクセストークン。IP 単位の試行制限（`mcp_request` 600/分）、認証失敗は別枠（`mcp_auth_fail` 30/15分、超過は 429）、ツール・会員単位の制限。認証失敗は監査ログに記録（IP はハッシュ、トークンの値は先頭・末尾も記録しない） |
-| MCP Discovery | `GET /.well-known/mcp.json` | 公開 | IP 固定のレート制限（120/分） |
+| MCP HTTP | `POST /mcp` | **常に認証必須**（接続トークンまたは OAuth） | 接続トークン（32 文字以上で保存可）が未設定でも公開しない（未認証は 401）。資格情報は静的トークン（`Authorization: Bearer` / `X-MCP-Token`）または OAuth アクセストークン（`Authorization: Bearer`。scope 適用）。IP 単位の試行制限（`mcp_request` 600/分）、認証失敗は別枠（`mcp_auth_fail` 30/15分、超過は 429）、ツール・会員単位の制限。認証失敗は監査ログと warning ログに記録（理由コードと IP ハッシュのみ。トークンの値は記録しない）。`OPTIONS`（CORS preflight）のみ認証不要 |
+| MCP Discovery | `GET /.well-known/mcp.json` | 公開 | IP 固定のレート制限（120/分）。CORS の `Access-Control-Allow-Origin` は `mcp_allowed_origins` 設定時のみ（未設定ならヘッダなし） |
 | ダッシュボード等 | `/%eccube_admin_route%/ai-chat-assistant/*` | 管理者 | `isTokenValid`（CSRF）+ `isCsrfTokenValid`（*_token 個別ID）、管理者認証必須 |
 | モデル/デザイン同期 | `routeflags.com/dist/ec_chat/*` | その他（サーバ間） | HTTPS限定（`scheme==='https'` 検証）、`verify:true`、`allow_redirects` は https のみ/Webhookは禁止、`NO_PRIV_RANGE|NO_RES_RANGE` でSSRF防止 |
 

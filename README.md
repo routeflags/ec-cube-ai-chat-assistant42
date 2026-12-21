@@ -239,15 +239,19 @@ The MCP server exposes 11 tools.
 
 ## Authentication and OAuth
 
-* `GET /.well-known/mcp.json` (Discovery) is public.
-* `POST /mcp` accepts a connection token configured in the plugin settings
-  (`Authorization: Bearer <token>` or `X-MCP-Token: <token>`) or an OAuth access token.
+* `GET /.well-known/mcp.json` (Discovery) is public. `OPTIONS /mcp` (CORS preflight) is also unauthenticated.
+* `POST /mcp` **always requires authentication**, even when no connection token is configured.
+  Accepted credentials are a connection token configured in the plugin settings
+  (`Authorization: Bearer <token>` or `X-MCP-Token: <token>`) or an OAuth access token (`Authorization: Bearer <token>`).
+  Unauthenticated requests receive `401` with a `WWW-Authenticate` challenge (`resource_metadata`).
+  Authentication failures are recorded in the audit log and as a warning log entry (reason code and hashed IP only).
 * ChatGPT / Claude connect through OAuth 2.1: the member signs in to the store, approves the consent screen,
   and the client receives tokens bound to that member (PKCE `S256`, authorization code + refresh token).
 * Scopes: `catalog.read` (product catalog), `orders.read` (order history), `orders.write` (order placement).
 * Endpoints: `/ai-chat-assistant/oauth/authorize`, `/token`, `/revoke`, `/register` (dynamic client registration),
   and metadata documents under `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`.
-* If no connection token is configured, `/mcp` stays in its documented public (unauthenticated) mode.
+* CORS: `Access-Control-Allow-Origin` is **not** returned by default. To call `/mcp` directly from a browser,
+  add the allowed origins in the plugin settings (`mcp_allowed_origins`). Server-to-server clients such as ChatGPT / Claude are unaffected.
 
 ### Order tool constraints
 

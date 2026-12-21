@@ -24,6 +24,7 @@ use Plugin\AiChatAssistant42\Service\McpToolScopeMap;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -34,6 +35,10 @@ use Symfony\Component\HttpFoundation\Response;
  * Streamable HTTP (POST /mcp) と Discovery (GET /.well-known/mcp.json) を提供する。
  * CORS は Controller 直付与方式で付与し、EventListener 新設はしない。
  * RateLimit は CacheInterface (cache.app) で mcp.ratelimit.{ip}.{tool}.{minute} キー管理（PSR-6 合法、IP は ":" "." "/" を "_" にサニタイズ）。
+ *
+ * `/mcp` は接続トークンが未設定でも常に認証必須（#23）。認証できない呼び出しは
+ * 401 にし、監査（mcp.auth）と warning ログに理由コードと IP ハッシュだけを残す。
+ * OPTIONS（CORS preflight）と Discovery は認証なしで応答する。
  */
 class McpHttpController
 {
@@ -56,6 +61,7 @@ class McpHttpController
         private ?ShopContextService $shopContextService = null,
         private ?McpAccessPolicy $accessPolicy = null,
         private ?McpAuditRepository $auditRepository = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -96,8 +102,8 @@ class McpHttpController
     /**
      * POST /mcp / GET /mcp / OPTIONS /mcp — JSON-RPC ハンドラ。
      *
-     * 認証は静的トークン（管理画面の値）または OAuth のアクセストークン。
-     * どちらも未設定・未提示なら従来どおり公開（後方互換）。
+     * 認証は静的トークン（管理画面の値）または OAuth のアクセストークンで常に必須（#23）。
+     * 接続トークンが未設定でも未認証の呼び出しは 401 にする（公開モードは無い）。
      * OAuth トークンだけに scope を適用し、不足は 403 で返す。
      *
      * GET は Phase1 では 405 を明示（SSE は Phase3 延期）。
@@ -193,7 +199,7 @@ class McpHttpController
         }
 
         // 認証: 管理画面の静的トークン、または OAuth のアクセストークン。
-        // どちらも未設定・未提示なら従来どおり公開（後方互換）。
+        // 接続トークンが未設定でも常に必須（公開モードは無い。#23）。
         $authentication = $this->authenticate($request);
         if (!$authentication->isAllowed()) {
             return $this->unauthorizedResponseFor($id, $origin, $authentication, $ip);
@@ -355,12 +361,12 @@ class McpHttpController
     /**
      * リクエストの呼び出し元を識別する。
      *
-     * ポリシー未接続時は従来動作（公開）。
+     * ポリシー未接続時も公開にせず不許可にする（fail-closed。#23）。
      */
     private function authenticate(Request $request): McpAuthenticationResult
     {
         if ($this->accessPolicy === null) {
-            return McpAuthenticationResult::publicAccess();
+            return McpAuthenticationResult::denied(false);
         }
 
         return $this->accessPolicy->authenticate(
@@ -398,12 +404,15 @@ class McpHttpController
     }
 
     /**
-     * CORS の応答値を決める。ポリシー未接続時は従来どおり `*`。
+     * CORS の応答値を決める。
+     *
+     * 許可オリジンが未設定の場合は null（`Access-Control-Allow-Origin` を付けない。#23）。
+     * ポリシー未接続時も付けない。
      */
     private function corsOrigin(Request $request): ?string
     {
         if ($this->accessPolicy === null) {
-            return '*';
+            return null;
         }
 
         return $this->accessPolicy->allowedOrigin($request->headers->get('Origin'));
@@ -412,7 +421,8 @@ class McpHttpController
     /**
      * 認証失敗の応答。
      *
-     * 認証失敗だけを数える IP 単位の制限（`mcp_auth_fail`）を通し、監査ログに残す。
+     * 認証失敗だけを数える IP 単位の制限（`mcp_auth_fail`）を通し、warning ログと
+     * 監査ログに残す。
      * 上限超過は既存のレート制限応答（429）と同じ形式で返す。
      * 401 のメッセージはトークン長や誤り種別を含めない現行のものを維持する。
      */
@@ -428,14 +438,46 @@ class McpHttpController
         try {
             $this->rateLimitService->enforce($this->ipRateLimitKey($clientIp), 'mcp_auth_fail');
         } catch (RateLimitExceededException $e) {
-            $this->auditAuthFailure('rate_limited', $clientIp);
+            $this->reportAuthFailure('rate_limited', $clientIp);
 
             return $this->rateLimitResponse($id, $e, $origin);
         }
 
-        $this->auditAuthFailure($reason, $clientIp);
+        $this->reportAuthFailure($reason, $clientIp);
 
         return $this->unauthorizedResponse($id, $origin, $invalidToken);
+    }
+
+    /**
+     * 認証失敗を warning ログと監査の両方に残す。
+     *
+     * 記録するのは理由コード（missing_token / invalid_token / rate_limited）と
+     * IP のハッシュだけ。トークン値・Authorization ヘッダ・リクエストボディは
+     * 記録しない（#23）。
+     */
+    private function reportAuthFailure(string $reason, string $clientIp): void
+    {
+        $this->logAuthFailure($reason, $clientIp);
+        $this->auditAuthFailure($reason, $clientIp);
+    }
+
+    /**
+     * 認証失敗を warning ログに残す。ログの失敗は応答に影響させない。
+     */
+    private function logAuthFailure(string $reason, string $clientIp): void
+    {
+        if ($this->logger === null) {
+            return;
+        }
+
+        try {
+            $this->logger->warning('MCP authentication failed', [
+                'reason' => $reason,
+                'ip_hash' => hash('sha256', $clientIp),
+            ]);
+        } catch (\Throwable) {
+            // ログの失敗で 401 / 429 の応答を変えない
+        }
     }
 
     /**

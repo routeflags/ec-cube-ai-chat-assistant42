@@ -241,12 +241,12 @@ MCP Server は 11 個のツールを公開します。
 
 ## 認証と OAuth
 
-* `GET /.well-known/mcp.json`（Discovery）は公開です。
-* `POST /mcp` は、管理画面で設定した接続トークン（`Authorization: Bearer <token>` または `X-MCP-Token: <token>`）または OAuth のアクセストークンで認証します。
+* `GET /.well-known/mcp.json`（Discovery）は公開です。`OPTIONS /mcp`（CORS preflight）も認証不要です。
+* `POST /mcp` は **接続トークンが未設定でも常に認証が必要** です。資格情報は管理画面で設定した接続トークン（`Authorization: Bearer <token>` または `X-MCP-Token: <token>`）または OAuth のアクセストークン（`Authorization: Bearer <token>`）です。未認証のリクエストは `401`（`WWW-Authenticate` に `resource_metadata`）になります。認証失敗は監査ログと warning ログに理由コードと IP ハッシュだけを記録します。
 * ChatGPT / Claude は OAuth 2.1 で接続します。会員が店舗にログインして同意画面で許可すると、その会員に紐づいたトークンが発行されます（PKCE `S256`、認可コード + リフレッシュトークン）。
 * スコープ: `catalog.read`（商品カタログ）、`orders.read`（注文履歴）、`orders.write`（注文受付）。
 * エンドポイント: `/ai-chat-assistant/oauth/authorize`、`/token`、`/revoke`、`/register`（動的クライアント登録）、および `/.well-known/oauth-protected-resource`・`/.well-known/oauth-authorization-server` のメタデータ。
-* 接続トークンを未設定にした場合、`/mcp` は従来の公開（認証なし）モードのままです。
+* CORS: `Access-Control-Allow-Origin` は既定では返しません。ブラウザから直接 `/mcp` を呼ぶ場合だけ、管理画面の設定（`mcp_allowed_origins`）に許可する Origin を追加してください。ChatGPT / Claude のようなサーバー間通信には影響しません。
 
 ### 注文ツールの制約
 

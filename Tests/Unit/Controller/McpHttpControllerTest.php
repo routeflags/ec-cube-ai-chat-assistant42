@@ -35,6 +35,7 @@ use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
+use Psr\Log\Test\TestLogger;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -159,8 +160,10 @@ SQL;
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
         ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
+        ?TestLogger $logger = null,
+        ?string $allowedOrigins = '*',
     ): array {
-        $controller = $this->makeController($staticToken, $rateLimit, $auditRepository);
+        $controller = $this->makeController($staticToken, $rateLimit, $auditRepository, $allowedOrigins, $logger);
 
         $request = Request::create(
             self::MCP_URL,
@@ -182,9 +185,12 @@ SQL;
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
         ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
+        ?string $allowedOrigins = '*',
+        ?TestLogger $logger = null,
     ): McpHttpController {
         // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
-        $accessPolicy = new McpAccessPolicy(null, $staticToken, '*', $this->oauthService);
+        // 既定の $allowedOrigins='*' は「許可リストに * を明示した店舗」に相当する。
+        $accessPolicy = new McpAccessPolicy(null, $staticToken, $allowedOrigins, $this->oauthService);
 
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getBaseUrl')->willReturn(self::BASE_URL);
@@ -202,7 +208,8 @@ SQL;
             $rateLimit ?? $this->createMock(RateLimitService::class),
             $shopContext,
             $accessPolicy,
-            $auditRepository
+            $auditRepository,
+            $logger
         );
     }
 
@@ -830,14 +837,179 @@ SQL;
     }
 
     // ------------------------------------------------------------------
-    //  後方互換（どちらも未設定）
+    //  常に認証必須（#23）
     // ------------------------------------------------------------------
 
-    public function testEndpointStaysPublicWhenNeitherTokenIsConfigured(): void
+    /**
+     * 接続トークンが未設定でも /mcp は公開されない（fail-closed）。
+     */
+    public function testEndpointRequiresAuthenticationWhenNoTokenIsConfigured(): void
     {
         [$response] = $this->post($this->initialize(), [], null);
 
-        $this->assertSame(200, $response->getStatusCode());
-        $this->assertNull($response->headers->get('WWW-Authenticate'));
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($this->expectedChallenge(), $response->headers->get('WWW-Authenticate'));
+    }
+
+    /**
+     * すべての JSON-RPC メソッド（initialize / notifications/* を含む）で認証必須。
+     *
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public function provideJsonRpcMethods(): array
+    {
+        return [
+            'initialize' => [['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => []]],
+            'notifications/initialized' => [['jsonrpc' => '2.0', 'method' => 'notifications/initialized']],
+            'tools/list' => [['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list']],
+            'tools/call' => [['jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call', 'params' => ['name' => 'search_products', 'arguments' => []]]],
+            'unknown method' => [['jsonrpc' => '2.0', 'id' => 4, 'method' => 'no/such']],
+            'ping' => [['jsonrpc' => '2.0', 'id' => 5, 'method' => 'ping']],
+        ];
+    }
+
+    /**
+     * @dataProvider provideJsonRpcMethods
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function testEveryJsonRpcMethodRequiresAuthentication(array $payload): void
+    {
+        [$response] = $this->post($payload, [], null);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($this->expectedChallenge(), $response->headers->get('WWW-Authenticate'));
+    }
+
+    /**
+     * Discovery と OPTIONS（CORS preflight）は認証なしで応答する。
+     */
+    public function testDiscoveryAndPreflightRemainPublic(): void
+    {
+        $controller = $this->makeController(null, null, null, null);
+
+        $discovery = $controller->wellKnown(Request::create(self::BASE_URL . '/.well-known/mcp.json', 'GET'));
+        $this->assertSame(200, $discovery->getStatusCode());
+
+        $preflight = $controller->handle(Request::create(self::MCP_URL, 'OPTIONS'));
+        $this->assertSame(204, $preflight->getStatusCode());
+        $this->assertNull($preflight->headers->get('WWW-Authenticate'));
+    }
+
+    // ------------------------------------------------------------------
+    //  CORS 既定（#23）: 未設定なら Access-Control-Allow-Origin を返さない
+    // ------------------------------------------------------------------
+
+    public function testCorsHeaderIsOmittedWhenAllowedOriginsAreNotConfigured(): void
+    {
+        $controller = $this->makeController(self::ACCESS_TOKEN, null, null, null);
+
+        $options = Request::create(
+            self::MCP_URL,
+            'OPTIONS',
+            [],
+            [],
+            [],
+            ['HTTP_ORIGIN' => 'https://shop.example.com']
+        );
+        $response = $controller->handle($options);
+
+        $this->assertSame(204, $response->getStatusCode());
+        $this->assertNull($response->headers->get('Access-Control-Allow-Origin'), '未設定では ACAO を返さない');
+        $this->assertSame('Origin', $response->headers->get('Vary'));
+
+        $postRequest = Request::create(
+            self::MCP_URL,
+            'POST',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_ORIGIN' => 'https://shop.example.com',
+                'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN,
+            ],
+            (string) json_encode($this->initialize())
+        );
+        $postResponse = $controller->handle($postRequest);
+        $this->assertSame(200, $postResponse->getStatusCode());
+        $this->assertNull($postResponse->headers->get('Access-Control-Allow-Origin'));
+        $this->assertSame('Origin', $postResponse->headers->get('Vary'));
+    }
+
+    public function testCorsHeaderIsReturnedForConfiguredAllowedOriginOnly(): void
+    {
+        $controller = $this->makeController(self::ACCESS_TOKEN, null, null, 'https://shop.example.com');
+
+        $allowed = $controller->handle(Request::create(
+            self::MCP_URL,
+            'OPTIONS',
+            [],
+            [],
+            [],
+            ['HTTP_ORIGIN' => 'https://shop.example.com']
+        ));
+        $this->assertSame('https://shop.example.com', $allowed->headers->get('Access-Control-Allow-Origin'));
+
+        $denied = $controller->handle(Request::create(
+            self::MCP_URL,
+            'OPTIONS',
+            [],
+            [],
+            [],
+            ['HTTP_ORIGIN' => 'https://evil.example']
+        ));
+        $this->assertNull($denied->headers->get('Access-Control-Allow-Origin'));
+    }
+
+    // ------------------------------------------------------------------
+    //  認証失敗の warning ログ（#23）
+    // ------------------------------------------------------------------
+
+    /**
+     * 認証失敗は warning ログに理由コードと IP ハッシュだけを残す。
+     * トークン値・Authorization ヘッダ・ボディは含めない。
+     */
+    public function testAuthFailureIsLoggedAsWarningWithoutTokenValue(): void
+    {
+        $logger = new TestLogger();
+        $secret = 'super-secret-invalid-token-0123456789';
+        [$response] = $this->post(
+            $this->initialize(),
+            ['HTTP_AUTHORIZATION' => 'Bearer ' . $secret, 'REMOTE_ADDR' => '203.0.113.9'],
+            self::ACCESS_TOKEN,
+            null,
+            null,
+            $logger
+        );
+
+        $this->assertSame(401, $response->getStatusCode());
+        $warnings = array_values(array_filter(
+            $logger->records,
+            static fn (array $record): bool => $record['level'] === 'warning'
+        ));
+        $this->assertCount(1, $warnings);
+        $this->assertSame('MCP authentication failed', $warnings[0]['message']);
+        $this->assertSame('invalid_token', $warnings[0]['context']['reason']);
+        $this->assertSame(hash('sha256', '203.0.113.9'), $warnings[0]['context']['ip_hash']);
+        $flattened = (string) json_encode($warnings[0]['context']);
+        $this->assertStringNotContainsString($secret, $flattened);
+        $this->assertStringNotContainsString('Bearer', $flattened);
+        $this->assertArrayNotHasKey('message', $warnings[0]['context'], 'リクエストボディは記録しない');
+    }
+
+    public function testMissingTokenIsLoggedWithReason(): void
+    {
+        $logger = new TestLogger();
+        [$response] = $this->post($this->initialize(), ['REMOTE_ADDR' => '203.0.113.10'], null, null, null, $logger);
+
+        $this->assertSame(401, $response->getStatusCode());
+        $warnings = array_values(array_filter(
+            $logger->records,
+            static fn (array $record): bool => $record['level'] === 'warning'
+        ));
+        $this->assertCount(1, $warnings);
+        $this->assertSame('missing_token', $warnings[0]['context']['reason']);
+        $this->assertSame(hash('sha256', '203.0.113.10'), $warnings[0]['context']['ip_hash']);
     }
 }

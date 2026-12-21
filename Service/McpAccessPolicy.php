@@ -18,10 +18,13 @@ namespace Plugin\AiChatAssistant42\Service;
 use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 
 /**
- * MCP エンドポイントの公開ポリシー。
+ * MCP エンドポイントの認証・CORS ポリシー。
  *
- * 管理画面で設定したアクセストークンと CORS 許可オリジンを評価する。
- * どちらも未設定なら従来どおり（無認証・全オリジン許可）で、既存の接続を壊さない。
+ * `/mcp` は常に認証必須（#23）。管理画面で設定した接続トークンが未設定でも
+ * 公開モードには戻さず、資格情報が無ければ必ず不許可にする。
+ * CORS は `mcp_allowed_origins` を設定したときだけ許可リストに一致する Origin に
+ * ヘッダを返す（未設定ならヘッダを付けない）。ブラウザから直接呼ぶ用途だけ
+ * 許可リストを設定する。
  *
  * トークンは `Authorization: Bearer <token>` または `X-MCP-Token: <token>` で受理する。
  * 比較は hash_equals で行い、先頭一致などのタイミング差を作らない。
@@ -46,21 +49,13 @@ final class McpAccessPolicy
     }
 
     /**
-     * トークンを要求するか。
-     */
-    public function requiresToken(): bool
-    {
-        return $this->configuredToken() !== null;
-    }
-
-    /**
      * 呼び出し元の識別。
      *
      * 受理する資格情報は 2 種類:
      * - 管理画面で設定した静的トークン（`Authorization: Bearer` または `X-MCP-Token`）
      * - OAuth のアクセストークン（`Authorization: Bearer` のみ。RFC 6750）
      *
-     * どちらも未設定・未提示なら従来どおり公開（後方互換）。
+     * 接続トークン未設定でも未認証の呼び出しは必ず不許可（`/mcp` は常に認証必須。#23）。
      * トークンが提示されて無効なら「提示あり・不許可」を返し、呼び出し側が
      * 401 に `error="invalid_token"` を付けられるようにする。
      *
@@ -81,10 +76,8 @@ final class McpAccessPolicy
         $expected = $configuredRaw === null ? null : $this->decryptToken($configuredRaw);
 
         if ($presented === null) {
-            // 設定済みだが復号できない場合も「トークンが必要」のままにする（公開に戻さない）
-            return $configuredRaw === null
-                ? McpAuthenticationResult::publicAccess()
-                : McpAuthenticationResult::denied(false);
+            // 接続トークンが未設定でも、復号できない場合も、未提示は必ず不許可（公開に戻さない）
+            return McpAuthenticationResult::denied(false);
         }
 
         if ($expected !== null && hash_equals($expected, $presented)) {
@@ -142,13 +135,16 @@ final class McpAccessPolicy
     /**
      * CORS の `Access-Control-Allow-Origin` に返す値。
      *
-     * 未設定なら従来どおり `*`。設定済みなら一致した Origin のみ、不一致は null（ヘッダなし）。
+     * 未設定なら null（ヘッダを付けない）。ブラウザから直接 `/mcp` を呼ぶには
+     * `mcp_allowed_origins` に許可する Origin を設定する（#23）。
+     * 設定済みなら一致した Origin のみ、不一致は null。許可リストに `*` が
+     * 明示されている場合だけ `*` を返す。
      */
     public function allowedOrigin(?string $requestOrigin): ?string
     {
         $raw = $this->resolveAllowedOrigins();
         if ($raw === null) {
-            return '*';
+            return null;
         }
 
         if ($requestOrigin === null || trim($requestOrigin) === '') {
@@ -256,11 +252,11 @@ final class McpAccessPolicy
     }
 
     /**
-     * DB から設定を読む。未注入・DB 不可時は null（従来動作にフォールバック）。
+     * DB から設定を読む。未注入・DB 不可時は null。
      *
-     * DB 障害時は公開範囲を絞らずに従来動作を続ける。
-     * 店舗自体が停止している状況でエンドポイントだけ 500 を返し続けるより、
-     * 商品データの読み取りを維持する方が被害が小さいと判断した。
+     * DB 障害時は接続トークンを読めないため静的トークンでの認証は不成立になる
+     * （fail-closed）。OAuth トークンは McpOAuthService 側で別途検証する。
+     * CORS 許可オリジンも読めないためヘッダを付けない。
      */
     private function readConfig(): ?\Plugin\AiChatAssistant42\Entity\Config
     {

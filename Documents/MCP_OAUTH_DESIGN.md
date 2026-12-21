@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 認可サーバーの設置場所 | **各店舗の EC-CUBE（プラグイン内）** | 会員 ID は店舗 DB にしか存在しない。中央集約には会員情報の集約が必要になる |
 | 同意画面 | EC-CUBE の会員ログインを再利用 | 新しい ID 体系を作らない。二重管理を避ける |
-| 既存の公開ツール | 無認証のまま（`noauth`） | 商品カタログは店頭と同じ公開情報。auth を要求すると既存接続が壊れる |
+| `/mcp` の認証 | 常に認証必須（接続トークンまたは OAuth トークン）。接続トークン未設定でも公開しない（#23） | 商品カタログも含めて未認証で読める状態を残さない。Discovery と OPTIONS だけを公開する |
 | スコープ | `catalog.read` / `orders.read` / `orders.write` | 注文読み取りと書き込みを分け、段階導入できるようにする |
 | クライアント登録 | CIMD 優先、DCR をフォールバック | OpenAI は CIMD を優先。DCR は Claude との互換に使う |
 
@@ -122,6 +122,8 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 13. ベース URL は環境変数 `AI_CHAT_BASE_URL` → Symfony の router context → 空の順で解決し、リクエストの Host ヘッダを直接読まない（issuer / resource / `resource_metadata` / 通知メールのリンク用。#33）。ただしリクエスト時の router context は `RouterListener` が Host から埋めるため、**偽の Host 対策を確実にするには `AI_CHAT_BASE_URL` の設定か `framework.trusted_hosts` による許可 Host の固定が必要（両方推奨）**。`X-Forwarded-Proto` の直接補正はせず、TLS 終端プロキシの https 判定は `framework.trusted_proxies` / `trusted_headers` に委ねる。運用の詳細は `ADMIN_MANUAL.md` 付録D。
 14. 同意画面はリダイレクト先の **origin（scheme + host + 必要ならポート）を必ず表示** し、実際に使う 1 本の redirect_uri から計算する。`client_name` は自称として扱い、コード内の組み込み既定クライアント以外（DCR 登録・CIMD）には **「未確認のアプリ」** と明示する。DCR 登録クライアントには登録日時と登録元 IP の SHA-256（先頭 12 桁だけ表示）も出す。`orders.write` を含む要求では「注文を確定できる権限」の強い注意を表示する（#29）。
 15. DCR（`POST /oauth/register`）は管理画面の設定 `mcp_oauth_dcr_enabled`（既定 1 = 有効、後方互換）で無効化できる。無効時は登録せず `invalid_client_metadata` を返す。CIMD は `mcp_oauth_cimd_enabled` で別に切り替えられる。どちらを無効にしても、組み込み既定クライアントと既存の登録済みクライアントの解決は変わらない（#29 / #34）。
+16. `/mcp` の POST は接続トークン未設定でも常に認証必須（fail-closed。#23）。未認証・不一致は 401（JSON-RPC `-32001`、`WWW-Authenticate` に `resource_metadata`、トークン提示時のみ `error="invalid_token"`）。`initialize` / `notifications/*` を含む全 JSON-RPC メソッドが対象。公開は `GET /.well-known/mcp.json` と `OPTIONS /mcp`（CORS preflight）だけ。認証失敗は監査ログ（`mcp.auth`）に加えて warning ログに理由コードと IP ハッシュを残し、トークン値・Authorization ヘッダ・ボディは記録しない。
+17. CORS は `mcp_allowed_origins` を設定したときだけ許可リストに一致する Origin を返す（未設定なら `Access-Control-Allow-Origin` を付けない。`Vary: Origin` は常に付く）。ブラウザから直接 `/mcp` を呼ぶには許可リスト設定が必要（#23）。
 
 ---
 
@@ -129,7 +131,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 
 | ツール | 認可 | スコープ |
 | --- | --- | --- |
-| 商品カタログ 7 ツール（`search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`） | 無認証 | — （`_meta.securitySchemes: [{type: noauth}]` として宣言済み） |
+| 商品カタログ 7 ツール（`search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`） | 認証必須（`/mcp` 全体。#23）。OAuth トークンでは `catalog.read` を要求 | `catalog.read`（`_meta.securitySchemes` は従来の宣言のまま） |
 | `get_order_history` / `get_order_detail` | OAuth | `orders.read` |
 | `prepare_order` / `place_order` | OAuth | `orders.write` |
 
@@ -222,9 +224,10 @@ HTTP レベルでは `401` + `WWW-Authenticate: Bearer resource_metadata="..."`�
 | 同意 POST の再検証 | hidden フィールドを信用せず GET と同じ検証を再実行 | 画面の値を改竄されても検証を通った値しか使わない |
 | レート制限 | `RateLimitService` に `authorize`（60/min）、`token`・`revoke`（60/min）、`register`（10/h）。バケット幅は `WINDOW_SECONDS` で上書き | 設計 5 章 8。DCR は書き込みを伴うので長い窓にする |
 | https 強制 | `ShopContextService::getBaseUrl()` で `X-Forwarded-Proto: https` を検出したら https に補正。`McpHttpController::resolveBaseUrl` の重複を削除 | `/.well-known` が http を広告するとクライアントが接続できない |
-| メタデータ | `Cache-Control: public, max-age=300`、`Access-Control-Allow-Origin: *` | 公開情報。ブラウザベースのクライアント（MCP Inspector）が取得できるようにする |
+| メタデータ | `Cache-Control: public, max-age=300`。CORS は `mcp_allowed_origins` 設定時のみ許可 Origin に返す（`Vary: Origin`）。未設定ならヘッダなし | 公開情報。ブラウザベースのクライアント（MCP Inspector）は店舗が許可 Origin を設定して使う |
 | メタデータの発見経路 | ルート形とパス挿入形（`/mcp`）の両方で同じ文書を返し、401 の `WWW-Authenticate` に `resource_metadata` を付ける | MCP の認可仕様は 401 通知 / パス挿入形を起点にする。どちらか一方しか無いと実クライアントが認可サーバーを見つけられない |
-| `/mcp` の受け付ける資格情報 | 静的トークン（`Authorization: Bearer` / `X-MCP-Token`）**または** OAuth アクセストークン（`Authorization: Bearer` のみ）。どちらも未設定・未提示なら公開 | 既存の管理用トークンを残しつつ、ChatGPT は OAuth で通す。`X-MCP-Token` は OAuth の運搬形式ではないので OAuth 検証の対象外 |
+| `/mcp` の受け付ける資格情報 | 静的トークン（`Authorization: Bearer` / `X-MCP-Token`）**または** OAuth アクセストークン（`Authorization: Bearer` のみ）。未提示は静的トークン未設定でも 401（公開モードなし。#23） | 既存の管理用トークンを残しつつ、ChatGPT は OAuth で通す。`X-MCP-Token` は OAuth の運搬形式ではないので OAuth 検証の対象外 |
+| 認証失敗の記録 | 監査ログ（`mcp.auth`）と warning ログに理由コード（`missing_token` / `invalid_token` / `rate_limited`）と IP の SHA-256 だけを残す | トークン値・Authorization ヘッダ・リクエストボディは記録しない（#23） |
 | scope の割り当て | `Service/McpToolScopeMap.php` が唯一の正本。商品カタログ 7 ツールは `catalog.read`、注文読み取り 2 ツールは `orders.read`、注文書き込み 2 ツールは `orders.write`、`initialize` / `tools/list` / `notifications/*` / `ping` は有効なトークンで可、不足は 403（JSON-RPC `-32003` + `insufficient_scope`）。静的トークンは制限なし | ツールを追加したときの漏れは `McpToolScopeMapTest` が検出する |
 | OAuth トークンの `resource` 束縛 | 発行時の `resource` が `<店舗>/mcp` と一致しないトークンは 401（末尾 `/` の差のみ許容、比較は `hash_equals`） | 他店の URL を持つトークンを通さない |
 | `iss`（RFC 9207） | 認可応答（成功・エラーとも）に `iss=<店舗のベース URL>` を付ける | 複数の認可サーバーを扱うクライアントの mix-up 対策 |
@@ -389,7 +392,7 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 **不変条件**
 
 - 「誰の注文か」は **OAuth で認証した会員 ID だけ**で決める。`Request` 属性 `mcp_oauth_customer_id` に `McpHttpController` が設定し、`McpHttpService::handleToolsCall(..., ?int $customerId)` → `ProductToolExecutor::execute(..., ?int $customerId)` と受け渡す。**ツール引数から会員 ID を受け取る経路は作らない**（AI が他人の ID を指定できない）。
-- 会員を特定できない場合（静的トークン・無認証）は、注文系ツールを実行せず「OAuth が必要」というエラー結果を返す。`tools/list` には常に 11 ツールを出す（`_meta.securitySchemes` が `oauth2` なので、クライアントは接続時に認可が要ると判断できる）。
+- 会員を特定できない場合（静的トークン、または会員 ID を持たない OAuth トークン）は、注文系ツールを実行せず「OAuth が必要」というエラー結果を返す。`tools/list` には常に 11 ツールを出す（`_meta.securitySchemes` が `oauth2` なので、クライアントは接続時に認可が要ると判断できる）。
 - 一覧・詳細とも `['Customer' => $customerId]` を **クエリ条件**に入れる。他人の `order_no` は「存在しない」と完全に同じ応答にする。
 - 個人情報は返さない: 氏名・カナ・会社名・郵便番号・住所2・電話・メール・備考。住所1も先頭 20 文字で切る。
 - `OrderRepository` は nullable 注入。未注入の環境（チャット単体など）では注文ツールだけ「注文機能は未設定です」を返し、他は動く。

@@ -24,9 +24,6 @@ namespace Plugin\AiChatAssistant42\Service;
  */
 final class McpAuthenticationResult
 {
-    /** 静的トークン未設定かつトークン未提示（従来どおり公開） */
-    public const MODE_PUBLIC = 'public';
-
     /** 管理画面で設定した静的トークンで認証した（管理用途、scope 制限なし） */
     public const MODE_STATIC = 'static';
 
@@ -46,14 +43,6 @@ final class McpAuthenticationResult
         private array $scopes = [],
         private ?int $customerId = null,
     ) {
-    }
-
-    /**
-     * トークン未設定・未提示。従来の公開動作。
-     */
-    public static function publicAccess(): self
-    {
-        return new self(true, false, self::MODE_PUBLIC);
     }
 
     /**
@@ -77,8 +66,9 @@ final class McpAuthenticationResult
     /**
      * 認証できなかった。
      *
+     * 静的トークン未設定でも未認証の呼び出しはここに来る（`/mcp` は常に認証必須。#23）。
      * `$tokenPresented` は 401 に `error="invalid_token"` を付けるかの判断に使う。
-     * 未提示（未設定のトークンを要求された）場合は従来のチャレンジだけを返す。
+     * 未提示の場合は従来のチャレンジだけを返す。
      */
     public static function denied(bool $tokenPresented): self
     {
@@ -119,8 +109,8 @@ final class McpAuthenticationResult
     /**
      * 必要 scope を満たすか。
      *
-     * scope 制限がかかるのは OAuth トークンだけ。公開モード（トークン未設定）と
-     * 静的トークンは管理用途なので、従来どおり全ツールを呼べる。
+     * scope 制限がかかるのは OAuth トークンだけ。静的トークンは管理用途なので、
+     * 従来どおり全ツールを呼べる。
      */
     public function satisfies(?string $requiredScope): bool
     {

@@ -152,6 +152,7 @@ services:
             - '@Plugin\AiChatAssistant42\Service\ShopContextService'
             - '@Plugin\AiChatAssistant42\Service\McpAccessPolicy'
             - '@Plugin\AiChatAssistant42\Repository\McpAuditRepository'
+            - '@logger'
 
     Plugin\AiChatAssistant42\Service\AiAgentFactory: ~
 
