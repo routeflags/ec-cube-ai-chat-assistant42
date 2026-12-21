@@ -76,17 +76,11 @@ class ShopContextService
 
     public function getProductDetailUrl(int $productId): string
     {
-        try {
-            // パスだけ生成し、ベース URL は getBaseUrl()（明示設定 / router context）に揃える。
-            // ABSOLUTE_URL はリクエストの Host を含み得るため使わない。
-            return $this->buildAbsolutePath($this->urlGenerator->generate(
-                'product_detail',
-                ['id' => $productId],
-                UrlGeneratorInterface::ABSOLUTE_PATH
-            ));
-        } catch (RouteNotFoundException) {
-            return $this->buildAbsolutePath('/products/detail/' . $productId);
-        }
+        return $this->generateAbsolutePath(
+            'product_detail',
+            ['id' => $productId],
+            '/products/detail/' . $productId
+        );
     }
 
     public function getHelpGuideUrl(): string
@@ -114,15 +108,40 @@ class ShopContextService
 
     public function getAdminHistoryUrl(): string
     {
+        return $this->generateAbsolutePath(
+            'admin_ai_chat_assistant_history',
+            [],
+            '/ai-chat-assistant/history'
+        );
+    }
+
+    /**
+     * ルートをパスとして生成し、getBaseUrl() を付けて絶対 URL にする。
+     *
+     * `ABSOLUTE_URL` は router context のホスト（リクエスト由来）を含むため使わない。
+     * また `ABSOLUTE_PATH` はサブディレクトリ設置時の base path（例: `/eccube`）を
+     * 含むので、getBaseUrl() と重複しないように取り除いてから結合する。
+     *
+     * @param array<string, mixed> $params
+     */
+    private function generateAbsolutePath(string $route, array $params, string $fallbackPath): string
+    {
         try {
-            // パスだけ生成し、ベース URL は getBaseUrl() に揃える。
-            // ABSOLUTE_URL はリクエストの Host を含むため通知メールのリンクが偽ホストになり得る。
-            $path = $this->urlGenerator->generate('admin_ai_chat_assistant_history', [], UrlGeneratorInterface::ABSOLUTE_PATH);
+            $path = $this->urlGenerator->generate($route, $params, UrlGeneratorInterface::ABSOLUTE_PATH);
         } catch (RouteNotFoundException) {
-            $path = '/ai-chat-assistant/history';
+            $path = $fallbackPath;
         }
 
-        return $this->buildAbsolutePath($path !== '' ? $path : '/ai-chat-assistant/history');
+        if ($path === '') {
+            $path = $fallbackPath;
+        }
+
+        $contextBase = rtrim($this->urlGenerator->getContext()->getBaseUrl(), '/');
+        if ($contextBase !== '' && str_starts_with($path, $contextBase . '/')) {
+            $path = substr($path, strlen($contextBase));
+        }
+
+        return $this->buildAbsolutePath($path);
     }
 
     /**

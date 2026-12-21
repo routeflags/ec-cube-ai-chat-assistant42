@@ -283,6 +283,48 @@ class ShopContextServiceTest extends TestCase
         $this->assertSame('https://shop.example.com/products/detail/12', $service->getProductDetailUrl(12));
     }
 
+    /**
+     * サブディレクトリ設置では ABSOLUTE_PATH の base path を二重に付けない。
+     */
+    public function testGeneratedPathsDoNotDuplicateSubdirectoryBasePath(): void
+    {
+        $context = new RequestContext('/eccube', 'GET', 'shop.example.com', 'https');
+        $generate = static function (string $route, array $params = [], int $ref = 0): string {
+            if ($route === 'product_detail') {
+                return '/eccube/products/detail/' . $params['id'];
+            }
+
+            return '/eccube/admin-dev/ai-chat-assistant/history';
+        };
+
+        $service = $this->service(new RequestStack(), $context, '', $generate);
+
+        $this->assertSame(
+            'https://shop.example.com/eccube/products/detail/12',
+            $service->getProductDetailUrl(12)
+        );
+        $this->assertSame(
+            'https://shop.example.com/eccube/admin-dev/ai-chat-assistant/history',
+            $service->getAdminHistoryUrl()
+        );
+    }
+
+    /**
+     * ルートが見つからない・generate が空を返す環境ではフォールバックパスを使う。
+     */
+    public function testUrlGenerationFallbackUsesBaseUrl(): void
+    {
+        $service = $this->service(
+            new RequestStack(),
+            $this->context('https', 'shop.example.com'),
+            '',
+            static fn (string $route, array $params = [], int $ref = 0): string => ''
+        );
+
+        $this->assertSame('https://shop.example.com/products/detail/7', $service->getProductDetailUrl(7));
+        $this->assertSame('https://shop.example.com/ai-chat-assistant/history', $service->getAdminHistoryUrl());
+    }
+
     public function testShopNameFallsBackWhenUnset(): void
     {
         $baseInfoRepository = $this->createMock(BaseInfoRepository::class);
