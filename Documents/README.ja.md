@@ -207,6 +207,58 @@ EC-CUBE
 
 ---
 
+## MCPツール
+
+MCP Server は 11 個のツールを公開します。
+
+### 商品カタログ（`catalog.read`）
+
+| ツール | 説明 |
+| --- | --- |
+| `search_products` | キーワードとカテゴリで商品を検索 |
+| `get_product_detail` | 商品詳細（規格・在庫・カテゴリ・画像・タグ） |
+| `get_stock` | 規格ごとの在庫 |
+| `get_categories` | カテゴリ階層 |
+| `get_category_products` | カテゴリに属する商品一覧 |
+| `get_tags` | タグ一覧 |
+| `search_by_tag` | タグに紐づく商品の検索 |
+
+### 注文履歴（`orders.read`、OAuth）
+
+| ツール | 説明 |
+| --- | --- |
+| `get_order_history` | ログイン中の会員の注文履歴 |
+| `get_order_detail` | 会員の注文 1 件の詳細 |
+
+### 注文受付（`orders.write`、OAuth）
+
+| ツール | 説明 |
+| --- | --- |
+| `prepare_order` | 商品・金額を検証して注文の下見を返す |
+| `place_order` | 下見から注文を確定する |
+
+---
+
+## 認証と OAuth
+
+* `GET /.well-known/mcp.json`（Discovery）は公開です。
+* `POST /mcp` は、管理画面で設定した接続トークン（`Authorization: Bearer <token>` または `X-MCP-Token: <token>`）または OAuth のアクセストークンで認証します。
+* ChatGPT / Claude は OAuth 2.1 で接続します。会員が店舗にログインして同意画面で許可すると、その会員に紐づいたトークンが発行されます（PKCE `S256`、認可コード + リフレッシュトークン）。
+* スコープ: `catalog.read`（商品カタログ）、`orders.read`（注文履歴）、`orders.write`（注文受付）。
+* エンドポイント: `/ai-chat-assistant/oauth/authorize`、`/token`、`/revoke`、`/register`（動的クライアント登録）、および `/.well-known/oauth-protected-resource`・`/.well-known/oauth-authorization-server` のメタデータ。
+* 接続トークンを未設定にした場合、`/mcp` は従来の公開（認証なし）モードのままです。
+
+### 注文ツールの制約
+
+注文系ツールは意図的に保守的にしています。OAuth で認証された会員にだけ使え、共有の接続トークンでは注文履歴の参照も注文確定もできません。
+
+* 注文の合計は **5 万円以下**（送料・手数料を含む）。
+* お支払方法は、**店舗の管理者が設定画面で選んだ 1 件**だけです。AI が支払方法を選ぶことはできません。未設定のあいだは注文系ツールを使えません。
+* 届け先は、その会員の**既定の届け先**だけです。
+* `place_order` は `prepare_order` が作った下見（draft）だけを受け付けます。
+
+---
+
 ## MCP Discovery
 
 MCP ServerのDiscovery情報を公開します。

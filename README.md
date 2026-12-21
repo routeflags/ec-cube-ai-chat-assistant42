@@ -205,6 +205,63 @@ EC-CUBE
 
 ---
 
+## MCP Tools
+
+The MCP server exposes 11 tools.
+
+### Product catalog (`catalog.read`)
+
+| Tool | Description |
+| --- | --- |
+| `search_products` | Search products by keyword and category |
+| `get_product_detail` | Product details (variants, stock, categories, images, tags) |
+| `get_stock` | Stock per product class |
+| `get_categories` | Category hierarchy |
+| `get_category_products` | Products in a category |
+| `get_tags` | List of tags |
+| `search_by_tag` | Products with a tag |
+
+### Order history (`orders.read`, OAuth)
+
+| Tool | Description |
+| --- | --- |
+| `get_order_history` | Order history of the signed-in member |
+| `get_order_detail` | Details of one of the member's orders |
+
+### Order placement (`orders.write`, OAuth)
+
+| Tool | Description |
+| --- | --- |
+| `prepare_order` | Validate items and totals and preview the order |
+| `place_order` | Place the order from a preview |
+
+---
+
+## Authentication and OAuth
+
+* `GET /.well-known/mcp.json` (Discovery) is public.
+* `POST /mcp` accepts a connection token configured in the plugin settings
+  (`Authorization: Bearer <token>` or `X-MCP-Token: <token>`) or an OAuth access token.
+* ChatGPT / Claude connect through OAuth 2.1: the member signs in to the store, approves the consent screen,
+  and the client receives tokens bound to that member (PKCE `S256`, authorization code + refresh token).
+* Scopes: `catalog.read` (product catalog), `orders.read` (order history), `orders.write` (order placement).
+* Endpoints: `/ai-chat-assistant/oauth/authorize`, `/token`, `/revoke`, `/register` (dynamic client registration),
+  and metadata documents under `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`.
+* If no connection token is configured, `/mcp` stays in its documented public (unauthenticated) mode.
+
+### Order tool constraints
+
+Order tools are conservative by design and only work for a member authenticated by OAuth.
+The shared connection token cannot read or place orders.
+
+* Order total must be **50,000 JPY or less** (including shipping and fees).
+* The payment method is the **single method the store administrator selected** in the plugin settings.
+  The AI cannot choose a payment method. Until one is selected, the order tools are unavailable.
+* The delivery address is the **member's registered default address** only.
+* `place_order` only accepts a preview (draft) created by `prepare_order`.
+
+---
+
 ## MCP Discovery
 
 The plugin exposes MCP discovery information through:

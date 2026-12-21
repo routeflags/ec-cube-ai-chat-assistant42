@@ -1,6 +1,6 @@
 # AI チャットアシスタント — 管理者向けマニュアル
 
-EC-CUBE 4.2 プラグイン「AiChatAssistant42」の管理画面操作マニュアルです。
+EC-CUBE 4.2 / 4.3 プラグイン「AiChatAssistant42」の管理画面操作マニュアルです。
 
 ---
 

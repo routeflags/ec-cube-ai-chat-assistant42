@@ -8,5 +8,5 @@ description: |
   License: GPL-2.0-only
 author: RouteFlags
 require:
-  php: '>=8.0'
+  php: '>=8.1'
   ec-cube/ec-cube: '^4.2'
