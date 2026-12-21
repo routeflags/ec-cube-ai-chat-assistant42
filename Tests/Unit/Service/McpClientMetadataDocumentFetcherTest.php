@@ -257,6 +257,28 @@ class McpClientMetadataDocumentFetcherTest extends TestCase
         );
     }
 
+    /**
+     * ポート付きの client_id でも URL のポートでピン止めする（#34 修正）。
+     */
+    public function testResolvedPublicIpIsPinnedOnTheUrlPort(): void
+    {
+        $clientId = 'https://client.example.com:8443/oauth/client.json';
+        $client = $this->fetcher([$this->document([], $clientId)], ['93.184.216.34'])->fetch($clientId);
+
+        $this->assertNotNull($client);
+        $this->assertCount(1, $this->history);
+
+        if (!defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('curl 拡張が無いため CURLOPT_RESOLVE の確認をスキップする');
+        }
+        $options = $this->history[0]['options'];
+        $this->assertSame(
+            ['client.example.com:8443:93.184.216.34'],
+            $options['curl'][CURLOPT_RESOLVE],
+            '既定の 443 固定ではなく URL のポートを使う'
+        );
+    }
+
     public function testNonOkStatusIsRejected(): void
     {
         $client = $this->fetcher([new Response(404, ['Content-Type' => 'application/json'], '{}')])

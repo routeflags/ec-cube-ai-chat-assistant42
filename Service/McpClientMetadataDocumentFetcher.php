@@ -233,7 +233,10 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
             'stream' => true,
         ];
         // 解決済みの IP に接続先を固定して TOCTOU を小さくする（cURL がある環境のみ）。
-        $curl = $this->resolvePinOption($host, $ips);
+        // ポート付きの client_id（例: https://host:8443/...）でもピン止めが効くよう、
+        // URL のポート（未指定なら https の既定 443）を使う。
+        $port = parse_url($clientId, PHP_URL_PORT);
+        $curl = $this->resolvePinOption($host, is_int($port) ? $port : 443, $ips);
         if ($curl !== null) {
             $options['curl'] = $curl;
         }
@@ -409,13 +412,14 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
      * 接続先 IP を固定する cURL オプション（TOCTOU 緩和）。
      *
      * 解決済みの公開 IP に接続させる。Host ヘッダと TLS の証明書検証は
-     * 元のホスト名のまま（cURL が URL のホストを使う）。
+     * 元のホスト名のまま（cURL が URL のホストを使う）。ポートは URL のものを
+     * 使う（既定 443）。
      *
      * @param array<int, string> $ips
      *
      * @return array<int, mixed>|null
      */
-    private function resolvePinOption(string $host, array $ips): ?array
+    private function resolvePinOption(string $host, int $port, array $ips): ?array
     {
         if (!defined('CURLOPT_RESOLVE') || $ips === []) {
             return null;
@@ -424,7 +428,7 @@ final class McpClientMetadataDocumentFetcher implements McpClientMetadataFetcher
         $address = $ips[0];
         $formatted = str_contains($address, ':') ? '[' . $address . ']' : $address;
 
-        return [CURLOPT_RESOLVE => [sprintf('%s:443:%s', $host, $formatted)]];
+        return [CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $host, $port, $formatted)]];
     }
 
     /**
