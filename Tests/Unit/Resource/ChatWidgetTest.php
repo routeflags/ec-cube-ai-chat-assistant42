@@ -53,6 +53,41 @@ class ChatWidgetTest extends TestCase
     }
 
     /**
+     * チャット／メールの入力欄はネイティブのフォーム送信をしない。
+     *
+     * <form> の暗黙送信（Enter）が IME の変換確定などでページ遷移し、
+     * `POST /`（405）や `GET /?...` になるのを防ぐため、role="form" の div と
+     * type="button" のボタンで構成し、JS が submit イベントを合成して送る。
+     */
+    public function testWidgetDoesNotUseNativeFormSubmission(): void
+    {
+        $this->assertStringNotContainsString('<form id="chat-form"', $this->twig);
+        $this->assertStringNotContainsString('<form id="chat-email-form"', $this->twig);
+        $this->assertStringNotContainsString('method="post"', $this->twig);
+        $this->assertStringNotContainsString('type="submit"', $this->twig);
+        $this->assertStringContainsString('id="chat-form"', $this->twig);
+        $this->assertStringContainsString('id="chat-email-form"', $this->twig);
+        $this->assertStringContainsString(
+            'type="button" class="chat-form__send"',
+            $this->twig
+        );
+        $this->assertStringContainsString("form.dispatchEvent(new Event('submit'))", $this->js);
+    }
+
+    /**
+     * 本番で配信される min 済みアセットがソースと揃っている（CSRF ヘッダを
+     * 送らない・合成 submit で送る）ことを固定する。
+     */
+    public function testMinifiedWidgetAssetMatchesSource(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $minJs = (string) file_get_contents($root . '/Resource/assets/js/chat-widget.min.js');
+        $this->assertStringNotContainsString('X-ECCUBE-CSRF-TOKEN', $minJs);
+        $this->assertStringNotContainsString('csrf-token', $minJs);
+        $this->assertStringContainsString('dispatchEvent(new Event("submit"))', $minJs);
+    }
+
+    /**
      * サーバー側も CSRF トークンを要求しない（`isTokenValid` 等を呼ばない）。
      */
     public function testChatApiControllerDoesNotCheckCsrfToken(): void

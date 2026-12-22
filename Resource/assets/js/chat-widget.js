@@ -385,7 +385,7 @@
     }
     var formEl = document.getElementById('chat-email-form') || emailForm;
     if (formEl) {
-      var submitBtn = formEl.querySelector('[type="submit"]');
+      var submitBtn = formEl.querySelector('.chat-email-modal__submit');
       if (submitBtn) {
         submitBtn.disabled = false;
         overlayLog('Step5b: submitBtn re-enabled');
@@ -442,7 +442,7 @@
     overlayLog('isEmailSubmitting set to true');
 
     var formEl = document.getElementById('chat-email-form') || emailForm;
-    var submitBtn = formEl ? formEl.querySelector('[type="submit"]') : null;
+    var submitBtn = formEl ? formEl.querySelector('.chat-email-modal__submit') : null;
     if (submitBtn) {
       submitBtn.disabled = true;
       overlayLog('Step3b: submitBtn disabled');
@@ -687,6 +687,7 @@
     chatSendBtn.addEventListener('click', function (event) {
       event.stopPropagation();
       document.querySelector('.bg-load-overlay')?.remove();
+      form.dispatchEvent(new Event('submit'));
     });
   }
 
@@ -781,6 +782,21 @@
     emailSubmitBtn.addEventListener('click', function (event) {
       event.stopPropagation();
       document.querySelector('.bg-load-overlay')?.remove();
+      if (emailForm) emailForm.dispatchEvent(new Event('submit'));
+    });
+  }
+
+  // メールアドレス欄での Enter はブラウザ標準の送信を使わず、submit を合成する
+  // （<form> ではないので Enter でページ遷移しない）。IME 変換確定では送らない。
+  if (emailInput) {
+    emailInput.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' || event.shiftKey) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      document.querySelector('.bg-load-overlay')?.remove();
+      var formEl = document.getElementById('chat-email-form') || emailForm;
+      if (formEl) formEl.dispatchEvent(new Event('submit'));
     });
   }
 
