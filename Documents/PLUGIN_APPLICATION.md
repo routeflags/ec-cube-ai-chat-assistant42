@@ -9,7 +9,7 @@
 ## バージョン
 
 ```text
-1.4.0
+1.4.1
 ```
 
 > 8文字まで
@@ -20,7 +20,7 @@
 ## プラグインファイル
 
 ```text
-AiChatAssistant42-1.4.0.tar.gz
+AiChatAssistant42-1.4.1.tar.gz
 ```
 
 登録可能拡張子：`tar.gz`
@@ -32,7 +32,7 @@ AiChatAssistant42-1.4.0.tar.gz
 ## 見出し
 
 ```text
-AIチャットアシスタント 1.4.0（セキュリティ強化）
+AIチャットアシスタント 1.4.1（チャット送信の不具合修正）
 ```
 
 > 50文字まで
@@ -49,7 +49,7 @@ AIチャットで解決できない場合には、購入者からメールでの
 
 v1.2.0 以降で MCP サーバー（Streamable HTTP）を内蔵し、ChatGPT / Claude などの外部 MCP クライアントから、商品カタログの検索・在庫確認・注文履歴の参照・注文の下見と確定を行えるようになりました。注文系ツールは OAuth 2.1 による会員認証と管理者が選択した支払方法の設定が必要で、会員本人の注文のみを扱います。
 
-v1.4.0 ではセキュリティレビューの指摘 17 件に対応し、`/mcp` の認証必須化、接続トークンの暗号化保存、レート制限の原子化、OAuth 同意画面の未確認アプリ表示、CIMD 取得の SSRF 対策などを実施しました。
+v1.4.0 ではセキュリティレビューの指摘 17 件に対応し、`/mcp` の認証必須化、接続トークンの暗号化保存、レート制限の原子化、OAuth 同意画面の未確認アプリ表示、CIMD 取得の SSRF 対策などを実施しました。v1.4.1 ではチャット入力欄で Enter を押したときに発生していた送信エラーと、本番配信アセット（chat-widget.min.js）の更新漏れを修正しました。
 
 ### 主な機能
 
@@ -73,7 +73,7 @@ v1.4.0 ではセキュリティレビューの指摘 17 件に対応し、`/mcp`
 ## RSS見出し
 
 ```text
-AIチャットアシスタント 1.4.0（セキュリティ強化）
+AIチャットアシスタント 1.4.1（チャット送信の不具合修正）
 ```
 
 > 50文字まで
@@ -605,13 +605,13 @@ MCP（Model Context Protocol）サーバーを内蔵しています。ChatGPT / 
 
 # 17. 申請前確認事項
 
-* [x] バージョン番号確定（1.4.0。`composer.json` / `eccube-plugin.yaml` / `SERVER_VERSION` / CHANGELOG の 4 箇所）
-* [x] `tar.gz` パッケージ作成（`AiChatAssistant42-1.4.0.tar.gz`。`PluginManager.php` 同梱、`Tests/` なし、展開先はプラグイン直下）
-* [x] Unit / Integration / `verify-plugin.sh` / PHPCS（1.4.0 時点: Unit 805 tests、Integration 45 tests、verify-plugin 6/6、PHPCS 0 errors）
-* [ ] EC-CUBE 4.2 でインストール試験（Docker SQLite / MySQL 8 / PostgreSQL 15。1.3.2 では実施済みだが 1.4.0 では未実施。マイグレーション 2 本追加のため実施推奨）
+* [x] バージョン番号確定（1.4.1。`composer.json` / `eccube-plugin.yaml` / `SERVER_VERSION` / CHANGELOG の 4 箇所）
+* [x] `tar.gz` パッケージ作成（`AiChatAssistant42-1.4.1.tar.gz`。`PluginManager.php` 同梱、`Tests/` なし、展開先はプラグイン直下）
+* [x] Unit / Integration / `verify-plugin.sh` / PHPCS（1.4.1 時点: Unit 807 tests、Integration 45 tests、verify-plugin 6/6、PHPCS 0 errors）
+* [ ] EC-CUBE 4.2 でインストール試験（Docker SQLite / MySQL 8 / PostgreSQL 15。1.3.2 では実施済みだが 1.4.0 / 1.4.1 では未実施。マイグレーション 4 本追加のため実施推奨）
 * [ ] EC-CUBE 4.2 で管理画面からのインストール検証（検証キー。申請後に発行されるキーで実施）
 * [ ] アンインストール試験（管理画面または `eccube:plugin:uninstall`）
-* [ ] MCP / ChatGPT 接続試験（1.4.0 で `/mcp` 認証必須・同意画面の表示が変わったため実機での再確認が必要）
+* [ ] MCP / ChatGPT 接続試験（1.4.0 で `/mcp` 認証必須・同意画面の表示が変わったため実機での再確認が必要（1.4.1 のチャット Enter 修正も Firefox + IME で再確認推奨））
 * [ ] OpenAI 動作確認（チャットウィジェット）
 * [ ] Anthropic 動作確認
 * [ ] Gemini 動作確認
@@ -627,10 +627,10 @@ MCP（Model Context Protocol）サーバーを内蔵しています。ChatGPT / 
 * [x] ライセンス表記確認（GPL-2.0-only、`COPYING` 同梱）
 * [x] 商品コード最終確認（`AiChatAssistant42`）
 
-## 申請メモ（1.4.0 時点）
+## 申請メモ（1.4.1 時点）
 
-- リリースパッケージ: `AiChatAssistant42-1.4.0.tar.gz`（git タグ `v1.4.0`）
-- ストア登録時の主な更新内容は [CHANGELOG.md](CHANGELOG.md) の `[1.4.0]`（セキュリティレビュー指摘 17 件への対応。`/mcp` の認証必須化と CORS 既定変更を含む破壊的変更があるため、リリースノートで明示する）
+- リリースパッケージ: `AiChatAssistant42-1.4.1.tar.gz`（git タグ `v1.4.1`）
+- ストア登録時の主な更新内容は [CHANGELOG.md](CHANGELOG.md) の `[1.4.1]`（チャット入力欄の Enter 送信不具合の修正。1.4.0 のセキュリティレビュー指摘 17 件への対応を含む）
 - 画像（ミニアイコン・ロゴ・概要・詳細）と PDF マニュアルは未作成。`Resource/images/readme-hero.png` はパッケージに含まれないので、ストア用画像は別途用意する
 
 ---

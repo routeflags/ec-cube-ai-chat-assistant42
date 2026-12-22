@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.1] - 2026-12-22
+
+### Fixed
+- **チャットの入力欄で Enter を押すと「アクセスできません（No route found for "POST /": Method Not Allowed）」になっていたのを修正した**。`<form action="#" method="post">` の暗黙送信がブラウザや IME の状態によってチャットの JavaScript を遮ってページを POST していた。チャット／メールアドレスの入力欄を `role="form"` の div にし、ボタンを `type="button"` にして、Enter・ボタンクリックのどちらも JS の合成 `submit` でチャット API に送るようにした（IME 変換確定の Enter では送らない）
+- `chat-widget.min.js` を再生成し、本番配信の min 済み JS からも `X-ECCUBE-CSRF-TOKEN` 送信と `meta[name="csrf-token"]` 参照を除去した（1.4.0 ではソースの `chat-widget.js` だけが更新され、本番で配信される min 済み JS が古いままだった）
+
 ## [1.4.0] - 2026-12-22
 
 セキュリティレビューの指摘（#23〜#40 の 17 件）に対応した。**`/mcp` の認証必須化・CORS 既定の変更・接続トークンの保存条件変更など、挙動が変わる点がある**（下記 Changed）。
