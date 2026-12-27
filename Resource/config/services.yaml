@@ -82,11 +82,17 @@ services:
         arguments:
             - '@Plugin\AiChatAssistant42\Repository\McpOAuthRepository'
 
+    # MCP の公開設定（mcp_enabled）と規約確認（mcp_terms_acknowledged）の読み出し。
+    Plugin\AiChatAssistant42\Service\McpAvailability:
+        arguments:
+            $configRepository: '@Plugin\AiChatAssistant42\Repository\ConfigRepository'
+
     Plugin\AiChatAssistant42\Controller\McpOAuthController:
         public: true
         tags: ['controller.service_arguments']
         arguments:
-            - '@Plugin\AiChatAssistant42\Service\McpOAuthService'
+            $oauthService: '@Plugin\AiChatAssistant42\Service\McpOAuthService'
+            $mcpAvailability: '@Plugin\AiChatAssistant42\Service\McpAvailability'
 
     Plugin\AiChatAssistant42\Service\McpAuthorizeValidator:
         arguments:
@@ -124,23 +130,26 @@ services:
         public: true
         tags: ['controller.service_arguments']
         arguments:
-            - '@Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService'
-            - '@Plugin\AiChatAssistant42\Service\RateLimitService'
+            $registrationService: '@Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService'
+            $rateLimitService: '@Plugin\AiChatAssistant42\Service\RateLimitService'
+            $mcpAvailability: '@Plugin\AiChatAssistant42\Service\McpAvailability'
 
     Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController:
         public: true
         tags: ['controller.service_arguments']
         arguments:
-            - '@Plugin\AiChatAssistant42\Service\McpOAuthService'
-            - '@Plugin\AiChatAssistant42\Service\McpAuthorizeValidator'
-            - '@Plugin\AiChatAssistant42\Service\ShopContextService'
-            - '@Plugin\AiChatAssistant42\Service\RateLimitService'
+            $oauthService: '@Plugin\AiChatAssistant42\Service\McpOAuthService'
+            $validator: '@Plugin\AiChatAssistant42\Service\McpAuthorizeValidator'
+            $shopContextService: '@Plugin\AiChatAssistant42\Service\ShopContextService'
+            $rateLimitService: '@Plugin\AiChatAssistant42\Service\RateLimitService'
+            $mcpAvailability: '@Plugin\AiChatAssistant42\Service\McpAvailability'
 
     Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController:
         public: true
         tags: ['controller.service_arguments']
         arguments:
-            - '@Plugin\AiChatAssistant42\Service\ShopContextService'
+            $shopContextService: '@Plugin\AiChatAssistant42\Service\ShopContextService'
+            $mcpAvailability: '@Plugin\AiChatAssistant42\Service\McpAvailability'
 
     Plugin\AiChatAssistant42\Controller\McpHttpController:
         public: true
@@ -153,6 +162,7 @@ services:
             - '@Plugin\AiChatAssistant42\Service\McpAccessPolicy'
             - '@Plugin\AiChatAssistant42\Repository\McpAuditRepository'
             - '@logger'
+            - '@Plugin\AiChatAssistant42\Service\McpAvailability'
 
     Plugin\AiChatAssistant42\Service\AiAgentFactory: ~
 

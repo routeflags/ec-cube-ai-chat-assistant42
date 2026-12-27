@@ -248,10 +248,12 @@ class OrderDraftRepositoryMatrixTest extends TestCase
         $this->assertSame(OrderDraft::STATUS_PREPARED, $released->getStatus(), "[$label] release sets prepared");
         $this->assertTrue($repository->claimForPlacement($freshId, $now), "[$label] claim after release");
 
-        $repository->markPlaced($freshId, $now);
+        $repository->markPlaced($freshId, $now, '1000-1', OrderDraft::CHANNEL_MCP_DIRECT);
         $em->clear();
         $placed = $repository->findByTokenHashForCustomer(self::HASH_A, 10);
         $this->assertSame(OrderDraft::STATUS_PLACED, $placed->getStatus(), "[$label] markPlaced");
+        $this->assertSame('1000-1', $placed->getOrderNo(), "[$label] order_no");
+        $this->assertSame(OrderDraft::CHANNEL_MCP_DIRECT, $placed->getChannel(), "[$label] channel");
         $this->assertFalse($repository->claimForPlacement($freshId, $now), "[$label] placed cannot be claimed");
 
         // release() は placing の行だけを戻す（placed は倒さない）
@@ -313,6 +315,7 @@ final class OrderDraftMappingDriver implements MappingDriver
             $builder->setTable('plg_ai_chat_assistant_order_draft');
             $builder->addUniqueConstraint(['token_hash'], 'uniq_order_draft_token');
             $builder->addIndex(['customer_id'], 'idx_order_draft_customer');
+            $builder->addIndex(['order_no'], 'idx_order_draft_order_no');
             $builder->createField('id', 'integer')
                 ->makePrimaryKey()
                 ->generatedValue('IDENTITY')
@@ -336,6 +339,8 @@ final class OrderDraftMappingDriver implements MappingDriver
             }
             $builder->createField('expires_at', 'datetimetz')->build();
             $builder->createField('status', 'smallint')->option('default', 1)->build();
+            $builder->createField('order_no', 'string')->length(255)->nullable()->build();
+            $builder->createField('channel', 'string')->length(16)->nullable()->build();
             $builder->createField('create_date', 'datetimetz')->build();
             $builder->createField('update_date', 'datetimetz')->build();
 

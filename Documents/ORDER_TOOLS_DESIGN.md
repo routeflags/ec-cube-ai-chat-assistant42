@@ -211,6 +211,8 @@ erDiagram
         numeric total
         datetime expires_at "15 分"
         smallint status "prepared / placed / expired"
+        string order_no "確定した受注の注文番号（確定前は NULL）"
+        string channel "mcp_direct / mcp_gateway（確定前は NULL）"
         datetime create_date
         datetime update_date
     }
@@ -239,6 +241,15 @@ stateDiagram-v2
 
 `placing` は実装上の排他フラグ（条件付き UPDATE で 1 行取れた側だけが続行する）。
 並行リクエストで注文が 2 件できるのを防ぐために追加した。
+
+確定（`placed`）にするときに、受注の `order_no` と注文の経路 `channel` を一緒に記録する
+（`Repository/OrderDraftRepository::markPlaced()`）。
+
+- `order_no`: 作成した受注の注文番号。管理画面のレポートはこの列で `dtb_order` を結合し、
+  MCP 経由の注文の件数・売上・キャンセルを集計する。
+- `channel`: `mcp_direct`（ChatGPT / Claude 等の MCP 直接接続）または `mcp_gateway`
+  （ChatGPT プラグインのゲートウェイ経由）。MCP の `/mcp` は `X-Ec-Cube-Client: gateway`
+  ヘッダで判定する（ヘッダなしは直接接続）。
 
 ### なぜ専用テーブルか
 

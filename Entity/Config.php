@@ -87,8 +87,10 @@ class Config extends \Eccube\Entity\AbstractEntity
     private int $rate_limit_per_minute = 30;
 
     /**
-     * 外部 AI 接続用のアクセストークン。未設定なら従来どおり無認証で公開する。
+     * 外部 AI 接続用のアクセストークン。
      *
+     * 未設定でも `/mcp` は常に認証必須（fail-closed）で、静的トークンなしでは
+     * OAuth（会員ログイン → 同意）でのみ接続できる（#23）。
      * 保存時は ApiKeyEncryptor（AES-256-GCM）で暗号化する。暗号文は base64 で
      * 4/3 倍 + 28 バイトに膨らむため、32 文字のトークンでも 128 文字に収まるよう
      * 512 文字にする（#32）。
@@ -135,6 +137,48 @@ class Config extends \Eccube\Entity\AbstractEntity
      * @ORM\Column(name="mcp_oauth_dcr_enabled", type="smallint", options={"default":1})
      */
     private int $mcp_oauth_dcr_enabled = 1;
+
+    /**
+     * MCP のカタログ・注文ツールから除外するカテゴリ ID（カンマ区切り）。
+     *
+     * 子孫カテゴリも含めて除外するかは実行時のポリシー側（ProductExclusionPolicy）
+     * がカテゴリ階層をたどって展開する。未設定なら除外なし。
+     *
+     * @ORM\Column(name="mcp_excluded_category_ids", type="text", nullable=true)
+     */
+    private ?string $mcp_excluded_category_ids = null;
+
+    /**
+     * ダウンロード商品を注文対象外にするか（1 = 対象外、0 = 通常商品と同じ扱い）。
+     *
+     * 既定は有効（1）。EC-CUBE 4 は販売種別（mtb_sale_type）で通常商品とダウンロード
+     * 商品を分けるため、ProductExclusionPolicy が販売種別名で判定する。
+     *
+     * @ORM\Column(name="mcp_exclude_download_products", type="smallint", options={"default":1})
+     */
+    private int $mcp_exclude_download_products = 1;
+
+    /**
+     * 外部 AI 接続（MCP）を有効にするか（1 = 有効、0 = 停止）。
+     *
+     * 既定は有効（1 = 従来動作）。0 にすると、`/mcp`・`/.well-known/mcp.json`・
+     * OAuth のメタデータ・登録・認可・トークンのすべてを 404 で拒否する
+     * （Service\McpAvailability が判定する）。
+     *
+     * @ORM\Column(name="mcp_enabled", type="smallint", options={"default":1})
+     */
+    private int $mcp_enabled = 1;
+
+    /**
+     * ChatGPT プラグインのガイドライン（禁止品目・物理商品・全年齢）を確認したか
+     * （1 = 確認済み、0 = 未確認）。
+     *
+     * 既定は未確認（0）。店舗オーナーが管理画面でチェックする。0 の店舗はゲートウェイ
+     * の掲載対象外とし、`/.well-known/mcp.json` の `termsAcknowledged` が false になる。
+     *
+     * @ORM\Column(name="mcp_terms_acknowledged", type="smallint", options={"default":0})
+     */
+    private int $mcp_terms_acknowledged = 0;
 
     /**
      * @ORM\Column(type="datetimetz")
@@ -364,6 +408,101 @@ class Config extends \Eccube\Entity\AbstractEntity
     public function setMcpOAuthDcrEnabled(int $enabled): self
     {
         $this->mcp_oauth_dcr_enabled = $enabled === 1 ? 1 : 0;
+
+        return $this;
+    }
+
+    /**
+     * 除外するカテゴリ ID の一覧。
+     *
+     * @return array<int, int>
+     */
+    public function getMcpExcludedCategoryIds(): array
+    {
+        if ($this->mcp_excluded_category_ids === null || trim($this->mcp_excluded_category_ids) === '') {
+            return [];
+        }
+
+        $ids = [];
+        foreach (preg_split('/[\s,]+/', trim($this->mcp_excluded_category_ids)) ?: [] as $part) {
+            if (ctype_digit($part) && (int) $part > 0) {
+                $ids[(int) $part] = true;
+            }
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * 除外するカテゴリ ID を設定する。空なら未設定（null）に寄せる。
+     *
+     * @param array<int|string>|string|null $categoryIds
+     */
+    public function setMcpExcludedCategoryIds(array|string|null $categoryIds): self
+    {
+        $parts = is_array($categoryIds)
+            ? $categoryIds
+            : (preg_split('/[\s,]+/', (string) $categoryIds) ?: []);
+
+        $ids = [];
+        foreach ($parts as $part) {
+            $value = is_int($part)
+                ? $part
+                : (is_string($part) && ctype_digit(trim($part)) ? (int) trim($part) : 0);
+            if ($value > 0) {
+                $ids[$value] = true;
+            }
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+        $this->mcp_excluded_category_ids = $ids === [] ? null : implode(',', $ids);
+
+        return $this;
+    }
+
+    /**
+     * ダウンロード商品を注文対象外にするか（1 = 対象外、0 = 許可）。
+     */
+    public function getMcpExcludeDownloadProducts(): int
+    {
+        return $this->mcp_exclude_download_products;
+    }
+
+    public function setMcpExcludeDownloadProducts(int $enabled): self
+    {
+        $this->mcp_exclude_download_products = $enabled === 1 ? 1 : 0;
+
+        return $this;
+    }
+
+    /**
+     * 外部 AI 接続（MCP）を有効にするか（1 = 有効、0 = 停止）。
+     */
+    public function getMcpEnabled(): int
+    {
+        return $this->mcp_enabled;
+    }
+
+    public function setMcpEnabled(int $enabled): self
+    {
+        $this->mcp_enabled = $enabled === 1 ? 1 : 0;
+
+        return $this;
+    }
+
+    /**
+     * ChatGPT プラグインのガイドラインの確認（1 = 確認済み、0 = 未確認）。
+     */
+    public function getMcpTermsAcknowledged(): int
+    {
+        return $this->mcp_terms_acknowledged;
+    }
+
+    public function setMcpTermsAcknowledged(int $acknowledged): self
+    {
+        $this->mcp_terms_acknowledged = $acknowledged === 1 ? 1 : 0;
 
         return $this;
     }

@@ -43,8 +43,8 @@ final class McpOAuthScopes
             'description' => '会員の注文履歴と注文内容を参照します。',
         ],
         self::ORDERS_WRITE => [
-            'label' => 'カート・注文の操作',
-            'description' => 'カートへの追加や注文手続きを行います。',
+            'label' => '注文の下見・確定',
+            'description' => '注文内容の確認（下見）と注文の確定を行います。',
         ],
     ];
 

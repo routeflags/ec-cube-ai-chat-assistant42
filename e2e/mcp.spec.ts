@@ -227,9 +227,8 @@ test.describe('T-03 POST /mcp tools/list', () => {
         tool.name === 'place_order',
       );
       expect(tool.annotations?.openWorldHint, `${tool.name}: openWorldHint`).toBe(false);
-      // 商品カタログは無認証、注文系（参照 2 + 書き込み 2）は OAuth
-      const expectedScheme = tool.name.includes('order') ? 'oauth2' : 'noauth';
-      expect(tool._meta?.securitySchemes?.[0]?.type, `${tool.name}: securitySchemes`).toBe(expectedScheme);
+      // `/mcp` は常に認証必須なので、商品カタログ 7 + 注文 4 のすべてが OAuth
+      expect(tool._meta?.securitySchemes?.[0]?.type, `${tool.name}: securitySchemes`).toBe('oauth2');
     }
 
     // private cache for tools/list? Actually controller sets no-store for POST /mcp

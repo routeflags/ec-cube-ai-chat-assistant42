@@ -25,7 +25,10 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\Admin\DashboardController;
 use Plugin\AiChatAssistant42\Entity\Config;
+use Doctrine\DBAL\DriverManager;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
+use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
 use Eccube\Repository\DeliveryRepository;
 use Eccube\Repository\PaymentRepository;
 use Plugin\AiChatAssistant42\Service\OrderPaymentResolver;
@@ -1074,6 +1077,189 @@ class DashboardControllerTest extends TestCase
         ]));
 
         $this->assertNull($config->getMcpOrderPaymentId(), '空文字は未設定（注文ツールを閉じる）');
+    }
+
+    // ================================================================
+    //  MCP の商品除外設定（#41・G11）
+    // ================================================================
+
+    public function testSettingsPassesExcludedCategoryOptionsAndSelection(): void
+    {
+        $config = (new Config())->setMcpExcludedCategoryIds([2]);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+
+        $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection->executeStatement('CREATE TABLE dtb_category (id INTEGER PRIMARY KEY, category_name VARCHAR(255) NOT NULL, sort_no INTEGER NOT NULL DEFAULT 0)');
+        $connection->insert('dtb_category', ['id' => 1, 'category_name' => '食品', 'sort_no' => 1]);
+        $connection->insert('dtb_category', ['id' => 2, 'category_name' => '飲料', 'sort_no' => 2]);
+        $this->entityManager->method('getConnection')->willReturn($connection);
+
+        $controller = $this->createController();
+        $this->injectProductExclusionPolicy(
+            $controller,
+            new ProductExclusionPolicy($this->createMock(ConfigRepository::class))
+        );
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame([
+                ['id' => 1, 'name' => '食品'],
+                ['id' => 2, 'name' => '飲料'],
+            ], $params['excluded_category_options']);
+            $this->assertSame([2], $params['excluded_category_selected']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testSettingsKeepsExcludedCategoryOptionsEmptyWhenDatabaseUnavailable(): void
+    {
+        $this->configRepository->method('findOneBy')->willReturn(new Config());
+        $this->entityManager->method('getConnection')->willThrowException(new \RuntimeException('table missing'));
+
+        $controller = $this->createController();
+        $this->injectProductExclusionPolicy(
+            $controller,
+            new ProductExclusionPolicy($this->createMock(ConfigRepository::class))
+        );
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->once())->method('warning');
+        $this->injectLogger($controller, $logger);
+        $controller->method('render')->willReturnCallback(function (string $template, array $params) {
+            $this->assertSame([], $params['excluded_category_options']);
+            $this->assertSame([], $params['excluded_category_selected']);
+
+            return new Response('rendered');
+        });
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'GET'));
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testSettingsPostSavesExcludedCategoriesAndDownloadFlag(): void
+    {
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_excluded_category_ids' => ['3', '2', '2', 'bad'],
+            'mcp_exclude_download_products' => '1',
+        ]));
+
+        $this->assertSame([2, 3], $config->getMcpExcludedCategoryIds());
+        $this->assertSame(1, $config->getMcpExcludeDownloadProducts());
+    }
+
+    public function testSettingsPostClearsExcludedCategoriesAndUnchecksDownloadFlag(): void
+    {
+        $config = (new Config())
+            ->setMcpExcludedCategoryIds([2])
+            ->setMcpExcludeDownloadProducts(1);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', []));
+
+        $this->assertSame([], $config->getMcpExcludedCategoryIds());
+        $this->assertSame(0, $config->getMcpExcludeDownloadProducts());
+    }
+
+    public function testSettingsPostRejectsNonScalarExcludedCategory(): void
+    {
+        $config = (new Config())->setMcpExcludedCategoryIds([2]);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->expects($this->once())
+            ->method('addError')
+            ->with('除外カテゴリの指定が不正です。', 'admin');
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $response = $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_excluded_category_ids' => [['nested']],
+        ]));
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame([2], $config->getMcpExcludedCategoryIds(), '不正な値では既存値を保つ');
+    }
+
+    // ================================================================
+    //  MCP の公開設定と規約確認
+    // ================================================================
+
+    /**
+     * チェックありは 1。停止中／未確認の店舗はここで 0 になり、
+     * McpAvailability と Discovery の termsAcknowledged に反映される。
+     */
+    public function testSettingsPostSavesMcpEnabledAndTermsAcknowledged(): void
+    {
+        // 既定は「有効・未確認」。チェックで確認済みになることを確かめる。
+        $config = new Config();
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'mcp_enabled' => '1',
+            'mcp_terms_acknowledged' => '1',
+        ]));
+
+        $this->assertSame(1, $config->getMcpEnabled());
+        $this->assertSame(1, $config->getMcpTermsAcknowledged());
+    }
+
+    /**
+     * チェックが外れていれば 0。フォーム送信の有無だけで決まり、
+     * 「未送信だから維持」のような暗黙の保持はしない（外したのに有効のままを防ぐ）。
+     */
+    public function testSettingsPostUnchecksMcpEnabledAndTermsAcknowledged(): void
+    {
+        $config = (new Config())
+            ->setMcpEnabled(1)
+            ->setMcpTermsAcknowledged(1);
+        $this->configRepository->method('findOneBy')->willReturn($config);
+        $this->entityManager->expects($this->once())->method('flush');
+
+        $controller = $this->createController();
+        $controller->method('isTokenValid')->willReturn(true);
+        $controller->method('addSuccess')->willReturn(null);
+        $controller->method('redirectToRoute')->willReturn(new RedirectResponse('/settings', 302));
+
+        $controller->settings(Request::create('/admin-dev/ai-chat-assistant/settings', 'POST', [
+            'is_enabled' => '1',
+        ]));
+
+        $this->assertSame(0, $config->getMcpEnabled());
+        $this->assertSame(0, $config->getMcpTermsAcknowledged());
+    }
+
+    private function injectProductExclusionPolicy(
+        DashboardController $controller,
+        ProductExclusionPolicy $policy
+    ): void {
+        $ref = new \ReflectionProperty(DashboardController::class, 'productExclusionPolicy');
+        $ref->setAccessible(true);
+        $ref->setValue($controller, $policy);
     }
 
     /**

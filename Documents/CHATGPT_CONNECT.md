@@ -77,6 +77,7 @@ https://<店舗ドメイン>/.well-known/mcp.json
 | --- | --- |
 | ツール数 | 11 |
 | ツール名 | 商品カタログ 7: `search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`。注文 4: `get_order_history` / `get_order_detail` / `prepare_order` / `place_order` |
+| 認可宣言 | 11 ツールすべて `_meta.securitySchemes` が `oauth2`。商品カタログ 7 は `catalog.read`、注文履歴 2 は `orders.read`、注文 2 は `orders.write`（`/mcp` は常に認証必須） |
 | 安全注釈 | 商品カタログ 7 ツールは読み取り専用（`readOnlyHint: true`）。`prepare_order` は `readOnlyHint: false`、`place_order` は `destructiveHint: true` + `oauth2/orders.write` |
 | 価格 | 税抜表示 |
 | 商品 URL | 店舗の商品詳細ページの絶対 URL |

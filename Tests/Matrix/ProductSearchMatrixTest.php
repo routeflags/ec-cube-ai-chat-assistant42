@@ -8,7 +8,10 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
+use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
 
 /**
  * 商品検索の DB マトリクステスト。
@@ -410,5 +413,52 @@ class ProductSearchMatrixTest extends TestCase
         $repo = $this->repositoryFor($label, $params);
         $names = array_column($repo->getTags(), 'name');
         $this->assertSame(['新商品', '人気'], $names, "[$label] sort_no ordering");
+    }
+
+    private function repositoryWithExcludedCategories(string $label, array $params, array $categoryIds): ProductRepository
+    {
+        $this->seedDatabase($label, $params);
+        $conn = DriverManager::getConnection($params);
+
+        $config = (new Config())->setMcpExcludedCategoryIds($categoryIds);
+        $configRepository = $this->createMock(ConfigRepository::class);
+        $configRepository->method('get')->willReturn($config);
+
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('getConnection')->willReturn($conn);
+        $registry = $this->createMock(ManagerRegistry::class);
+
+        return new ProductRepository(
+            $registry,
+            $em,
+            null,
+            null,
+            null,
+            new ProductExclusionPolicy($configRepository)
+        );
+    }
+
+    /** @dataProvider provideDatabases */
+    public function testExcludedCategoryHidesProductsFromCatalog(string $label, array $params): void
+    {
+        $repo = $this->repositoryWithExcludedCategories($label, $params, [10]);
+        $ids = self::$ids[$label];
+
+        $names = array_column($repo->search(''), 'name');
+        $this->assertNotContains('チェリーアイスサンド', $names, "[$label]");
+        $this->assertContains('別カテゴリの茶', $names, "[$label]");
+        $this->assertNull($repo->getDetail($ids['チェリーアイスサンド']), "[$label]");
+        $this->assertSame([], $repo->getStock($ids['チェリーアイスサンド']), "[$label]");
+        $this->assertSame([], $repo->getCategoryProducts(10), "[$label]");
+        $this->assertSame([], $repo->searchByTag(100), "[$label]");
+
+        $rootNames = array_column($repo->getCategories(), 'name');
+        $this->assertNotContains('食品', $rootNames, "[$label]");
+        $this->assertContains('飲料', $rootNames, "[$label]");
+        $this->assertSame([], $repo->getCategories(10), "[$label] 除外カテゴリの子は返さない");
+
+        $tagNames = array_column($repo->getTags(), 'name');
+        $this->assertNotContains('人気', $tagNames, "[$label] 除外商品にしか付かないタグは隠す");
+        $this->assertContains('新商品', $tagNames, "[$label] 未使用タグは残す");
     }
 }

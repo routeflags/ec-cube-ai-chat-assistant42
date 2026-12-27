@@ -22,6 +22,7 @@ use Plugin\AiChatAssistant42\Controller\McpOAuthRegisterController;
 use Plugin\AiChatAssistant42\Entity\Config;
 use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistrationService;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -58,16 +59,31 @@ SQL;
         $this->cache = new ArrayAdapter();
     }
 
-    private function controller(?ConfigRepository $configRepository = null): McpOAuthRegisterController
-    {
+    private function controller(
+        ?ConfigRepository $configRepository = null,
+        ?McpAvailability $mcpAvailability = null,
+    ): McpOAuthRegisterController {
         return new McpOAuthRegisterController(
             new McpOAuthClientRegistrationService(
                 new McpOAuthClientRepository($this->connection),
                 null,
                 $configRepository
             ),
-            new RateLimitService($this->cache)
+            new RateLimitService($this->cache),
+            $mcpAvailability
         );
+    }
+
+    /**
+     * テスト用の MCP 公開設定（McpHttpControllerTest と同じ組み立て方）。
+     */
+    private function mcpAvailability(bool $enabled): McpAvailability
+    {
+        $config = (new Config())->setMcpEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
     }
 
     private function configRepositoryWithDcr(bool $enabled): ConfigRepository
@@ -239,6 +255,27 @@ SQL;
         );
         $this->assertIsArray($row);
         $this->assertSame(hash('sha256', '203.0.113.10'), $row['registered_ip_hash']);
+    }
+
+    /**
+     * MCP を停止している店舗ではクライアント登録も 404（入口ごと閉じる）。
+     *
+     * 停止中は登録も受け付けないことを、行が増えないことで確かめる。
+     */
+    public function testRegistrationIs404WhenMcpIsDisabled(): void
+    {
+        $response = $this->controller(null, $this->mcpAvailability(false))->register(
+            new Request([], [], [], [], [], ['REMOTE_ADDR' => '203.0.113.10'], (string) json_encode([
+                'redirect_uris' => ['https://client.example.com/callback'],
+            ]))
+        );
+
+        $body = $this->payload($response);
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertSame('mcp_disabled', $body['error']);
+        $this->assertNotSame('', $body['error_description']);
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+        $this->assertSame(0, $this->clientCount(), '停止中は登録しない');
     }
 
     private function clientCount(): int

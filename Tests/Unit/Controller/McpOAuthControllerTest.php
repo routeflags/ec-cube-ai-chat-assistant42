@@ -19,8 +19,11 @@ use DateTimeImmutable;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\McpPkce;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
@@ -77,6 +80,18 @@ SQL;
     private function verifier(): string
     {
         return str_repeat('a', 43);
+    }
+
+    /**
+     * テスト用の MCP 公開設定（McpHttpControllerTest と同じ組み立て方）。
+     */
+    private function mcpAvailability(bool $enabled): McpAvailability
+    {
+        $config = (new Config())->setMcpEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
     }
 
     private function issueCode(): string
@@ -266,5 +281,50 @@ SQL;
         ]));
 
         $this->assertSame(400, $response->getStatusCode());
+    }
+
+    /**
+     * MCP を停止している店舗では token / revoke ともに 404（入口ごと閉じる）。
+     */
+    public function testTokenAndRevokeReturn404WhenMcpIsDisabled(): void
+    {
+        $controller = new McpOAuthController($this->service, null, null, $this->mcpAvailability(false));
+
+        $token = $controller->token($this->tokenRequest([
+            'grant_type' => 'authorization_code',
+            'client_id' => self::CLIENT_ID,
+            'code' => $this->issueCode(),
+            'code_verifier' => $this->verifier(),
+            'redirect_uri' => self::REDIRECT_URI,
+        ]));
+        $this->assertSame(404, $token->getStatusCode());
+        $this->assertSame('mcp_disabled', json_decode((string) $token->getContent(), true)['error']);
+        $this->assertStringContainsString('no-store', (string) $token->headers->get('Cache-Control'));
+
+        $revoke = $controller->revoke(Request::create('/ai-chat-assistant/oauth/revoke', 'POST', [
+            'token' => 'x',
+        ]));
+        $this->assertSame(404, $revoke->getStatusCode());
+        $this->assertSame('mcp_disabled', json_decode((string) $revoke->getContent(), true)['error']);
+    }
+
+    /**
+     * 停止中の拒否は認可コードを消費しない（再開後にそのまま交換できる）。
+     */
+    public function testDisabledTokenEndpointDoesNotConsumeTheCode(): void
+    {
+        $code = $this->issueCode();
+        $params = [
+            'grant_type' => 'authorization_code',
+            'client_id' => self::CLIENT_ID,
+            'code' => $code,
+            'code_verifier' => $this->verifier(),
+            'redirect_uri' => self::REDIRECT_URI,
+        ];
+
+        $disabled = new McpOAuthController($this->service, null, null, $this->mcpAvailability(false));
+        $this->assertSame(404, $disabled->token($this->tokenRequest($params))->getStatusCode());
+
+        $this->assertSame(200, $this->controller->token($this->tokenRequest($params))->getStatusCode());
     }
 }

@@ -22,8 +22,9 @@ namespace Plugin\AiChatAssistant42\Service;
  * 重複定義を排除して単一の正本とする。
  * Claude / OpenAI 互換のツール定義を返す。
  *
- * 商品カタログ 7 ツール（無認証）と、会員本人の注文を読む 2 ツール（OAuth `orders.read`）、
+ * 商品カタログ 7 ツール（OAuth `catalog.read`）と、会員本人の注文を読む 2 ツール（OAuth `orders.read`）、
  * 注文を書く 2 ツール（OAuth `orders.write`）で構成する。
+ * `/mcp` は全リクエストで有効な資格情報を要求するため、商品カタログも `oauth2` を宣言する。
  */
 final class ProductToolDefinition
 {
@@ -43,12 +44,16 @@ final class ProductToolDefinition
     /**
      * ツールごとの認可要件（OpenAI は `_meta.securitySchemes` を読む）。
      *
-     * 商品カタログ 7 ツールは店頭の商品情報と同じ公開データなので、無認証で呼べる。
+     * 商品カタログ 7 ツールも `/mcp` 自体が認証必須（未認証は 401）なので
+     * `oauth2` + `catalog.read` を宣言する。#23 の決定（全リクエストで有効な資格情報を要求）と宣言を一致させる。
      * 注文系（会員固有）は `['type' => 'oauth2', 'scopes' => [...]]` を宣言する。
      * サーバー全体でまとめて指定せずツール単位で宣言するのは、後から個別に
      * 厳しくするため（OpenAI の推奨）。
      */
-    private const PUBLIC_SECURITY = [['type' => 'noauth']];
+    private const CATALOG_SECURITY = [[
+        'type' => 'oauth2',
+        'scopes' => [McpOAuthScopes::CATALOG_READ],
+    ]];
 
     /**
      * 会員本人のデータを返すツールの認可要件。
@@ -116,7 +121,7 @@ final class ProductToolDefinition
                 . '価格は税抜価格です（EC-CUBE の price02 は税抜保存）。'
                 . '各商品の url は、ショップの商品詳細ページの絶対 URL です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -135,7 +140,7 @@ final class ProductToolDefinition
                 . '価格は税抜価格です（EC-CUBE の price02 は税抜保存）。'
                 . 'url は、ショップの商品詳細ページの絶対 URL です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -151,7 +156,7 @@ final class ProductToolDefinition
             'description' => '商品 ID に対する規格（product_class）ごとの在庫数を返します。'
                 . '価格は税抜価格です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -166,7 +171,7 @@ final class ProductToolDefinition
             'title' => 'カテゴリ一覧を取得する',
             'description' => 'カテゴリ階層を返します。parent_id を指定すると、その子カテゴリのみを返します。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -181,7 +186,7 @@ final class ProductToolDefinition
             'description' => '指定カテゴリに属する商品一覧を返します。'
                 . '価格は税抜価格です。各商品の url は、ショップの商品詳細ページの絶対 URL です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -198,7 +203,7 @@ final class ProductToolDefinition
             'title' => 'タグ一覧を取得する',
             'description' => '登録されている全タグを返します。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => ['type' => 'object', 'properties' => []],
         ],
         [
@@ -208,7 +213,7 @@ final class ProductToolDefinition
             'description' => '指定タグに紐づく商品一覧を返します。'
                 . '価格は税抜価格です。各商品の url は、ショップの商品詳細ページの絶対 URL です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
-            'security_schemes' => self::PUBLIC_SECURITY,
+            'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [

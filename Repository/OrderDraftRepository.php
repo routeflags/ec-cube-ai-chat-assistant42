@@ -20,6 +20,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
+use Eccube\Entity\Master\OrderStatus;
 use Eccube\Repository\AbstractRepository;
 use Plugin\AiChatAssistant42\Entity\OrderDraft;
 use Plugin\AiChatAssistant42\Entity\OrderDraftItem;
@@ -37,6 +38,9 @@ use Plugin\AiChatAssistant42\Entity\OrderDraftItem;
 class OrderDraftRepository extends AbstractRepository
 {
     private const DRAFT_TABLE = 'plg_ai_chat_assistant_order_draft';
+
+    /** 受注テーブル（EC-CUBE 本体）。紐付けと集計の結合先。 */
+    private const ORDER_TABLE = 'dtb_order';
 
     public function __construct(
         ManagerRegistry $registry,
@@ -163,18 +167,71 @@ class OrderDraftRepository extends AbstractRepository
 
     /**
      * 確定済みにする。呼ぶのは注文の作成が成功したときだけ。
+     *
+     * 注文番号と経路を一緒に残す。これが「どの受注が MCP 経由か」の正本になる。
      */
-    public function markPlaced(int $draftId, DateTimeImmutable $now): void
+    public function markPlaced(int $draftId, DateTimeImmutable $now, string $orderNo, string $channel): void
     {
         $this->entityManager->createQueryBuilder()
             ->update(OrderDraft::class, 'd')
             ->set('d.status', ':placed')
+            ->set('d.order_no', ':orderNo')
+            ->set('d.channel', ':channel')
             ->set('d.update_date', ':now')
             ->where('d.id = :draftId')
             ->setParameter('placed', OrderDraft::STATUS_PLACED)
+            ->setParameter('orderNo', $orderNo)
+            ->setParameter('channel', $channel)
             ->setParameter('draftId', $draftId)
             ->setParameter('now', $now, Types::DATETIMETZ_IMMUTABLE)
             ->getQuery()
             ->execute();
+    }
+
+    /**
+     * MCP 経由の注文を経路別に集計する（管理画面レポート用）。
+     *
+     * 確定済みドラフトを受注と `order_no` で結合し、注文日が期間内のものを数える。
+     * キャンセルは受注ステータス（`OrderStatus::CANCEL`）で判定する。
+     * 金額は提示額（確定時に一致検証済みのドラフトの `total`）を使う。
+     *
+     * @return array<int, array{channel: string, count: int, total: int, cancelled: int}>
+     */
+    public function fetchOrderStats(DateTimeImmutable $start, DateTimeImmutable $end): array
+    {
+        $sql = 'SELECT d.channel AS channel,'
+            . ' COUNT(*) AS order_count,'
+            . ' COALESCE(SUM(d.total), 0) AS total,'
+            . ' COALESCE(SUM(CASE WHEN o.order_status_id = :cancel THEN 1 ELSE 0 END), 0) AS cancelled'
+            . ' FROM ' . self::DRAFT_TABLE . ' d'
+            . ' INNER JOIN ' . self::ORDER_TABLE . ' o ON o.order_no = d.order_no'
+            . ' WHERE d.status = :placed'
+            . ' AND d.channel IS NOT NULL'
+            . ' AND o.order_date >= :start AND o.order_date < :end'
+            . ' GROUP BY d.channel'
+            . ' ORDER BY d.channel';
+
+        $rows = $this->entityManager->getConnection()->fetchAllAssociative(
+            $sql,
+            [
+                'cancel' => OrderStatus::CANCEL,
+                'placed' => OrderDraft::STATUS_PLACED,
+                'start' => $start,
+                'end' => $end,
+            ],
+            [
+                'cancel' => ParameterType::INTEGER,
+                'placed' => ParameterType::INTEGER,
+                'start' => Types::DATETIMETZ_IMMUTABLE,
+                'end' => Types::DATETIMETZ_IMMUTABLE,
+            ]
+        );
+
+        return array_map(static fn (array $row): array => [
+            'channel' => (string) $row['channel'],
+            'count' => (int) $row['order_count'],
+            'total' => (int) $row['total'],
+            'cancelled' => (int) $row['cancelled'],
+        ], $rows);
     }
 }

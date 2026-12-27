@@ -88,10 +88,11 @@ class McpToolScopeMapTest extends TestCase
             $schemes = $definition['security_schemes'] ?? [];
             $types = array_column($schemes, 'type');
 
-            if (!in_array('oauth2', $types, true)) {
-                $this->assertSame(['noauth'], $types, $definition['name'] . ' は noauth か oauth2 のどちらか');
-                continue;
-            }
+            $this->assertSame(
+                ['oauth2'],
+                $types,
+                $definition['name'] . ' は oauth2 を宣言する（/mcp は認証必須）'
+            );
 
             $oauthTools[] = $definition['name'];
             $this->assertSame(
@@ -101,10 +102,11 @@ class McpToolScopeMapTest extends TestCase
             );
         }
 
+        $this->assertCount(11, $oauthTools);
         $this->assertSame(
             ['get_order_history', 'get_order_detail', 'prepare_order', 'place_order'],
-            $oauthTools,
-            'OAuth を要求するのは会員本人の注文系 4 ツールだけ（参照 2 + 書き込み 2）'
+            array_values(array_intersect($oauthTools, ['get_order_history', 'get_order_detail', 'prepare_order', 'place_order'])),
+            '注文系 4 ツールを含む'
         );
     }
 

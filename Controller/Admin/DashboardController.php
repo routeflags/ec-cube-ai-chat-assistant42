@@ -25,6 +25,7 @@ use Plugin\AiChatAssistant42\Service\AiModelRegistry;
 use Plugin\AiChatAssistant42\Service\AiModelSyncService;
 use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
 use Plugin\AiChatAssistant42\Service\OrderPaymentSettings;
+use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -62,6 +63,7 @@ class DashboardController extends AbstractController
         private ?LoggerInterface $logger = null,
         private ?McpOAuthRepository $mcpOAuthRepository = null,
         private ?OrderPaymentSettings $orderPaymentSettings = null,
+        private ?ProductExclusionPolicy $productExclusionPolicy = null,
     ) {
     }
 
@@ -261,7 +263,40 @@ class DashboardController extends AbstractController
             // 候補はヒント文として別に渡す。
             'order_payment_selected' => $config->getMcpOrderPaymentId(),
             'order_payment_suggestion' => $this->orderPaymentSuggestion($config, $orderPaymentOptions),
+            'excluded_category_options' => $this->excludedCategoryOptions(),
+            'excluded_category_selected' => $config->getMcpExcludedCategoryIds(),
         ]);
+    }
+
+    /**
+     * MCP の除外カテゴリ選択肢（カテゴリ ID と名前）。
+     *
+     * DB が引けない場合も設定画面を落とさない（空の選択肢で描く）。
+     *
+     * @return array<int, array{id: int, name: string}>
+     */
+    private function excludedCategoryOptions(): array
+    {
+        if ($this->productExclusionPolicy === null) {
+            return [];
+        }
+
+        try {
+            $entityManager = $this->entityManager ?? null;
+            if ($entityManager === null) {
+                return [];
+            }
+
+            return $this->productExclusionPolicy->categoryChoices($entityManager->getConnection());
+        } catch (\Throwable $e) {
+            if ($this->logger !== null) {
+                $this->logger->warning('AiChatAssistant42: excluded category choices unavailable', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            return [];
+        }
     }
 
     /**
@@ -450,6 +485,10 @@ class DashboardController extends AbstractController
         if ($orderPaymentResponse !== null) {
             return $orderPaymentResponse;
         }
+        $excludedCategoryResponse = $this->validateExcludedCategoriesOrRedirect($request);
+        if ($excludedCategoryResponse !== null) {
+            return $excludedCategoryResponse;
+        }
 
         return $this->persistSettingsAndRedirect($request, $config, $provider, $model);
     }
@@ -507,6 +546,33 @@ class DashboardController extends AbstractController
             $this->addError('注文ツールの支払方法の選択が不正です。', 'admin');
 
             return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+        }
+
+        return null;
+    }
+
+    /**
+     * 除外カテゴリの指定を検証する。
+     *
+     * フォームから送られた値のうち、正の整数だけを採用する。
+     * 選択肢に無い ID は除外対象が存在しないだけなので拒否しない（カテゴリ削除後
+     * の保存済み設定を消してしまわないため）。
+     */
+    private function validateExcludedCategoriesOrRedirect(Request $request): ?Response
+    {
+        $all = $request->request->all();
+        $raw = $all['mcp_excluded_category_ids'] ?? [];
+        if (!is_array($raw)) {
+            $this->addError('除外カテゴリの指定が不正です。', 'admin');
+
+            return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+        }
+        foreach ($raw as $value) {
+            if (!is_scalar($value) || (string) $value === '') {
+                $this->addError('除外カテゴリの指定が不正です。', 'admin');
+
+                return $this->redirectToRoute('admin_ai_chat_assistant_settings');
+            }
         }
 
         return null;
@@ -757,6 +823,14 @@ class DashboardController extends AbstractController
             $config->setMcpOrderPaymentId($raw === '' ? null : (int) $raw);
         }
 
+        // MCP の商品除外設定（#41）。カテゴリは複数選択。未送信は「選択なし」。
+        $all = $request->request->all();
+        $excludedCategoryIds = $all['mcp_excluded_category_ids'] ?? [];
+        $config->setMcpExcludedCategoryIds(is_array($excludedCategoryIds) ? $excludedCategoryIds : []);
+        $config->setMcpExcludeDownloadProducts(
+            $request->request->has('mcp_exclude_download_products') ? 1 : 0
+        );
+
         // CIMD（client_id が https URL のクライアント）の取得を許可するか（#34）。
         // チェックボックスなので、外れていれば 0（拒否）。
         $config->setMcpOAuthCimdEnabled($request->request->has('mcp_oauth_cimd_enabled') ? 1 : 0);
@@ -765,6 +839,16 @@ class DashboardController extends AbstractController
         // チェックボックスなので、外れていれば 0（拒否）。登録済みクライアントと
         // 既定クライアントの利用はこの設定に影響されない。
         $config->setMcpOAuthDcrEnabled($request->request->has('mcp_oauth_dcr_enabled') ? 1 : 0);
+
+        // 外部 AI 接続（MCP）の公開設定。チェックボックスなので、外れていれば 0（停止）。
+        // 停止中は /mcp・Discovery・OAuth の入口がすべて 404 になる（McpAvailability）。
+        $config->setMcpEnabled($request->request->has('mcp_enabled') ? 1 : 0);
+
+        // ChatGPT プラグインのガイドライン（禁止品目・物理商品・全年齢）の確認。
+        // 未確認（0）の店舗はゲートウェイの掲載対象外（Discovery の termsAcknowledged が false）。
+        $config->setMcpTermsAcknowledged(
+            $request->request->has('mcp_terms_acknowledged') ? 1 : 0
+        );
     }
 
     /**

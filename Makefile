@@ -13,6 +13,8 @@
 #   make verify             # verify-plugin.sh（6 checks、phpcs 含む）
 #   make lint-phpmd        # PHPMD を単体で実行（verify には入れていない。下のコメント参照）
 #   make package            # Store提出用tarballを作成（PACKAGE_OUTで上書き可）
+#   make chatgpt-plugin-package  # ChatGPT プラグイン提出用ZIPを作成（openai-plugin/）
+#   make tool-catalog       # ゲートウェイ向け tool-catalog.json を再生成
 #   make dbs-fetch          # 検証用EC-CUBE実体が無い場合のみ取得（git clone -b 4.2 --depth 1 ×3。dbs/{sqlite,mysql,pg}/ はgit管理外）
 #   make dbs-up             # 検証用DB別環境（sqlite/mysql/pg）を起動
 #   make dbs-wait           # 起動時プロビジョニング完了待ち（up直後に必須）
@@ -34,7 +36,7 @@ DBS_COMPOSE ?= docker-compose.dbs.yml
 DBS_PROJECT ?= eccube-verify-dbs
 DBS_SERVICES ?= eccube-sqlite eccube-mysql eccube-pg
 
-.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install ship bump tag
+.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install ship bump tag
 
 db-up:
 	brew services start $(MYSQL_SVC)
@@ -84,6 +86,15 @@ lint-phpmd:
 
 package:
 	./bin/package.sh --output $(PACKAGE_OUT)
+
+# ChatGPT プラグイン提出用 ZIP（plugin.json / mcp.json / assets/）。
+# URL・OAuth エンドポイントは環境変数 CHATGPT_GATEWAY_URL 等で差し替えられる。
+chatgpt-plugin-package:
+	./bin/chatgpt-plugin-package.sh
+
+# ゲートウェイ向けツールカタログ JSON（読み取り 9 ツール）を再生成する。
+tool-catalog:
+	php bin/export-tool-catalog.php
 
 dbs-fetch:
 	for d in sqlite mysql pg; do \

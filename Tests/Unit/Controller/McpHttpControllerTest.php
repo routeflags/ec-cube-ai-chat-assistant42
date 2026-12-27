@@ -24,13 +24,19 @@ use Doctrine\ORM\Query\FilterCollection;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpHttpController;
 use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Entity\OrderDraft;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
+use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\McpPkce;
+use Plugin\AiChatAssistant42\Service\OrderPlacementService;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
 use Plugin\AiChatAssistant42\Service\RateLimitService;
@@ -162,8 +168,17 @@ SQL;
         ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
         ?TestLogger $logger = null,
         ?string $allowedOrigins = '*',
+        ?McpAvailability $mcpAvailability = null,
     ): array {
-        $controller = $this->makeController($staticToken, $rateLimit, $auditRepository, $allowedOrigins, $logger);
+        $controller = $this->makeController(
+            $staticToken,
+            $rateLimit,
+            $auditRepository,
+            $allowedOrigins,
+            $logger,
+            null,
+            $mcpAvailability
+        );
 
         $request = Request::create(
             self::MCP_URL,
@@ -184,9 +199,11 @@ SQL;
     private function makeController(
         ?string $staticToken = self::ACCESS_TOKEN,
         ?RateLimitService $rateLimit = null,
-        ?\Plugin\AiChatAssistant42\Repository\McpAuditRepository $auditRepository = null,
+        ?McpAuditRepository $auditRepository = null,
         ?string $allowedOrigins = '*',
         ?TestLogger $logger = null,
+        ?ProductToolExecutor $toolExecutor = null,
+        ?McpAvailability $mcpAvailability = null,
     ): McpHttpController {
         // McpAccessPolicy は final なので、テスト用に本物を直接組み立てる。
         // 既定の $allowedOrigins='*' は「許可リストに * を明示した店舗」に相当する。
@@ -200,7 +217,7 @@ SQL;
 
         return new McpHttpController(
             $productRepository,
-            new McpHttpService($productRepository, null, null, new ProductToolExecutor(
+            new McpHttpService($productRepository, null, null, $toolExecutor ?? new ProductToolExecutor(
                 $productRepository,
                 $this->orderRepository,
                 $this->createEntityManagerWithFilters()
@@ -209,7 +226,8 @@ SQL;
             $shopContext,
             $accessPolicy,
             $auditRepository,
-            $logger
+            $logger,
+            $mcpAvailability
         );
     }
 
@@ -792,6 +810,146 @@ SQL;
         $challenge = (string) $response->headers->get('WWW-Authenticate');
         $this->assertStringContainsString('error="insufficient_scope"', $challenge);
         $this->assertStringContainsString('scope="' . McpOAuthScopes::ORDERS_WRITE . '"', $challenge);
+    }
+
+    /**
+     * ゲートウェイが付けるヘッダで注文の経路が `mcp_gateway` になる。
+     */
+    public function testGatewayClientHeaderMarksOrderChannelAsGateway(): void
+    {
+        $placement = $this->createMock(OrderPlacementService::class);
+        $placement->expects(self::once())
+            ->method('place')
+            ->with(42, ['token' => 'token-value'], OrderDraft::CHANNEL_MCP_GATEWAY)
+            ->willReturn(['placed' => true]);
+
+        $controller = $this->makeController(
+            self::ACCESS_TOKEN,
+            null,
+            null,
+            '*',
+            null,
+            new ProductToolExecutor($this->createMock(ProductRepository::class), null, null, null, $placement)
+        );
+
+        $request = Request::create(
+            self::MCP_URL,
+            'POST',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken(McpOAuthScopes::ORDERS_WRITE),
+                'HTTP_X_EC_CUBE_CLIENT' => 'gateway',
+            ],
+            (string) json_encode($this->toolsCall('place_order', ['token' => 'token-value']))
+        );
+
+        $response = $controller->handle($request);
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    /**
+     * ヘッダが無い（または未知の値）なら直接接続として記録する。
+     */
+    public function testMissingClientHeaderMarksOrderChannelAsDirect(): void
+    {
+        $placement = $this->createMock(OrderPlacementService::class);
+        $placement->expects(self::once())
+            ->method('place')
+            ->with(42, ['token' => 'token-value'], OrderDraft::CHANNEL_MCP_DIRECT)
+            ->willReturn(['placed' => true]);
+
+        $controller = $this->makeController(
+            self::ACCESS_TOKEN,
+            null,
+            null,
+            '*',
+            null,
+            new ProductToolExecutor($this->createMock(ProductRepository::class), null, null, null, $placement)
+        );
+
+        $request = Request::create(
+            self::MCP_URL,
+            'POST',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_AUTHORIZATION' => 'Bearer ' . $this->issueAccessToken(McpOAuthScopes::ORDERS_WRITE),
+                'HTTP_X_EC_CUBE_CLIENT' => 'something-else',
+            ],
+            (string) json_encode($this->toolsCall('place_order', ['token' => 'token-value']))
+        );
+
+        $response = $controller->handle($request);
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    // ------------------------------------------------------------------
+    //  MCP の公開停止（mcp_enabled = 0）
+    // ------------------------------------------------------------------
+
+    /**
+     * テスト用の MCP 公開設定。
+     */
+    private function mcpAvailability(bool $enabled, bool $termsAcknowledged = false): McpAvailability
+    {
+        $config = (new Config())
+            ->setMcpEnabled($enabled ? 1 : 0)
+            ->setMcpTermsAcknowledged($termsAcknowledged ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
+    }
+
+    public function testDisabledMcpReturns404ForDiscoveryAndMcp(): void
+    {
+        $availability = $this->mcpAvailability(false);
+
+        $controller = $this->makeController(
+            self::ACCESS_TOKEN,
+            null,
+            null,
+            '*',
+            null,
+            null,
+            $availability
+        );
+
+        foreach (['initialize' => $this->initialize(), 'tools/list' => ['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list']] as $payload) {
+            $request = Request::create(
+                self::MCP_URL,
+                'POST',
+                [],
+                [],
+                [],
+                ['CONTENT_TYPE' => 'application/json', 'HTTP_X_MCP_TOKEN' => self::ACCESS_TOKEN],
+                (string) json_encode($payload)
+            );
+            $response = $controller->handle($request);
+            self::assertSame(404, $response->getStatusCode());
+            self::assertSame('mcp_disabled', json_decode((string) $response->getContent(), true)['error']);
+        }
+
+        $discovery = $controller->wellKnown(Request::create(self::BASE_URL . '/.well-known/mcp.json', 'GET'));
+        self::assertSame(404, $discovery->getStatusCode());
+        self::assertSame('mcp_disabled', json_decode((string) $discovery->getContent(), true)['error']);
+    }
+
+    public function testDisabledMcpRejectsOptionsAs404(): void
+    {
+        $availability = $this->mcpAvailability(false);
+        $controller = $this->makeController(self::ACCESS_TOKEN, null, null, '*', null, null, $availability);
+
+        $response = $controller->handle(Request::create(self::MCP_URL, 'OPTIONS'));
+
+        self::assertSame(404, $response->getStatusCode());
     }
 
     // ------------------------------------------------------------------

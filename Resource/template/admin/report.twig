@@ -62,6 +62,48 @@ document.addEventListener('DOMContentLoaded', function() {
                 </div>
             </div>
 
+            {# ===== MCP 経由の注文（チャット経由の購入） ===== #}
+            <div class="card rounded border-0 mb-4">
+                <div class="card-header">
+                    <span class="card-title">MCP 経由の注文（チャット経由の購入）</span>
+                </div>
+                <div class="card-body">
+                    {% if mcp_order_stats %}
+                    <div class="table-responsive">
+                        <table class="table table-sm table-striped">
+                            <thead>
+                                <tr>
+                                    <th>経路</th>
+                                    <th class="text-end">受注件数</th>
+                                    <th class="text-end">キャンセル</th>
+                                    <th class="text-end">売上合計（税込）</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for stat in mcp_order_stats %}
+                                <tr>
+                                    <td>
+                                        {% if stat.channel == 'mcp_gateway' %}
+                                            ゲートウェイ経由（ChatGPT プラグイン）
+                                        {% else %}
+                                            MCP 直接接続（ChatGPT / Claude）
+                                        {% endif %}
+                                    </td>
+                                    <td class="text-end">{{ stat.count|number_format }}</td>
+                                    <td class="text-end">{{ stat.cancelled|number_format }}</td>
+                                    <td class="text-end">{{ stat.total|number_format }} 円</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="text-muted small mb-0">注文日が対象期間内の受注を、注文確定時にドラフトへ記録した注文番号で集計しています。金額は提示額（税込）で、キャンセルは受注ステータスで判定します。</p>
+                    {% else %}
+                    <p class="text-muted mb-0">対象期間に MCP 経由の注文はありません。</p>
+                    {% endif %}
+                </div>
+            </div>
+
             {# ===== プロバイダ別使用量 ===== #}
             <div class="card rounded border-0 mb-4">
                 <div class="card-header">

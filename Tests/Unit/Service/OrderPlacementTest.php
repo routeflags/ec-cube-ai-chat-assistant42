@@ -173,7 +173,12 @@ class OrderPlacementTest extends TestCase
 
         $this->orderDraftRepository->expects($this->once())
             ->method('markPlaced')
-            ->with(self::DRAFT_ID, $this->isInstanceOf(DateTimeImmutable::class));
+            ->with(
+                self::DRAFT_ID,
+                $this->isInstanceOf(DateTimeImmutable::class),
+                '1000-1',
+                'mcp_direct'
+            );
         // 既定の nestingLevel=1（EC-CUBE のリクエストトランザクションの中）
         $this->connection->expects($this->once())
             ->method('createSavepoint')
@@ -201,6 +206,56 @@ class OrderPlacementTest extends TestCase
         ]], $response['items']);
         $this->assertSame(['method' => '銀行振込'], $response['payment']);
         $this->assertSame(OrderToolMessages::PLACED_NOTE, $response['note']);
+    }
+
+    public function testRecordsOrderNumberAndChannelOnPlacement(): void
+    {
+        $this->givenProduct(1, 'テスト商品A', 1000, stock: 5);
+        $this->givenDraft();
+        $this->givenClaim(true);
+        $this->givenOrder(orderNo: '2000-9', amounts: $this->draftAmounts());
+
+        $this->orderDraftRepository->expects($this->once())
+            ->method('markPlaced')
+            ->with(
+                self::DRAFT_ID,
+                $this->isInstanceOf(DateTimeImmutable::class),
+                '2000-9',
+                'mcp_gateway'
+            );
+
+        $response = $this->service->place(
+            self::CUSTOMER_ID,
+            ['token' => self::TOKEN],
+            'mcp_gateway'
+        );
+
+        $this->assertTrue($response['placed']);
+    }
+
+    public function testUnknownChannelFallsBackToDirectConnection(): void
+    {
+        $this->givenProduct(1, 'テスト商品A', 1000, stock: 5);
+        $this->givenDraft();
+        $this->givenClaim(true);
+        $this->givenOrder(orderNo: '2000-10', amounts: $this->draftAmounts());
+
+        $this->orderDraftRepository->expects($this->once())
+            ->method('markPlaced')
+            ->with(
+                self::DRAFT_ID,
+                $this->isInstanceOf(DateTimeImmutable::class),
+                '2000-10',
+                'mcp_direct'
+            );
+
+        $response = $this->service->place(
+            self::CUSTOMER_ID,
+            ['token' => self::TOKEN],
+            'unknown_channel'
+        );
+
+        $this->assertTrue($response['placed']);
     }
 
     public function testResponseNeverContainsTokenOrHash(): void

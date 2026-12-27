@@ -58,7 +58,7 @@ class AdminSettingsTemplateTest extends TestCase
             $this->content
         );
         $this->assertStringContainsString(
-            "placeholder=\"{{ maskedMcpToken ? maskedMcpToken : '未設定（無認証で公開）' }}\"",
+            "placeholder=\"{{ maskedMcpToken ? maskedMcpToken : '未設定（認証必須・OAuth のみ）' }}\"",
             $this->content
         );
         $this->assertStringContainsString('設定済み ({{ maskedMcpToken }})', $this->content);
@@ -116,6 +116,55 @@ class AdminSettingsTemplateTest extends TestCase
         // DCR（動的クライアント登録）の許可設定（#29）。既定は有効（1）。
         $this->assertStringContainsString('name="mcp_oauth_dcr_enabled"', $this->content);
         $this->assertStringContainsString('getMcpOAuthDcrEnabled()', $this->content);
+    }
+
+    public function testExcludedCategorySelectorIsPresent(): void
+    {
+        // MCP の除外カテゴリ（複数選択・任意。#41）。
+        $this->assertStringContainsString('name="mcp_excluded_category_ids[]"', $this->content);
+        $this->assertStringContainsString('id="mcp_excluded_category_ids"', $this->content);
+        $this->assertStringContainsString('multiple', $this->content);
+        $this->assertStringContainsString('choice.id in excluded_category_selected', $this->content);
+    }
+
+    public function testDownloadProductExclusionToggleIsPresent(): void
+    {
+        // ダウンロード商品の注文除外（既定: 有効。#41）。
+        $this->assertStringContainsString('name="mcp_exclude_download_products"', $this->content);
+        $this->assertStringContainsString('getMcpExcludeDownloadProducts()', $this->content);
+        $this->assertStringContainsString('ダウンロード商品を注文対象外にする', $this->content);
+    }
+
+    public function testMcpAvailabilityToggleIsPresent(): void
+    {
+        // 公開・停止のトグル。既定は有効（1）。未設定（config なし）でもチェック済みで描く。
+        $this->assertStringContainsString('name="mcp_enabled"', $this->content);
+        $this->assertStringContainsString('getMcpEnabled()', $this->content);
+        $this->assertStringContainsString('外部 AI 接続（MCP）を有効にする', $this->content);
+    }
+
+    public function testTermsAcknowledgementAndGuidanceArePresent(): void
+    {
+        // ChatGPT プラグインのガイドライン確認。既定は未確認（0）。
+        $this->assertStringContainsString('name="mcp_terms_acknowledged"', $this->content);
+        $this->assertStringContainsString('getMcpTermsAcknowledged()', $this->content);
+        $this->assertStringContainsString('禁止品目を扱わない', $this->content);
+        $this->assertStringContainsString('物理商品のみ', $this->content);
+        $this->assertStringContainsString('全年齢', $this->content);
+        $this->assertStringContainsString(
+            'https://developers.openai.com/plugins/plugin-guidelines',
+            $this->content
+        );
+        $this->assertStringContainsString('termsAcknowledged', $this->content);
+    }
+
+    public function testStaleUnauthenticatedWordingIsGone(): void
+    {
+        // `/mcp` は常に認証必須（fail-closed）。「未設定なら誰でも読める」は誤り。
+        $this->assertStringNotContainsString('無認証で公開', $this->content);
+        $this->assertStringNotContainsString('無認証に戻す', $this->content);
+        $this->assertStringNotContainsString('誰でも読み取りできます', $this->content);
+        $this->assertStringContainsString('常に認証必須', $this->content);
     }
 
     public function testGeneratorDoesNotAutoSaveOrLeakToken(): void

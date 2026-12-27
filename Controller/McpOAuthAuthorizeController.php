@@ -20,6 +20,7 @@ use Eccube\Entity\Customer;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeRequest;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthException;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
@@ -70,6 +71,7 @@ class McpOAuthAuthorizeController extends AbstractController
         private ShopContextService $shopContextService,
         private RateLimitService $rateLimitService,
         private ?McpAuditRepository $auditRepository = null,
+        private ?McpAvailability $mcpAvailability = null,
     ) {
     }
 
@@ -78,6 +80,10 @@ class McpOAuthAuthorizeController extends AbstractController
      */
     public function authorize(Request $request): Response
     {
+        if ($this->isMcpDisabled()) {
+            return $this->withSecurityHeaders($this->disabledResponse());
+        }
+
         return $this->withSecurityHeaders($this->handleAuthorize($request));
     }
 
@@ -123,6 +129,10 @@ class McpOAuthAuthorizeController extends AbstractController
      */
     public function consent(Request $request): Response
     {
+        if ($this->isMcpDisabled()) {
+            return $this->withSecurityHeaders($this->disabledResponse());
+        }
+
         return $this->withSecurityHeaders($this->handleConsent($request));
     }
 
@@ -175,6 +185,22 @@ class McpOAuthAuthorizeController extends AbstractController
         $this->audit('oauth.authorize.approve', 'ok', null, $request);
 
         return $this->redirect($authorize->codeRedirect($code));
+    }
+
+    /**
+     * MCP を停止しているときの応答（404）。
+     */
+    private function disabledResponse(): Response
+    {
+        return $this->render(self::TEMPLATE_ERROR, [
+            'message' => 'この店舗では外部 AI 接続（MCP）が停止されています。',
+            'error' => 'mcp_disabled',
+        ], new Response('', 404));
+    }
+
+    private function isMcpDisabled(): bool
+    {
+        return $this->mcpAvailability !== null && !$this->mcpAvailability->isEnabled();
     }
 
     /**

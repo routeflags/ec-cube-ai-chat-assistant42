@@ -58,13 +58,36 @@ class ProductToolDefinitionTest extends TestCase
             $schemes[$tool['name']] = $tool['security_schemes'][0]['type'] ?? null;
         }
 
-        // 商品カタログは無認証、注文は OAuth（scope 付き）。
-        $this->assertSame('noauth', $schemes['search_products']);
-        $this->assertSame('oauth2', $schemes['get_order_history']);
-        $this->assertSame('oauth2', $schemes['get_order_detail']);
-        $this->assertSame('oauth2', $schemes['prepare_order']);
-        $this->assertSame('oauth2', $schemes['place_order']);
+        // `/mcp` は常に認証必須なので、商品カタログも注文も OAuth（scope 付き）。
+        foreach ($schemes as $name => $type) {
+            $this->assertSame('oauth2', $type, $name . ' は oauth2 を宣言する');
+        }
         $this->assertCount(11, $schemes);
+    }
+
+    public function testCatalogToolsDeclareCatalogRead(): void
+    {
+        $tools = [];
+        foreach (ProductToolDefinition::all() as $tool) {
+            $tools[$tool['name']] = $tool;
+        }
+
+        $catalogTools = [
+            'search_products',
+            'get_product_detail',
+            'get_stock',
+            'get_categories',
+            'get_category_products',
+            'get_tags',
+            'search_by_tag',
+        ];
+        foreach ($catalogTools as $name) {
+            $this->assertSame(
+                [['type' => 'oauth2', 'scopes' => [McpOAuthScopes::CATALOG_READ]]],
+                $tools[$name]['security_schemes'],
+                $name . ' は実挙動（/mcp の認証必須）に合わせて catalog.read を宣言する'
+            );
+        }
     }
 
     /**

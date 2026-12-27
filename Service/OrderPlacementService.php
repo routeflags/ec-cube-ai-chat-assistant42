@@ -77,11 +77,14 @@ class OrderPlacementService
 
     /**
      * @param array<string, mixed> $args
+     * @param string               $channel 注文の経路（`OrderDraft::CHANNEL_MCP_DIRECT` / `CHANNEL_MCP_GATEWAY`）。
+     *                                      不明な値は直接接続として記録する。
      *
      * @return array<mixed>
      */
-    public function place(int $customerId, array $args): array
+    public function place(int $customerId, array $args, string $channel = OrderDraft::CHANNEL_MCP_DIRECT): array
     {
+        $channel = $this->normalizeChannel($channel);
         $token = is_string($args['token'] ?? null) ? trim($args['token']) : '';
         if ($token === '') {
             // input_schema.required でも弾くが、空文字で呼ばれた場合の防御。
@@ -138,7 +141,12 @@ class OrderPlacementService
                 throw new OrderRejectedException(OrderToolMessages::PRICES_CHANGED);
             }
 
-            $this->orderDraftRepository->markPlaced($draftId, new DateTimeImmutable());
+            $this->orderDraftRepository->markPlaced(
+                $draftId,
+                new DateTimeImmutable(),
+                (string) $order->getOrderNo(),
+                $channel
+            );
 
             if ($transactionStarted) {
                 $connection->commit();
@@ -165,6 +173,16 @@ class OrderPlacementService
         $this->sendOrderMail($order);
 
         return $this->buildResponse($order, $amounts, $payment, $lines);
+    }
+
+    /**
+     * 経路名を既知の値に揃える（不明な値は直接接続に倒す）。
+     */
+    private function normalizeChannel(string $channel): string
+    {
+        return in_array($channel, [OrderDraft::CHANNEL_MCP_DIRECT, OrderDraft::CHANNEL_MCP_GATEWAY], true)
+            ? $channel
+            : OrderDraft::CHANNEL_MCP_DIRECT;
     }
 
     /**

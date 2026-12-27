@@ -18,6 +18,7 @@ namespace Plugin\AiChatAssistant42\Service;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Repository\OrderRepository;
 use InvalidArgumentException;
+use Plugin\AiChatAssistant42\Entity\OrderDraft;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 
 /**
@@ -108,11 +109,16 @@ class ProductToolExecutor
      *
      * @param array<string, mixed> $args
      * @param int|null             $customerId OAuth で認証した会員 ID（無認証は null）
+     * @param string               $channel    注文の経路（`place_order` のドラフトに記録する）
      *
      * @return array<mixed>
      */
-    public function execute(string $name, array $args, ?int $customerId = null): array
-    {
+    public function execute(
+        string $name,
+        array $args,
+        ?int $customerId = null,
+        string $channel = OrderDraft::CHANNEL_MCP_DIRECT
+    ): array {
         $missing = $this->findMissingRequiredArgument($name, $args);
         if ($missing !== null) {
             // 例外ではなく、AI がそのまま読み返せる形で返す（ターンを止めない）
@@ -137,7 +143,7 @@ class ProductToolExecutor
             'get_order_history' => $this->executeGetOrderHistory($args, (int) $customerId),
             'get_order_detail' => $this->executeGetOrderDetail($args, (int) $customerId),
             'prepare_order' => $this->executePrepareOrder($args, (int) $customerId),
-            'place_order' => $this->executePlaceOrder($args, (int) $customerId),
+            'place_order' => $this->executePlaceOrder($args, (int) $customerId, $channel),
             default => throw new InvalidArgumentException(sprintf('Unknown tool: %s', $name)),
         };
     }
@@ -335,13 +341,13 @@ class ProductToolExecutor
      *
      * @return array<mixed>
      */
-    private function executePlaceOrder(array $args, int $customerId): array
+    private function executePlaceOrder(array $args, int $customerId, string $channel): array
     {
         if ($this->orderPlacementService === null) {
             return ['error' => self::ORDER_WRITE_UNAVAILABLE];
         }
 
-        return $this->orderPlacementService->place($customerId, $args);
+        return $this->orderPlacementService->place($customerId, $args, $channel);
     }
 
     /**

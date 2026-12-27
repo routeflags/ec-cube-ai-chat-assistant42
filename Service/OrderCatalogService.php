@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Entity\Master\ProductStatus;
 use Eccube\Entity\ProductClass;
 use Eccube\Repository\ProductClassRepository;
@@ -34,6 +35,8 @@ final class OrderCatalogService
 {
     public function __construct(
         private ProductClassRepository $productClassRepository,
+        private ?ProductExclusionPolicy $exclusionPolicy = null,
+        private ?EntityManagerInterface $entityManager = null,
     ) {
     }
 
@@ -84,6 +87,7 @@ final class OrderCatalogService
             $name = $this->productName($productClass);
 
             $this->assertOnSale($productClass, $name);
+            $this->assertOrderable($productClass, $name);
             $this->assertStock($productClass, $quantity, $name);
             $this->assertSaleLimit($productClass, $quantity, $name);
 
@@ -130,6 +134,32 @@ final class OrderCatalogService
         $status = $product === null ? null : $product->getStatus();
         if ($status === null || (int) $status->getId() !== ProductStatus::DISPLAY_SHOW) {
             throw new OrderRejectedException(sprintf(OrderToolMessages::ITEM_NOT_ON_SALE, $name));
+        }
+    }
+
+    /**
+     * 注文対象外の商品（除外カテゴリ・ダウンロード商品）を拒否する。
+     *
+     * カタログ系ツールは除外カテゴリだけを隠すが、注文系はダウンロード商品も
+     * 対象外にする（OpenAI の物理商品限定要件 5.1 / G11）。
+     */
+    private function assertOrderable(ProductClass $productClass, string $name): void
+    {
+        if ($this->exclusionPolicy === null) {
+            return;
+        }
+
+        $connection = null;
+        if ($this->entityManager !== null) {
+            try {
+                $connection = $this->entityManager->getConnection();
+            } catch (\Throwable) {
+                $connection = null;
+            }
+        }
+
+        if ($this->exclusionPolicy->isOrderProductClassExcluded($productClass, $connection)) {
+            throw new OrderRejectedException(sprintf(OrderToolMessages::ITEM_NOT_ORDERABLE, $name));
         }
     }
 

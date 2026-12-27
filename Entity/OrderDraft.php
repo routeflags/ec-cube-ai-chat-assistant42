@@ -37,7 +37,8 @@ use Doctrine\ORM\Mapping as ORM;
  *         @ORM\UniqueConstraint(name="uniq_order_draft_token", columns={"token_hash"})
  *     },
  *     indexes={
- *         @ORM\Index(name="idx_order_draft_customer", columns={"customer_id"})
+ *         @ORM\Index(name="idx_order_draft_customer", columns={"customer_id"}),
+ *         @ORM\Index(name="idx_order_draft_order_no", columns={"order_no"})
  *     }
  * )
  */
@@ -61,6 +62,12 @@ class OrderDraft extends \Eccube\Entity\AbstractEntity
 
     /** ドラフトの有効期間（分）。 */
     public const DRAFT_TTL_MINUTES = 15;
+
+    /** 注文の経路: MCP クライアント（ChatGPT / Claude 等）からの直接接続。 */
+    public const CHANNEL_MCP_DIRECT = 'mcp_direct';
+
+    /** 注文の経路: ゲートウェイ（ChatGPT プラグイン）経由。 */
+    public const CHANNEL_MCP_GATEWAY = 'mcp_gateway';
 
     /**
      * @ORM\Id
@@ -149,6 +156,23 @@ class OrderDraft extends \Eccube\Entity\AbstractEntity
      * @ORM\Column(type="smallint", options={"default":1})
      */
     private int $status = self::STATUS_PREPARED;
+
+    /**
+     * 確定した受注の注文番号（`dtb_order.order_no`）。確定前は null。
+     *
+     * 受注と 1:1 で結ぶ値。管理画面のレポートはこの列で受注を引き、
+     * チャット経由の注文を集計する。
+     *
+     * @ORM\Column(type="string", length=255, nullable=true)
+     */
+    private ?string $order_no = null;
+
+    /**
+     * 注文の経路。`CHANNEL_MCP_DIRECT` または `CHANNEL_MCP_GATEWAY`。確定前は null。
+     *
+     * @ORM\Column(type="string", length=16, nullable=true)
+     */
+    private ?string $channel = null;
 
     /**
      * @ORM\Column(type="datetimetz")
@@ -316,6 +340,28 @@ class OrderDraft extends \Eccube\Entity\AbstractEntity
     public function setStatus(int $status): self
     {
         $this->status = $status;
+        return $this;
+    }
+
+    public function getOrderNo(): ?string
+    {
+        return $this->order_no;
+    }
+
+    public function setOrderNo(?string $orderNo): self
+    {
+        $this->order_no = $orderNo === '' ? null : $orderNo;
+        return $this;
+    }
+
+    public function getChannel(): ?string
+    {
+        return $this->channel;
+    }
+
+    public function setChannel(?string $channel): self
+    {
+        $this->channel = $channel === '' ? null : $channel;
         return $this;
     }
 

@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Service;
 
+use Plugin\AiChatAssistant42\Entity\OrderDraft;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 
@@ -62,7 +63,7 @@ class McpHttpService
     public const SERVER_NAME = 'ec-mcp';
 
     /** サーバーバージョン — eccube-plugin.yaml と同期 */
-    public const SERVER_VERSION = '1.4.1';
+    public const SERVER_VERSION = '1.5.0';
 
     /**
      * Discovery 文書の表示名フォールバック。
@@ -76,6 +77,7 @@ class McpHttpService
         private ?McpAuditRepository $mcpAuditRepository = null,
         private ?ShopContextService $shopContextService = null,
         private ?ProductToolExecutor $productToolExecutor = null,
+        private ?McpAvailability $mcpAvailability = null,
     ) {
     }
 
@@ -180,11 +182,17 @@ class McpHttpService
      * @param mixed       $id         JSON-RPC リクエスト ID
      * @param string|null $clientIp   呼び出し元IP（ハッシュ化して記録、null可）
      * @param int|null    $customerId OAuth で認証した会員 ID（注文系ツールが使う）
+     * @param string      $channel    注文の経路（`place_order` がドラフトに記録する）
      *
      * @return array{jsonrpc: string, id: mixed, result: array}
      */
-    public function handleToolsCall(array $request, mixed $id, ?string $clientIp = null, ?int $customerId = null): array
-    {
+    public function handleToolsCall(
+        array $request,
+        mixed $id,
+        ?string $clientIp = null,
+        ?int $customerId = null,
+        string $channel = OrderDraft::CHANNEL_MCP_DIRECT
+    ): array {
         $params = $request['params'] ?? [];
         $toolName = $params['name'] ?? '';
         $toolArgs = $params['arguments'] ?? [];
@@ -195,7 +203,7 @@ class McpHttpService
 
         $startedAt = (int) (microtime(true) * 1000);
         try {
-            $result = $this->executeTool($toolName, $toolArgs, $customerId);
+            $result = $this->executeTool($toolName, $toolArgs, $customerId, $channel);
         } catch (\Throwable $e) {
             $this->recordAudit((string) $toolName, 'error', get_class($e), $startedAt, $clientIp);
 
@@ -258,10 +266,10 @@ class McpHttpService
      *
      * @return array<mixed>
      */
-    private function executeTool(string $name, array $args, ?int $customerId): array
+    private function executeTool(string $name, array $args, ?int $customerId, string $channel): array
     {
         if ($this->productToolExecutor !== null) {
-            return $this->productToolExecutor->execute($name, $args, $customerId);
+            return $this->productToolExecutor->execute($name, $args, $customerId, $channel);
         }
 
         return $this->productRepository->executeTool($name, $args);
@@ -330,6 +338,10 @@ class McpHttpService
      * Controller と handleToolsList で重複していた name/description/inputSchema マッピングを
      * 本メソッドに集約し、将来のキー名変更時の片方だけ壊れるリスクを防ぐ。
      *
+     * `termsAcknowledged` は店舗オーナーが ChatGPT プラグインのガイドライン
+     * （禁止品目・物理商品・全年齢）を確認済みかのフラグ。ゲートウェイのテナント登録で
+     * 掲載可否の判定に使う（false の店舗は掲載対象外）。
+     *
      * @return array<string, mixed>
      */
     public function buildWellKnownPayload(string $baseUrl): array
@@ -352,6 +364,8 @@ class McpHttpService
             ],
             'instructions' => self::SERVER_INSTRUCTIONS,
             'baseUrl' => $baseUrl,
+            'termsAcknowledged' => $this->mcpAvailability !== null
+                && $this->mcpAvailability->isTermsAcknowledged(),
             'tools' => $this->buildToolCatalog(),
         ];
     }

@@ -19,6 +19,8 @@ use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Controller\AbstractController;
 use Plugin\AiChatAssistant42\Entity\ChatLog;
 use Plugin\AiChatAssistant42\Repository\ChatLogRepository;
+use Plugin\AiChatAssistant42\Repository\OrderDraftRepository;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Response;
 use DateTimeImmutable;
 
@@ -32,6 +34,8 @@ class ReportController extends AbstractController
 {
     public function __construct(
         private ?ChatLogRepository $chatLogRepository = null,
+        private ?OrderDraftRepository $orderDraftRepository = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -61,6 +65,7 @@ class ReportController extends AbstractController
         $modelStats = $this->fetchModelStats($periodStart, $periodEnd);
         $hourlyDistribution = $this->fetchHourlyDistribution($periodStart, $periodEnd);
         $errorBreakdown = $this->fetchErrorBreakdown($periodStart, $periodEnd);
+        $orderStats = $this->fetchOrderStats($periodStart, $periodEnd);
 
         return $this->render('@AiChatAssistant42/admin/report.twig', [
             'menus' => ['setting', 'ai_chat_assistant', 'ai_chat_assistant_report'],
@@ -68,9 +73,36 @@ class ReportController extends AbstractController
             'model_stats' => $modelStats,
             'hourly_distribution' => $hourlyDistribution,
             'error_breakdown' => $errorBreakdown,
+            'mcp_order_stats' => $orderStats,
             'period_start' => $periodStart,
             'period_end' => $periodEnd,
         ]);
+    }
+
+    /**
+     * MCP 経由の注文（チャット経由の購入）を経路別に集計する。
+     *
+     * 集計に失敗してもレポート画面は開けるようにする（空配列で隠す）。
+     *
+     * @return array<int, array{channel: string, count: int, total: int, cancelled: int}>
+     */
+    private function fetchOrderStats(DateTimeImmutable $start, DateTimeImmutable $end): array
+    {
+        if ($this->orderDraftRepository === null) {
+            return [];
+        }
+
+        try {
+            return $this->orderDraftRepository->fetchOrderStats($start, $end);
+        } catch (\Throwable $e) {
+            if ($this->logger !== null) {
+                $this->logger->warning('AiChatAssistant42: MCP order stats unavailable', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            return [];
+        }
     }
 
     /**

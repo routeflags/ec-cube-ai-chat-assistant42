@@ -20,6 +20,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Eccube\Repository\AbstractRepository;
+use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
@@ -47,17 +48,20 @@ class ProductRepository extends AbstractRepository
     private TwigPlainTextExtractor $textExtractor;
     private ShopContextService $shopContextService;
     private LoggerInterface $logger;
+    private ?ProductExclusionPolicy $exclusionPolicy;
 
     public function __construct(
         ManagerRegistry $registry,
         EntityManagerInterface $entityManager,
         ?TwigPlainTextExtractor $textExtractor = null,
         ?ShopContextService $shopContextService = null,
-        ?LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        ?ProductExclusionPolicy $exclusionPolicy = null
     ) {
         parent::__construct($registry, \Eccube\Entity\Product::class);
         $this->entityManager = $entityManager;
         $this->connection = $entityManager->getConnection();
+        $this->exclusionPolicy = $exclusionPolicy;
         $this->textExtractor = $textExtractor ?? new TwigPlainTextExtractor();
         $this->logger = $logger ?? new NullLogger();
         // ShopContextService は EC-CUBE の DI から注入されるが、単体テスト時のフォールバックとして nullable とする
@@ -202,6 +206,10 @@ class ProductRepository extends AbstractRepository
                 ->setParameter('category_id', $categoryId);
         }
 
+        if ($this->exclusionPolicy !== null) {
+            $this->exclusionPolicy->applyCatalogExclusion($qb, $this->connection, 'p');
+        }
+
         $products = $qb->executeQuery()->fetchAllAssociative();
 
         // 画像情報を一括取得して付与
@@ -225,6 +233,10 @@ class ProductRepository extends AbstractRepository
      */
     public function getDetail(int $productId): ?array
     {
+        if ($this->exclusionPolicy?->isCatalogProductExcluded($this->connection, $productId) === true) {
+            return null;
+        }
+
         $qb = $this->connection->createQueryBuilder()
             ->select('p.id', 'p.name', 'p.description_list')
             ->from('dtb_product', 'p')
@@ -260,6 +272,10 @@ class ProductRepository extends AbstractRepository
      */
     public function getStock(int $productId): array
     {
+        if ($this->exclusionPolicy?->isCatalogProductExcluded($this->connection, $productId) === true) {
+            return [];
+        }
+
         $qb = $this->connection->createQueryBuilder()
             ->select(
                 'pc.id AS class_id',
@@ -303,13 +319,26 @@ class ProductRepository extends AbstractRepository
      */
     public function getCategories(?int $parentId = null): array
     {
+        $excludedCategoryIds = $this->exclusionPolicy === null
+            ? []
+            : $this->exclusionPolicy->excludedCategoryIdsWithDescendants($this->connection);
+        if ($parentId !== null && in_array($parentId, $excludedCategoryIds, true)) {
+            return [];
+        }
+
+        $childrenCountSql = '(SELECT COUNT(*) FROM dtb_category sub WHERE sub.parent_category_id = c.id';
+        if ($excludedCategoryIds !== []) {
+            $childrenCountSql .= ' AND sub.id NOT IN (:excluded_category_ids_for_count)';
+        }
+        $childrenCountSql .= ') AS children_count';
+
         $qb = $this->connection->createQueryBuilder()
             ->select(
                 'c.id',
                 'c.category_name AS name',
                 'c.hierarchy',
                 'c.parent_category_id AS parent_id',
-                '(SELECT COUNT(*) FROM dtb_category sub WHERE sub.parent_category_id = c.id) AS children_count'
+                $childrenCountSql
             )
             ->from('dtb_category', 'c')
             ->orderBy('c.sort_no', 'ASC')
@@ -322,6 +351,18 @@ class ProductRepository extends AbstractRepository
 
         if ($parentId === null) {
             $qb->where('c.parent_category_id IS NULL');
+        }
+
+        if ($excludedCategoryIds !== []) {
+            $qb->andWhere('c.id NOT IN (:excluded_category_ids)')
+                ->setParameter('excluded_category_ids', $excludedCategoryIds, Connection::PARAM_INT_ARRAY);
+            if (str_contains($childrenCountSql, ':excluded_category_ids_for_count')) {
+                $qb->setParameter(
+                    'excluded_category_ids_for_count',
+                    $excludedCategoryIds,
+                    Connection::PARAM_INT_ARRAY
+                );
+            }
         }
 
         $rows = $qb->executeQuery()->fetchAllAssociative();
@@ -364,6 +405,10 @@ class ProductRepository extends AbstractRepository
             ->setMaxResults(min(max(0, $limit), 100))
             ->setFirstResult(max(0, $offset));
 
+        if ($this->exclusionPolicy !== null) {
+            $this->exclusionPolicy->applyCatalogExclusion($qb, $this->connection, 'p');
+        }
+
         $products = $qb->executeQuery()->fetchAllAssociative();
 
         $productIds = array_column($products, 'id');
@@ -394,7 +439,11 @@ class ProductRepository extends AbstractRepository
         }
         unset($row);
 
-        return $rows;
+        if ($this->exclusionPolicy === null) {
+            return $rows;
+        }
+
+        return $this->exclusionPolicy->filterCatalogTags($this->connection, $rows);
     }
 
     /**
@@ -424,6 +473,10 @@ class ProductRepository extends AbstractRepository
             ->addOrderBy('p.id', 'DESC')
             ->setMaxResults(min(max(0, $limit), 100))
             ->setFirstResult(max(0, $offset));
+
+        if ($this->exclusionPolicy !== null) {
+            $this->exclusionPolicy->applyCatalogExclusion($qb, $this->connection, 'p');
+        }
 
         $products = $qb->executeQuery()->fetchAllAssociative();
 

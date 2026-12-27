@@ -17,6 +17,9 @@ namespace Plugin\AiChatAssistant42\Tests\Unit\Controller;
 
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthMetadataController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
 
@@ -28,12 +31,26 @@ use Plugin\AiChatAssistant42\Service\ShopContextService;
  */
 class McpOAuthMetadataControllerTest extends TestCase
 {
-    private function controller(string $baseUrl = 'https://shop.example.com'): McpOAuthMetadataController
-    {
+    private function controller(
+        string $baseUrl = 'https://shop.example.com',
+        ?McpAvailability $mcpAvailability = null,
+    ): McpOAuthMetadataController {
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getBaseUrl')->willReturn($baseUrl);
 
-        return new McpOAuthMetadataController($shopContext);
+        return new McpOAuthMetadataController($shopContext, $mcpAvailability);
+    }
+
+    /**
+     * テスト用の MCP 公開設定（McpHttpControllerTest と同じ組み立て方）。
+     */
+    private function mcpAvailability(bool $enabled): McpAvailability
+    {
+        $config = (new Config())->setMcpEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
     }
 
     /**
@@ -135,5 +152,37 @@ class McpOAuthMetadataControllerTest extends TestCase
             'https://shop.example.com/eccube/ai-chat-assistant/oauth/token',
             $body['token_endpoint']
         );
+    }
+
+    /**
+     * MCP を停止している店舗では、両方のメタデータを広告しない（404）。
+     *
+     * 停止中にメタデータだけ返すと、クライアントは認可サーバーを見つけて
+     * 認可フローに入ってしまう。入口ごと 404 にして店舗の意思を伝える。
+     */
+    public function testDisabledMcpHidesBothMetadataDocuments(): void
+    {
+        $controller = $this->controller('https://shop.example.com', $this->mcpAvailability(false));
+
+        foreach (['protectedResource', 'authorizationServer'] as $method) {
+            $response = $controller->{$method}();
+            $body = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+
+            $this->assertSame(404, $response->getStatusCode(), $method);
+            $this->assertSame('mcp_disabled', $body['error'], $method);
+            $this->assertSame('MCP is disabled for this store.', $body['message'], $method);
+            $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+        }
+    }
+
+    /**
+     * 停止中でも「有効」に戻せば同じコントローラがメタデータを返す（判定だけの違い）。
+     */
+    public function testEnabledMcpAdvertisesMetadata(): void
+    {
+        $controller = $this->controller('https://shop.example.com', $this->mcpAvailability(true));
+
+        $this->assertSame(200, $controller->protectedResource()->getStatusCode());
+        $this->assertSame(200, $controller->authorizationServer()->getStatusCode());
     }
 }

@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Controller;
 
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthException;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
@@ -36,6 +37,7 @@ class McpOAuthController
         private McpOAuthService $oauthService,
         private ?RateLimitService $rateLimitService = null,
         private ?McpAuditRepository $auditRepository = null,
+        private ?McpAvailability $mcpAvailability = null,
     ) {
     }
 
@@ -44,6 +46,10 @@ class McpOAuthController
      */
     public function token(Request $request): JsonResponse
     {
+        if ($this->isMcpDisabled()) {
+            return $this->disabledResponse();
+        }
+
         if ($limited = $this->enforceRateLimit($request, 'token')) {
             return $limited;
         }
@@ -88,6 +94,10 @@ class McpOAuthController
      */
     public function revoke(Request $request): Response
     {
+        if ($this->isMcpDisabled()) {
+            return $this->disabledResponse();
+        }
+
         if ($limited = $this->enforceRateLimit($request, 'revoke')) {
             return new Response('', 429, ['Cache-Control' => 'no-store']);
         }
@@ -155,5 +165,21 @@ class McpOAuthController
             'error' => $e->getError(),
             'error_description' => $e->getErrorDescription(),
         ], 400);
+    }
+
+    private function isMcpDisabled(): bool
+    {
+        return $this->mcpAvailability !== null && !$this->mcpAvailability->isEnabled();
+    }
+
+    /**
+     * MCP の公開を停止しているときの応答（404）。
+     */
+    private function disabledResponse(): JsonResponse
+    {
+        return $this->jsonResponse([
+            'error' => 'mcp_disabled',
+            'error_description' => 'MCP is disabled for this store.',
+        ], 404);
     }
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.5.0] - 2026-12-27
+
+ChatGPT プラグイン登録に向けて、MCP の公開設定・規約確認・商品除外・注文の計測を追加した。**管理画面の「外部AI接続（MCP）」に「外部 AI 接続（MCP）を有効にする」と「取扱商品の確認（ChatGPT プラグイン）」が増え、不要なときは MCP を停止できる**（既定は有効・規約確認は未確認）。
+
+### Added
+- 管理画面の「外部AI接続（MCP）」に **「外部 AI 接続（MCP）を有効にする」**（`mcp_enabled`、既定は有効）を追加。チェックを外すと `/mcp`・`/.well-known/mcp.json`（Discovery）・OAuth のメタデータ・クライアント登録・認可・トークンのすべての入口が 404（`{"error":"mcp_disabled"}`、no-store）になる
+- 管理画面に **「取扱商品の確認（ChatGPT プラグイン）」** カードを追加（`mcp_terms_acknowledged`、既定は未確認）。ChatGPT プラグインのガイドライン（物理商品のみ・禁止品目を扱わない・全年齢に適する）の要点とガイドラインの URL、確認チェックを表示する。`/.well-known/mcp.json` に `termsAcknowledged`（真偽値）を追加し、未確認の店舗はゲートウェイの掲載対象外にする
+- 商品・カテゴリの除外設定（#41）を追加
+  - 除外カテゴリ（`mcp_excluded_category_ids`、複数選択）: 選んだカテゴリ（子孫カテゴリを含む）に属する商品を、カタログ 7 ツールと注文 2 ツールの結果から除外する
+  - ダウンロード商品を注文対象外にする（`mcp_exclude_download_products`、既定は有効）: EC-CUBE の販売種別名に「ダウンロード」または「download」を含む商品を注文ツールの対象から除外する（カタログ閲覧は許可）
+- 注文確定時に注文ドラフトへ受注の注文番号（`order_no`）と経路（`channel`: `mcp_direct` / `mcp_gateway`）を記録するようにした。管理画面のレポートに **「MCP 経由の注文（チャット経由の購入）」** セクションを追加し、経路別の受注件数・キャンセル件数・売上合計（税込）を集計する。経路はゲートウェイが付ける `X-Ec-Cube-Client: gateway` ヘッダで判定する
+- ゲートウェイ向けツールカタログ JSON（`openai-plugin/tool-catalog.json`、11 ツール）の書き出し（`bin/export-tool-catalog.php` / `make tool-catalog`）と、ChatGPT プラグイン提出パッケージの雛形（`openai-plugin/`、`bin/chatgpt-plugin-package.sh`、`bin/render-chatgpt-plugin.php` / `make chatgpt-plugin-package`）を追加（#41）
+
+### Changed
+- 商品カタログ 7 ツールの `_meta.securitySchemes` を `oauth2` + `catalog.read` に変更した（`/mcp` は全リクエストで認証必須という実挙動に合わせる）（#41）
+- `orders.write` の同意画面の説明を「注文の下見・確定」に合わせた
+- マイグレーションを 2 本追加（設定テーブル: 商品除外・MCP の公開設定・規約確認 / 注文ドラフト: 注文番号・経路）。マイグレーションは計 21 本
+- `bin/bump-version.php` が `openai-plugin/plugin.json` と `openai-plugin/tool-catalog.json` の version も更新するようにした
+
+### Fixed
+- 管理画面「外部AI接続（MCP）」の説明が「接続トークンを未設定なら誰でも読み取りできます」のままだったのを、実態（`/mcp` は常に認証必須）に合わせた。プレースホルダは「未設定（認証必須・OAuth のみ）」、削除ラベルは「トークンを削除する（静的トークンを無効にする）」に変更
+
 ## [1.4.1] - 2026-12-22
 
 ### Fixed

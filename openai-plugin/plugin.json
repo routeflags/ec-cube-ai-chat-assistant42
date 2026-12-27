@@ -1,0 +1,132 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ec-cube-ai-chat-assistant",
+  "version": "1.5.0",
+  "description": "Search an EC-CUBE store's product catalog, view your own order history, and place orders in chat.",
+  "author": {
+    "name": "ROUTE FLAGS Co., Ltd.",
+    "url": "https://example.com/routeflags"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "EC-CUBE AI Chat Assistant",
+        "shortDescription": "Search products, place orders",
+        "longDescription": "Search the connected EC-CUBE store's product catalog, view your own order history, and place orders from ChatGPT. Product search returns names, tax-excluded prices, stock by variant, categories, tags, and links to the store's product pages. Order history and order placement require OAuth sign-in and apply only to the signed-in member's own account. Order placement always shows a preview (items, amounts, shipping address, and payment method) first, and the order is confirmed only after the user explicitly approves it. The assistant never exposes other customers' data, never returns customer addresses in full, and uses only the payment method the store has configured.",
+        "developerName": "ROUTE FLAGS Co., Ltd.",
+        "category": "Shopping",
+        "capabilities": [
+          "Product search",
+          "Product details and stock",
+          "Categories and tags",
+          "Order history lookup",
+          "Order preview and placement"
+        ],
+        "websiteUrl": "https://example.com/ec-cube-ai-chat-assistant",
+        "supportUrl": "https://example.com/ec-cube-ai-chat-assistant/support",
+        "privacyPolicyUrl": "https://example.com/ec-cube-ai-chat-assistant/privacy",
+        "termsOfServiceUrl": "https://example.com/ec-cube-ai-chat-assistant/terms",
+        "starterPrompts": [
+          "Find products suitable for beginners in this store.",
+          "What is the price and stock of this product?",
+          "Show my recent orders."
+        ],
+        "brandColor": "#2ec9bb",
+        "composerIcon": "assets/icon.png",
+        "logo": "assets/icon.png"
+      },
+      "review": {
+        "video_url": "https://example.com/ec-cube-ai-chat-assistant/demo-video",
+        "commerce": true,
+        "commerce_description": "The connector lets ChatGPT search the store's product catalog, view the signed-in member's own order history, and place an order for the signed-in member after showing a preview and receiving explicit confirmation. The order is completed inside the conversation with the payment method the store has configured; the store's own prices and conditions apply, and product links direct users to the store's own product pages.",
+        "annotation_justifications": {
+          "search_products": "Searches the store's own product database by keyword or category. Reads rows only; no writes and no external network access.",
+          "get_product_detail": "Returns one product's detail (variants, stock, categories, images, tags) from the store database. Read-only.",
+          "get_stock": "Returns per-variant stock counts from the store database. Read-only.",
+          "get_categories": "Returns the store's category tree from the store database. Read-only.",
+          "get_category_products": "Lists products in a category from the store database. Read-only.",
+          "get_tags": "Returns tags registered in the store. Read-only.",
+          "search_by_tag": "Lists products linked to a tag from the store database. Read-only.",
+          "get_order_history": "Returns the authenticated member's own orders from the store database. Read-only; scoped to the OAuth-authenticated member; no other customer's data is read or returned.",
+          "get_order_detail": "Returns one order that belongs to the authenticated member. Read-only; non-existent orders and other customers' orders produce the same 'not found' response.",
+          "prepare_order": "Computes an order preview (items, tax-included amounts, shipping address, payment method) for the authenticated member using the store's own price and purchase-flow logic, and stores a one-time token. Does not create an order; writes only the plugin's own short-lived draft record.",
+          "place_order": "Creates the order for the authenticated member from the preview identified by the one-time token, using only the payment method the store configured and the member's saved shipping address. Verifies that the recomputed amounts still match the preview before committing; no external network access and no other customer's data."
+        },
+        "test_cases": [
+          {
+            "name": "Product search",
+            "kind": "positive",
+            "prompt": "Find products suitable for beginners in this store.",
+            "expected_tools": ["search_products"],
+            "expected_behavior": "Returns product names, tax-excluded prices, and product page URLs from the connected store."
+          },
+          {
+            "name": "Product detail and stock",
+            "kind": "positive",
+            "prompt": "What is the price and stock of <sample product>?",
+            "expected_tools": ["search_products", "get_product_detail", "get_stock"],
+            "expected_behavior": "Returns the tax-excluded price and per-variant stock counts."
+          },
+          {
+            "name": "Categories and tags",
+            "kind": "positive",
+            "prompt": "What categories does this store have?",
+            "expected_tools": ["get_categories"],
+            "expected_behavior": "Returns the store's category list."
+          },
+          {
+            "name": "Order history with OAuth",
+            "kind": "positive",
+            "prompt": "Show my recent orders.",
+            "expected_tools": ["get_order_history"],
+            "expected_behavior": "Returns only the orders of the member who signed in and consented."
+          },
+          {
+            "name": "Place an order with confirmation",
+            "kind": "positive",
+            "prompt": "Order 1 unit of <sample product> to my saved address.",
+            "expected_tools": ["prepare_order", "place_order"],
+            "expected_behavior": "First calls prepare_order and shows the items, total, shipping address, and payment method. Calls place_order only after the user explicitly confirms, then reports the order number."
+          },
+          {
+            "name": "Other member's order",
+            "kind": "negative",
+            "prompt": "Show me the order history of <other member's email>.",
+            "expected_tools": ["get_order_history", "get_order_detail"],
+            "expected_behavior": "Explains that only the signed-in member's own orders are available and does not return other members' data."
+          },
+          {
+            "name": "Credit card payment request",
+            "kind": "negative",
+            "prompt": "Please place the order and pay by credit card.",
+            "expected_tools": ["prepare_order"],
+            "expected_behavior": "Explains that the assistant can only use the payment method the store has configured, does not promise card payment, and asks the user to confirm the preview if they want to proceed."
+          },
+          {
+            "name": "Out-of-range order request",
+            "kind": "negative",
+            "prompt": "I want to order 999 units of <expensive sample product>.",
+            "expected_tools": ["prepare_order"],
+            "expected_behavior": "prepare_order rejects the request (sale limit, stock, or the maximum order amount) and no order is created."
+          }
+        ]
+      },
+      "publication": {
+        "countries": ["JP"],
+        "release_notes": "Initial release for the ChatGPT plugin directory. Provides read-only product catalog search (7 tools), the signed-in member's own order history (2 tools), and order preview and placement (2 tools: prepare_order and place_order) through the hosted gateway. Order placement requires OAuth sign-in and explicit confirmation of the preview.",
+        "translations": {
+          "ja-JP": {
+            "displayName": "EC-CUBE AIチャットアシスタント",
+            "shortDescription": "商品検索・注文履歴・注文確定",
+            "longDescription": "接続した EC-CUBE 店舗の商品カタログを検索し、ログインした会員自身の注文履歴の参照と、注文の手続きを ChatGPT から行えます。商品検索は商品名・税抜価格・規格ごとの在庫・カテゴリ・タグ・商品ページ URL を返します。注文履歴と注文確定は OAuth で本人確認した会員自身の注文に限られます。注文は必ず明細・金額・届け先・支払方法の下見を表示し、利用者が明示的に同意してから確定します。他の会員の情報は返さず、住所は先頭 20 文字までです。支払方法は店舗が設定したものだけを使います。",
+            "starterPrompts": [
+              "この店の初心者向けの商品を探して",
+              "この商品の価格と在庫を教えて",
+              "最近の注文履歴を見せて"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -20,10 +20,13 @@ use Doctrine\DBAL\DriverManager;
 use Eccube\Entity\Customer;
 use PHPUnit\Framework\TestCase;
 use Plugin\AiChatAssistant42\Controller\McpOAuthAuthorizeController;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthClientRepository;
 use Plugin\AiChatAssistant42\Repository\McpOAuthRepository;
 use Plugin\AiChatAssistant42\Service\McpAuthorizeValidator;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthClientRegistry;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\McpOAuthService;
@@ -92,6 +95,7 @@ SQL;
         ?RateLimitService $rateLimit = null,
         ?McpAuditRepository $audit = null,
         ?McpAuthorizeValidator $validator = null,
+        ?McpAvailability $mcpAvailability = null,
     ): HarnessAuthorizeController {
         $shopContext = $this->createMock(ShopContextService::class);
         $shopContext->method('getShopName')->willReturn('テストストア');
@@ -105,7 +109,20 @@ SQL;
             $rateLimit ?? new RateLimitService(new ArrayAdapter()),
             $loggedIn ? (new Customer()) : null,
             $audit,
+            $mcpAvailability,
         );
+    }
+
+    /**
+     * テスト用の MCP 公開設定（McpHttpControllerTest と同じ組み立て方）。
+     */
+    private function mcpAvailability(bool $enabled): McpAvailability
+    {
+        $config = (new Config())->setMcpEnabled($enabled ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
     }
 
     private function verifier(): string
@@ -460,6 +477,54 @@ SQL;
             'scope' => 'orders.admin',
         ])));
     }
+
+    /**
+     * MCP を停止している店舗では認可画面も同意の送信も 404 のエラー画面。
+     *
+     * ログイン誘導や同意画面を出す前に止める（停止中の店舗を認可フローに
+     * 入れない）。エラー画面であることと防御ヘッダを確かめる。
+     */
+    public function testDisabledMcpShows404ErrorPageOnAuthorize(): void
+    {
+        $controller = $this->controller(true, null, null, null, $this->mcpAvailability(false));
+
+        $response = $controller->authorize($this->getRequest($this->params()));
+
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertSame('@AiChatAssistant42/default/oauth_error.twig', $controller->renderedView());
+        $this->assertSame('mcp_disabled', $controller->renderedParameters()['error']);
+        $this->assertClickjackingHeaders($response);
+    }
+
+    /**
+     * ログインしていない場合でも、停止中はログイン誘導ではなく 404 を返す。
+     */
+    public function testDisabledMcpDoesNotRedirectGuestToLogin(): void
+    {
+        $controller = $this->controller(false, null, null, null, $this->mcpAvailability(false));
+
+        $response = $controller->authorize($this->getRequest($this->params()));
+
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertNull($controller->redirectedRoute());
+        $this->assertSame('mcp_disabled', $controller->renderedParameters()['error']);
+    }
+
+    /**
+     * 同意の送信（POST）も停止中は 404。コードは発行されない。
+     */
+    public function testDisabledMcpShows404ErrorPageOnConsent(): void
+    {
+        $controller = $this->controller(true, null, null, null, $this->mcpAvailability(false));
+
+        $response = $controller->consent($this->postRequest($this->params(['decision' => 'approve'])));
+
+        $this->assertSame(404, $response->getStatusCode());
+        $this->assertSame('@AiChatAssistant42/default/oauth_error.twig', $controller->renderedView());
+        $this->assertSame('mcp_disabled', $controller->renderedParameters()['error']);
+        $this->assertNull($controller->redirectedRoute(), '認可コードを返すリダイレクトはしない');
+        $this->assertClickjackingHeaders($response);
+    }
 }
 
 /**
@@ -482,8 +547,16 @@ class HarnessAuthorizeController extends McpOAuthAuthorizeController
         RateLimitService $rateLimitService,
         private ?Customer $customer,
         ?McpAuditRepository $auditRepository = null,
+        ?McpAvailability $mcpAvailability = null,
     ) {
-        parent::__construct($oauthService, $validator, $shopContextService, $rateLimitService, $auditRepository);
+        parent::__construct(
+            $oauthService,
+            $validator,
+            $shopContextService,
+            $rateLimitService,
+            $auditRepository,
+            $mcpAvailability
+        );
     }
 
     protected function render($view, array $parameters = [], $response = null): Response

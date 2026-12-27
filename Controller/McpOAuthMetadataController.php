@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Controller;
 
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -45,8 +46,10 @@ class McpOAuthMetadataController
      */
     private const DOCUMENTATION_URL = 'https://github.com/routeflags/ec-cube-ai-chat-assistant42';
 
-    public function __construct(private ShopContextService $shopContextService)
-    {
+    public function __construct(
+        private ShopContextService $shopContextService,
+        private ?McpAvailability $mcpAvailability = null,
+    ) {
     }
 
     /**
@@ -54,6 +57,10 @@ class McpOAuthMetadataController
      */
     public function protectedResource(): JsonResponse
     {
+        if (!$this->isMcpEnabled()) {
+            return $this->disabledResponse();
+        }
+
         $baseUrl = $this->baseUrl();
 
         return $this->json([
@@ -72,6 +79,10 @@ class McpOAuthMetadataController
      */
     public function authorizationServer(): JsonResponse
     {
+        if (!$this->isMcpEnabled()) {
+            return $this->disabledResponse();
+        }
+
         $baseUrl = $this->baseUrl();
         $oauthBase = $baseUrl . '/ai-chat-assistant/oauth';
 
@@ -114,5 +125,27 @@ class McpOAuthMetadataController
     private function baseUrl(): string
     {
         return $this->shopContextService->getBaseUrl();
+    }
+
+    private function isMcpEnabled(): bool
+    {
+        return $this->mcpAvailability === null || $this->mcpAvailability->isEnabled();
+    }
+
+    /**
+     * MCP の公開を停止しているときの応答（404）。メタデータも広告しない。
+     */
+    private function disabledResponse(): JsonResponse
+    {
+        $response = new JsonResponse(
+            ['error' => 'mcp_disabled', 'message' => 'MCP is disabled for this store.'],
+            404,
+            [],
+            false
+        );
+        $response->headers->set('Content-Type', 'application/json; charset=utf-8');
+        $response->headers->addCacheControlDirective('no-store', true);
+
+        return $response;
     }
 }

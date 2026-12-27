@@ -51,6 +51,9 @@ final class OrderToolMessages
     /** 規格または商品が非公開。 */
     public const ITEM_NOT_ON_SALE = 'Product "%s" is not on sale.';
 
+    /** 除外カテゴリ・ダウンロード商品など、注文対象外の商品。 */
+    public const ITEM_NOT_ORDERABLE = 'Product "%s" is not available for ordering through this assistant.';
+
     /** 在庫不足。 */
     public const ITEM_OUT_OF_STOCK = 'Not enough stock for "%s". Available: %d.';
 

@@ -32,7 +32,10 @@ class McpOAuthScopesTest extends TestCase
         $this->assertSame(McpOAuthScopes::ORDERS_READ, $described[0]['scope']);
         $this->assertSame('注文履歴の参照', $described[0]['label']);
         $this->assertNotSame('', $described[0]['description']);
-        $this->assertSame('カート・注文の操作', $described[1]['label']);
+        $this->assertSame('注文の下見・確定', $described[1]['label']);
+        $this->assertStringContainsString('下見', $described[1]['description']);
+        $this->assertStringContainsString('確定', $described[1]['description']);
+        $this->assertStringNotContainsString('カート', $described[1]['description'], 'add_to_cart は出さない');
     }
 
     public function testDescribeFallsBackToScopeNameForUnknownScope(): void

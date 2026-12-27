@@ -54,7 +54,7 @@ class MigrationDialectTest extends TestCase
 
     public function testAllMigrationsAreFound(): void
     {
-        $this->assertCount(18, $this->migrationSources());
+        $this->assertCount(21, $this->migrationSources());
     }
 
     public function testEveryMigrationBuildsDdlThroughPlatformDdl(): void
@@ -151,11 +151,19 @@ class MigrationDialectTest extends TestCase
         $draft = (string) file_get_contents($root . '/Entity/OrderDraft.php');
         $item = (string) file_get_contents($root . '/Entity/OrderDraftItem.php');
         $migration = (string) file_get_contents($root . '/DoctrineMigrations/Version20261205000000.php');
+        $attributionMigration = (string) file_get_contents($root . '/DoctrineMigrations/Version20261227000001.php');
 
         foreach (['uniq_order_draft_token', 'idx_order_draft_customer'] as $name) {
             $this->assertStringContainsString($name, $migration);
             $this->assertStringContainsString($name, $draft, "Entity/OrderDraft.php に {$name} が無い");
         }
+
+        $this->assertStringContainsString('idx_order_draft_order_no', $attributionMigration);
+        $this->assertStringContainsString(
+            'idx_order_draft_order_no',
+            $draft,
+            'Entity/OrderDraft.php に idx_order_draft_order_no が無い'
+        );
 
         $this->assertStringContainsString('idx_order_draft_item_draft', $migration);
         $this->assertStringContainsString(

@@ -71,6 +71,19 @@ file_put_contents($f, (string) preg_replace(
     1
 ));
 
+// 3b. ChatGPT 提出パッケージとツールカタログの version（存在する場合）
+foreach (['openai-plugin/plugin.json', 'openai-plugin/tool-catalog.json'] as $f) {
+    if (!is_file($f)) {
+        continue;
+    }
+    file_put_contents($f, (string) preg_replace(
+        '/("version":\s*")[^"]+"/',
+        '${1}' . $new . '"',
+        (string) file_get_contents($f),
+        1
+    ));
+}
+
 // 4. CHANGELOG（先頭に空エントリ。内容は手で追記する）
 $f = 'Documents/CHANGELOG.md';
 $c = (string) file_get_contents($f);

@@ -2,7 +2,7 @@
 
 注文系ツール（会員固有の読み書き）を追加するための認可基盤。ChatGPT / Claude は「独自 API キー」を送れないため、会員の識別は OAuth 2.1 でしか実現できない。
 
-- 前提: [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md) 第 7 章、[接続手順](CHATGPT_CONNECT.md)
+- 前提: [ChatGPT プラグイン登録計画](CHATGPT_PLUGIN_PLAN.md)（ディレクトリ登録と要件）、[注文ツール設計](ORDER_TOOLS_DESIGN.md)、[接続手順](CHATGPT_CONNECT.md)
 - ステータス: **認可サーバー一式と注文系ツール（読み取り 2 + 書き込み 2）を実装済み**。`/authorize`（GET/POST）・同意画面・会員ログイン誘導・`/token`・`/revoke`・`/register`（DCR）・CIMD・メタデータ 2 本・`/mcp` の Bearer 受理・管理画面の接続一覧と解除まで入っている。残りは実機 ChatGPT での接続確認。
 - 検証: Unit 634 / Integration 44 / Matrix 45（3 DB）/ `make verify` 6/6（PHPCS 0）。**EC-CUBE 4.2 実機（Docker）でログイン誘導→同意→コード→トークン→`/mcp` 呼び出しをブラウザと curl で通しで確認済み**（詳細は 12 章）。実機 ChatGPT コネクタからの接続だけは未実施。
 
@@ -132,7 +132,7 @@ CREATE TABLE plg_ai_chat_assistant_mcp_oauth (
 
 | ツール | 認可 | スコープ |
 | --- | --- | --- |
-| 商品カタログ 7 ツール（`search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`） | 認証必須（`/mcp` 全体。#23）。OAuth トークンでは `catalog.read` を要求 | `catalog.read`（`_meta.securitySchemes` は従来の宣言のまま） |
+| 商品カタログ 7 ツール（`search_products` / `get_product_detail` / `get_stock` / `get_categories` / `get_category_products` / `get_tags` / `search_by_tag`） | 認証必須（`/mcp` 全体。#23）。OAuth トークンでは `catalog.read` を要求 | `catalog.read`（`_meta.securitySchemes` も `oauth2` + `catalog.read`。#41） |
 | `get_order_history` / `get_order_detail` | OAuth | `orders.read` |
 | `prepare_order` / `place_order` | OAuth | `orders.write` |
 
@@ -372,7 +372,7 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 | `resource` をフロー全体で引き回し、トークンに束縛 | 実装済み。要求値と自店 `/mcp` の一致を要求し、発行後に照合 | トークンは不透明文字列なので `aud` クレームは持たない。代わりに DB の `resource` 列で照合する |
 | PKCE `S256` 必須 | 実装済み（`plain` は発行時点で拒否） | |
 | クライアント識別（CIMD の `client_id`） | `https://chatgpt.com/oauth/client.json` を既定に登録 | OpenAI の changelog（2026-08-21）と認証ドキュメントの記載と一致 |
-| ツール単位の `securitySchemes` | 実装済み（商品系は `noauth`、注文系は `oauth2` + scope） | サーバー既定値に依存しない |
+| ツール単位の `securitySchemes` | 実装済み（商品 7 は `oauth2` + `catalog.read`、注文読み取り 2 は `oauth2` + `orders.read`、注文書き込み 2 は `oauth2` + `orders.write`） | サーバー既定値に依存しない（#41 で商品系も実挙動に合わせた） |
 | ツール単位の認可エラー（`_meta["mcp/www_authenticate"]`） | **未対応**。認証は接続時（401）に済ませ、scope 不足は HTTP 403 + `insufficient_scope` で返す | 同じ接続で scope を後から増やす導線（再同意）は ChatGPT 側で自動化されない可能性がある。注文系を有効化するときに要検討 |
 | プロフィールツール（`_meta["openai/profile"]`、複数アカウント） | **未対応**（任意） | 1 店舗 1 会員の接続が前提なら必須ではない。必要になったら `get_profile` を追加する |
 | mTLS / egress IP 制限 | 未使用（任意） | |
@@ -402,3 +402,75 @@ EC-CUBE 4.2（`Tests/Docker/dbs`）にプラグインを入れて実施した。
 
 - EC-CUBE の `OrderItem::isProduct()` は `order_item_type_id` を厳密比較する。SQLite などの型が緩い経路では明細が落ちうるため、明細の実データ確認は MySQL 上で `PurchaseFlow` から注文を作って行うこと（今回は未実施）。
 - `ChatApiController` のチャット経由では会員 ID を渡していないため、注文ツールは「OAuth が必要」を返す。チャットから注文履歴を扱うなら、チャット側でログイン会員を `execute()` に渡す設計変更が要る。
+
+
+---
+
+## 15. 商品・カテゴリの除外（#41・G11）
+
+OpenAI のプラグインガイドライン 5.1 / 5.2（物理商品のみ・禁止品目）に対応するため、管理画面の「外部AI接続（MCP）」に次の設定を追加した。
+
+| 設定 | 保存先 | 振る舞い |
+| --- | --- | --- |
+| 除外カテゴリ（複数選択・任意） | `Config::mcp_excluded_category_ids`（カンマ区切りの ID） | 選んだカテゴリ（子孫カテゴリを含む）に属する商品を、カタログ 7 ツールと注文 2 ツールの結果から除外する |
+| ダウンロード商品を注文対象外（既定: 有効） | `Config::mcp_exclude_download_products`（1 = 除外、0 = 許可） | EC-CUBE の販売種別（`mtb_sale_type`）名に「ダウンロード」または「download」を含む商品を、`prepare_order` / `place_order` の対象から除外する（カタログの閲覧は許可） |
+
+- 判定は `Service/ProductExclusionPolicy` に集約する。カタログは SQL で除外し、注文は `OrderCatalogService`（`prepare_order` / `place_order` の両方が通る）が拒否する。
+- カテゴリ階層は `dtb_category.parent_category_id` をたどって子孫を展開する。
+- ダウンロード商品は EC-CUBE 4 が販売種別（マスターデータ管理の `mtb_sale_type`）で通常商品と分ける運用に合わせ、販売種別名で判定する。ダウンロード商品の注文除外は既定で有効。
+- 除外に失敗した場合も内部情報を返さず、注文は `Product "%s" is not available for ordering through this assistant.` を返す。
+- 3 DB（SQLite / MySQL / PostgreSQL）のマイグレーションは `DoctrineMigrations/Version20261227000000.php`（`PlatformDdlTrait` 経由）。
+
+---
+
+## 16. 注文の紐付けと経路（channel）
+
+MCP 経由の注文を集計できるよう、注文確定時のドラフトに受注の注文番号と経路を記録する。
+
+| 列 | 値 | 記録タイミング |
+| --- | --- | --- |
+| `order_no` | 作成した受注の `dtb_order.order_no` | `place_order` 成功時の `OrderDraftRepository::markPlaced()` |
+| `channel` | `mcp_direct`（MCP 直接接続）/ `mcp_gateway`（ゲートウェイ経由） | 同上 |
+
+- 追加マイグレーションは `DoctrineMigrations/Version20261227000001.php`（`order_no VARCHAR(255)`・`channel VARCHAR(16)`・`idx_order_draft_order_no`）。
+- 経路は `/mcp` のリクエストヘッダ `X-Ec-Cube-Client` で判定する。値が `gateway` なら `mcp_gateway`、未指定・未知の値なら `mcp_direct`（`Controller/McpHttpController::CLIENT_HEADER`）。ゲートウェイは店舗への `/mcp` 呼び出しすべてにこのヘッダを付ける（ゲートウェイ実装計画 §2 D14）。
+- 認可の条件ではないため、ヘッダの有無でリクエストを拒否しない。
+- 管理画面のレポート（`Controller/Admin/ReportController`）が `OrderDraftRepository::fetchOrderStats()` で受注と結合し、経路別の件数・売上合計（税込）・キャンセル件数を集計する。売上は確定時の提示額（`plg_ai_chat_assistant_order_draft.total`）、キャンセルは `OrderStatus::CANCEL` で判定する。
+
+---
+
+## 17. MCP の公開設定と規約確認
+
+店舗が MCP を公開するかどうか（`mcp_enabled`）と、ChatGPT プラグインのガイドラインを確認したか（`mcp_terms_acknowledged`）を `plg_ai_chat_assistant_config` に持つ。
+
+| 列 | 型・既定 | 意味 |
+| --- | --- | --- |
+| `mcp_enabled` | `SMALLINT DEFAULT 1 NOT NULL` | 0 のとき MCP の入口をすべて 404 にする（既定は 1 = 有効で従来と同じ） |
+| `mcp_terms_acknowledged` | `SMALLINT DEFAULT 0 NOT NULL` | 1 のとき取扱商品の条件を確認済み（既定は 0 = 未確認） |
+
+- 追加マイグレーションは `DoctrineMigrations/Version20261227000002.php`（`PlatformDdlTrait` 経由）。
+- 判定は `Service/McpAvailability` に集約する。`isEnabled()` は設定行が無い・DBが読めない・未注入のときに **true**（従来の動作を変えない）、`isTermsAcknowledged()` は同じ状況で **false**（未確認側に倒す）。
+- 管理画面の「外部 AI 接続（MCP）を有効にする」「当店の取扱商品が上記の条件を満たしていることを確認しました」はチェックボックスで、`DashboardController` が**チェックの有無だけ**で 1/0 を保存する（未送信を「維持」とは解釈しない）。
+
+### 17.1 `mcp_enabled = 0` のゲート（全入口 404 `mcp_disabled`）
+
+停止中は、入口ごとに次の応答を返す。HTTP のステータスは **404** にし、機械向けのコード `mcp_disabled` を含める。認証・認可より先に判定するので、正しいトークンを持っていても通らない。
+
+| 入口 | コントローラ | 停止中の応答 |
+| --- | --- | --- |
+| `GET /.well-known/mcp.json`・`/mcp`（POST/GET/OPTIONS） | `McpHttpController` | 404 `{"error":"mcp_disabled","message":"MCP is disabled for this store."}`（no-store） |
+| `GET /.well-known/oauth-protected-resource`（パス挿入形も）・`GET /.well-known/oauth-authorization-server` | `McpOAuthMetadataController` | 同上 |
+| `POST /ai-chat-assistant/oauth/register` | `McpOAuthRegisterController` | 404 `{"error":"mcp_disabled","error_description":"..."}`（no-store。登録もしない） |
+| `POST /ai-chat-assistant/oauth/token`・`/oauth/revoke` | `McpOAuthController` | 同上（認可コードは消費しない） |
+| `GET /ai-chat-assistant/oauth/authorize`・`POST`（同意） | `McpOAuthAuthorizeController` | 404 で `oauth_error.twig`（`error: mcp_disabled`、メッセージ「この店舗では外部 AI 接続（MCP）が停止されています。」）。ログイン誘導もしない |
+
+- メタデータを返したままにすると、クライアントは認可サーバーを見つけて認可フローに入ってしまう。停止の意思表示は各入口の 404 で行う（Discovery を含め何も広告しない）。
+- 停止と再開でトークン・同意の記録は削除しない（停止中は使えないだけ）。
+- `OPTIONS`（CORS preflight）も同じく 404 にする。ブラウザからの直呼びも止まる。
+
+### 17.2 `mcp_terms_acknowledged` と Discovery の `termsAcknowledged`
+
+- `GET /.well-known/mcp.json` のトップレベルに `termsAcknowledged`（bool）を追加した（`McpHttpService::buildWellKnownPayload()`、`McpAvailability::isTermsAcknowledged()` を読む）。
+- **ゲートウェイの掲載条件**であり、`/mcp` の認証・認可の条件ではない。未確認の店舗でも自分で ChatGPT に接続して使うことはできる。
+- ゲートウェイはテナント登録時に `termsAcknowledged: true` と `mcp_enabled`（入口が 404 でないこと）を確認し、満たさない店舗は掲載対象外にする（[GATEWAY_IMPLEMENTATION_PLAN.md](GATEWAY_IMPLEMENTATION_PLAN.md) §5 A・D）。
+- 関連する商品側の制限は §15（除外カテゴリ・ダウンロード商品の注文除外）。

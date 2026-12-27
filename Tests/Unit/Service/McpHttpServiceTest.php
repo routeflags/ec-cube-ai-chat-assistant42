@@ -19,7 +19,10 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Query\FilterCollection;
 use PHPUnit\Framework\TestCase;
 use Eccube\Repository\OrderRepository;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
 use Plugin\AiChatAssistant42\Service\McpOAuthScopes;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
@@ -142,12 +145,11 @@ class McpHttpServiceTest extends TestCase
     /**
      * ツール単位の認可宣言。
      *
-     * 商品カタログは無認証（noauth）、会員本人の注文を読む 2 ツールは oauth2 +
-     * orders.read、注文を書く 2 ツールは oauth2 + orders.write を宣言する。
-     * クライアントはこの値を見て接続（OAuth）を促すため、ここが noauth に戻ると
-     * 注文ツールが正しく表示されない。
+     * 商品カタログ 7 ツールは oauth2 + catalog.read、会員本人の注文を読む 2 ツールは
+     * oauth2 + orders.read、注文を書く 2 ツールは oauth2 + orders.write を宣言する。
+     * `/mcp` は全リクエストで認証必須なので、商品カタログも oauth2 を宣言する。
      */
-    public function testOrderToolsDeclareOAuthAndCatalogStaysNoauth(): void
+    public function testEveryToolDeclaresOAuthScope(): void
     {
         $service = $this->createService(ProductToolDefinition::all());
 
@@ -164,9 +166,11 @@ class McpHttpServiceTest extends TestCase
             $this->assertSame([['type' => 'oauth2', 'scopes' => [McpOAuthScopes::ORDERS_WRITE]]], $schemes[$name], $name);
         }
 
-        foreach (['search_products', 'get_tags', 'search_by_tag'] as $name) {
-            $this->assertSame([['type' => 'noauth']], $schemes[$name], $name . ' は公開データのまま');
+        foreach (['search_products', 'get_product_detail', 'get_stock', 'get_categories', 'get_category_products', 'get_tags', 'search_by_tag'] as $name) {
+            $this->assertSame([['type' => 'oauth2', 'scopes' => [McpOAuthScopes::CATALOG_READ]]], $schemes[$name], $name . ' は catalog.read を宣言する');
         }
+
+        $this->assertCount(11, $schemes);
     }
 
     /**
@@ -449,5 +453,57 @@ class McpHttpServiceTest extends TestCase
         $this->assertTrue($response['result']['isError'], '注文は 1 件も返さない');
         $payload = json_decode($response['result']['content'][0]['text'], true);
         $this->assertArrayHasKey('error', $payload);
+    }
+
+    /**
+     * 注文の経路（ゲートウェイ経由か直接接続か）が実行層へ渡る。
+     */
+    public function testOrderChannelReachesToolExecutor(): void
+    {
+        $repository = $this->createMock(ProductRepository::class);
+        $executor = $this->createMock(ProductToolExecutor::class);
+        $executor->expects(self::once())
+            ->method('execute')
+            ->with('place_order', ['token' => 'token-value'], 42, 'mcp_gateway')
+            ->willReturn(['placed' => true]);
+
+        $service = new McpHttpService($repository, null, null, $executor);
+        $response = $service->handleToolsCall(
+            ['params' => ['name' => 'place_order', 'arguments' => ['token' => 'token-value']]],
+            1,
+            null,
+            42,
+            'mcp_gateway'
+        );
+
+        $this->assertArrayNotHasKey('isError', $response['result']);
+    }
+
+    public function testWellKnownReportsTermsAcknowledgement(): void
+    {
+        $acknowledged = $this->availability(true, true);
+        $service = new McpHttpService($this->productRepository, null, null, null, $acknowledged);
+        $this->assertTrue($service->buildWellKnownPayload('https://example.test')['termsAcknowledged']);
+
+        $notAcknowledged = $this->availability(true, false);
+        $service = new McpHttpService($this->productRepository, null, null, null, $notAcknowledged);
+        $this->assertFalse($service->buildWellKnownPayload('https://example.test')['termsAcknowledged']);
+
+        $service = new McpHttpService($this->productRepository);
+        $this->assertFalse(
+            $service->buildWellKnownPayload('https://example.test')['termsAcknowledged'],
+            '未注入なら未確認として返す'
+        );
+    }
+
+    private function availability(bool $enabled, bool $termsAcknowledged): McpAvailability
+    {
+        $config = (new Config())
+            ->setMcpEnabled($enabled ? 1 : 0)
+            ->setMcpTermsAcknowledged($termsAcknowledged ? 1 : 0);
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository->method('get')->willReturn($config);
+
+        return new McpAvailability($repository);
     }
 }

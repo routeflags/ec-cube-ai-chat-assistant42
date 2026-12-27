@@ -15,10 +15,12 @@ declare(strict_types=1);
 
 namespace Plugin\AiChatAssistant42\Controller;
 
+use Plugin\AiChatAssistant42\Entity\OrderDraft;
 use Plugin\AiChatAssistant42\Repository\McpAuditRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\McpAccessPolicy;
 use Plugin\AiChatAssistant42\Service\McpAuthenticationResult;
+use Plugin\AiChatAssistant42\Service\McpAvailability;
 use Plugin\AiChatAssistant42\Service\McpHttpService;
 use Plugin\AiChatAssistant42\Service\McpToolScopeMap;
 use Plugin\AiChatAssistant42\Service\RateLimitExceededException;
@@ -51,6 +53,19 @@ class McpHttpController
      */
     public const ATTR_OAUTH_CUSTOMER_ID = 'mcp_oauth_customer_id';
 
+    /**
+     * 呼び出し元ゲートウェイが付けるヘッダ（値 `gateway`）。
+     *
+     * ゲートウェイ（ChatGPT プラグイン）から店舗の `/mcp` を呼ぶときだけ
+     * `X-Ec-Cube-Client: gateway` を付ける。注文の経路（`mcp_gateway` /
+     * `mcp_direct`）の判定に使う分析用の値で、認可の条件ではない。
+     * 既存の `/mcp` クライアントは何も付けなければ従来どおり直接接続として記録される。
+     */
+    public const CLIENT_HEADER = 'X-Ec-Cube-Client';
+
+    /** ゲートウェイを表す `X-Ec-Cube-Client` の値。 */
+    public const CLIENT_HEADER_GATEWAY = 'gateway';
+
     /** JSON-RPC の scope 不足エラーコード */
     private const ERROR_INSUFFICIENT_SCOPE = -32003;
 
@@ -62,16 +77,21 @@ class McpHttpController
         private ?McpAccessPolicy $accessPolicy = null,
         private ?McpAuditRepository $auditRepository = null,
         private ?LoggerInterface $logger = null,
+        private ?McpAvailability $mcpAvailability = null,
     ) {
     }
 
     /**
      * GET /.well-known/mcp.json — Discovery カタログ。
      *
-     * ツール一覧の正本は ProductToolDefinition（現行 9 件 = 商品カタログ 7 + 注文 2）。
+     * ツール一覧の正本は ProductToolDefinition（11 ツール）。
      */
     public function wellKnown(Request $request): JsonResponse
     {
+        if (!$this->isMcpEnabled()) {
+            return $this->disabledResponse();
+        }
+
         // trusted_proxies が正しく設定されている前提で getClientIp() は X-Forwarded-For を信頼する。
         // 未設定時は全ユーザが同一バケット (127.0.0.1) を共有し誤爆するため framework.yaml で設定すること。
         $ip = $request->getClientIp() ?? 'unknown';
@@ -111,6 +131,10 @@ class McpHttpController
      */
     public function handle(Request $request): Response
     {
+        if (!$this->isMcpEnabled()) {
+            return $this->disabledResponse();
+        }
+
         // CORS preflight
         if ($request->getMethod() === 'OPTIONS') {
             return $this->optionsResponse($this->corsOrigin($request));
@@ -250,7 +274,13 @@ class McpHttpController
                         : null
                 ),
                 'tools/list' => $this->mcpHttpService->handleToolsList($id),
-                'tools/call' => $this->mcpHttpService->handleToolsCall($data, $id, $ip, $customerId),
+                'tools/call' => $this->mcpHttpService->handleToolsCall(
+                    $data,
+                    $id,
+                    $ip,
+                    $customerId,
+                    $this->orderChannel($request)
+                ),
                 null => $this->mcpHttpService->writeErrorResponse($id, -32600, 'Invalid Request: method is required'),
                 default => $this->mcpHttpService->writeErrorResponse($id, -32601, "Method not found: {$method}"),
             };
@@ -259,6 +289,48 @@ class McpHttpController
         }
 
         return $this->jsonResponseWithCors($result, 200, $origin);
+    }
+
+    /**
+     * MCP を公開しているか（設定未注入時は有効として扱う）。
+     */
+    private function isMcpEnabled(): bool
+    {
+        return $this->mcpAvailability === null || $this->mcpAvailability->isEnabled();
+    }
+
+    /**
+     * MCP の公開を停止しているときの応答（404）。
+     *
+     * Discovery でも停止中を明示できるよう、機械向けのコードと文言を返す。
+     */
+    private function disabledResponse(): JsonResponse
+    {
+        $response = new JsonResponse(
+            ['error' => 'mcp_disabled', 'message' => 'MCP is disabled for this store.'],
+            404,
+            [],
+            false
+        );
+        $response->headers->set('Content-Type', 'application/json; charset=utf-8');
+        $response->headers->addCacheControlDirective('no-store', true);
+
+        return $response;
+    }
+
+    /**
+     * 注文の経路を `X-Ec-Cube-Client` ヘッダから決める。
+     *
+     * `gateway` のときだけ `mcp_gateway`、それ以外（未指定・未知の値）は
+     * `mcp_direct`。認可の判定ではないため、ヘッダの有無で拒否はしない。
+     */
+    private function orderChannel(Request $request): string
+    {
+        $client = strtolower(trim((string) $request->headers->get(self::CLIENT_HEADER, '')));
+
+        return $client === self::CLIENT_HEADER_GATEWAY
+            ? OrderDraft::CHANNEL_MCP_GATEWAY
+            : OrderDraft::CHANNEL_MCP_DIRECT;
     }
 
     private function jsonResponseWithCors(array $data, int $status, ?string $origin = null): JsonResponse
