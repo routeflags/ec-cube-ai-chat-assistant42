@@ -6,10 +6,10 @@ ChatGPT / Codex のプラグインディレクトリに固定 HTTPS URL で登�
 - 親計画: [CHATGPT_PLUGIN_PLAN.md](CHATGPT_PLUGIN_PLAN.md) §4.2〜4.4（G の設計方針・実装上の問題点）
 - プラグイン側の更新 issue: <https://github.com/routeflags/ec-cube-ai-chat-assistant42/issues/41>
 - 対象: ゲートウェイ（別リポジトリ・別デプロイの新規サービス）
-- 前提: 店舗側プラグイン 1.4.1 の MCP / OAuth 実装をそのまま利用する（プラグインの変更は別 issue）。最初のテナント候補 `https://www.thch-vape.shop` は現在プラグイン 1.1.2 のため、テナント接続前に 1.4.1 以降へ更新する必要がある（§14）
+- 前提: 店舗側プラグイン 1.5.0 の MCP / OAuth 実装をそのまま利用する（プラグインの変更は別 issue。1.5.0 で 11 ツール化・`orders.write`・商品除外・`mcp_enabled`・`termsAcknowledged`・注文の `order_no` / `channel` 記録が入った）。最初のテナント候補 `https://www.thch-vape.shop` は現在プラグイン 1.1.2 のため、テナント接続前に 1.5.0 以降へ更新する必要がある（§14）
 - 配置: **ゲートウェイは店舗サイト（`www.thch-vape.shop`、85.131.197.31）とは別のサーバーに置く**。`rakuichi-rakumon.jp` のサーバー（153.126.189.79、agent-bank の Docker Compose + Caddy + Ansible 構成、§14.4）に同居する
 - 本番 origin（決定）: **`https://chatgpt.rakuichi-rakumon.jp`**（上記サーバーの Caddy でリバースプロキシ、§14.4）。公開後に origin 変更不可のため、`GATEWAY_BASE_URL` はこの値に固定する
-- 非ゴール（初回）: 注文書き込み 2 ツール（`prepare_order` / `place_order`）の公開、MCP Apps UI、課金、Claude 対応、プラグイン側の改修、OpenAI への事前照会（オーナー判断により行わない）
+- 非ゴール（初回）: MCP Apps UI、課金、Claude 対応、OpenAI への事前照会（オーナー判断により行わない）。注文書き込み 2 ツール（`prepare_order` / `place_order`）はカタログに含める（D6 / D7）
 
 ---
 
@@ -181,7 +181,7 @@ sequenceDiagram
 
 ## 6. ツールカタログ（11 ツール）
 
-プラグイン `Service/ProductToolDefinition.php`（1.4.1）の 11 ツールを正本とし、ゲートウェイ側に同じ JSON（`tool-catalog.json`、プラグインリポジトリの `openai-plugin/tool-catalog.json`）を同梱する。プラグインリポジトリとゲートウェイリポジトリの間は契約テストで一致を確認する。
+プラグイン `Service/ProductToolDefinition.php`（1.5.0）の 11 ツールを正本とし、ゲートウェイ側に同じ JSON（`tool-catalog.json`、プラグインリポジトリの `openai-plugin/tool-catalog.json`）を同梱する。プラグインリポジトリとゲートウェイリポジトリの間は契約テストで一致を確認する。
 
 | ツール | `_meta.securitySchemes` | 備考 |
 | --- | --- | --- |
@@ -238,7 +238,7 @@ sequenceDiagram
 | M3 テナント管理 | 所有確認（接続トークンで `tools/list`）、DCR/CIMD クライアント登録、テナント承認・停止、接続一覧・失効、暗号化保存、管理画面/CLI | 登録から active まで通る。停止で認可と `tools/call` が止まる |
 | M4 ツール転送 | `tools/call` の店舗転送、スコープ検査、店舗トークンのリフレッシュ、エラー変換、タイムアウト、監査ログ | モック店舗で商品・注文履歴ツールが動く。禁止ツールが拒否される。トークンがログに出ない |
 | M5 堅牢化 | SSRF 対策、レート制限・クォータ、入力上限、ヘッダ、CORS、クリーンアップ、監視・バックアップ・鍵ローテーション | 攻撃テスト（SSRF 行列、過大入力、レート制限）が通る。監視・アラートが設定済み |
-| M6 E2E | 実際の EC-CUBE デモ店舗（プラグイン 1.4.1+）で、実機 ChatGPT から接続 → 同意 → `tools/list` → 11 ツール実行（下見と注文の確定を含む）。OpenAI の提出用 `mcp.json` の値（`url` / `authorizationUrl` / `tokenUrl` / `registrationUrl`）を確定 | 実機 ChatGPT で 11 ツールが動作。`/.well-known/openai-apps-challenge` と OAuth メタデータが公開 URL で取得できる。Scan Tools 相当の確認が通る |
+| M6 E2E | 実際の EC-CUBE デモ店舗（プラグイン 1.5.0+）で、実機 ChatGPT から接続 → 同意 → `tools/list` → 11 ツール実行（下見と注文の確定を含む）。OpenAI の提出用 `mcp.json` の値（`url` / `authorizationUrl` / `tokenUrl` / `registrationUrl`）を確定 | 実機 ChatGPT で 11 ツールが動作。`/.well-known/openai-apps-challenge` と OAuth メタデータが公開 URL で取得できる。Scan Tools 相当の確認が通る |
 
 ---
 
@@ -248,16 +248,98 @@ sequenceDiagram
 | --- | --- |
 | Unit | PKCE/verifier、トークン生成・ハッシュ、スコープ表、URL 正規化・SSRF 判定、DCR 入力検証、暗号化、レート制限 |
 | Integration | モック店舗（OAuth + MCP）で認可コードフロー、リフレッシュ回転、再利用検出、失効、店舗エラー・タイムアウト、テナント停止、監査ログの内容（秘密値なし） |
-| Contract | ゲートウェイの `tool-catalog.json` とプラグイン `ProductToolDefinition` の 11 ツール（name/title/description/inputSchema/annotations）が一致 |
+| Contract | ゲートウェイの埋め込み `tool-catalog.json` とプラグイン 1.5.0 の `openai-plugin/tool-catalog.json` が完全一致（11 ツールの name / title / description / inputSchema / annotations / `_meta.securitySchemes` とサーバー `instructions`）。プラグイン側は `php bin/export-tool-catalog.php --check` でも固定 |
 | Security | SSRF 行列（`127.0.0.1`, `10.x`, `172.16.x`, `192.168.x`, `169.254.169.254`, `100.64.x`, `::1`, `fc00::`, `::ffff:127.0.0.1`）、リダイレクト拒否、DNS リバインディング、過大ボディ、XSS/CSRF、レート制限、ログ検査（トークン非出現） |
 | E2E | 実 EC-CUBE デモ店舗 + 実機 ChatGPT（開発者モード）。11 ツールの実行、注文履歴（OAuth）、注文の下見と確定（OAuth `orders.write`）、未認証 401 → OAuth 誘導 |
 | Load | `/mcp` と `/oauth/token` の同時負荷、レート制限の原子性、p95 目標（`tools/list` < 200ms、`tools/call` は店舗応答込みで 2s 以下を目安） |
+
+### 10.1 検証の 3 層
+
+ゲートウェイは **①モック店舗での単体 → ②実 EC-CUBE 1.5.0 との結合 → ③公開 URL + 実機 ChatGPT** の 3 層で検証し、§9 の M0〜M6 の完了条件ごとに証跡を残す。
+
+#### 検証前の前提（プラグイン 1.5.0）
+
+- 検証用 EC-CUBE は **プラグイン 1.5.0 以降**。`termsAcknowledged`（Discovery）、`mcp_enabled`（MCP の公開設定）、注文ドラフトの `order_no` / `channel` は 1.5.0 で入った。1.4.x の店舗は `termsAcknowledged` が Discovery に無く、掲載対象外になる
+- ゲートウェイの埋め込みカタログを 1.5.0 の 11 ツール（`prepare_order` / `place_order` を含む）に更新し、スコープ型に `orders.write` を加える（1.4.1 の 9 ツールのままでは契約テストと注文ツールで落ちる）
+- 店舗への `/mcp` 呼び出しには `X-Ec-Cube-Client: gateway` を付ける（店舗レポートの経路が `mcp_gateway` になる。無いと `mcp_direct`）
+- `place_order` が成功したときだけ、応答にある `order_no` を `audit_logs.order_no` に記録する
+- テナント登録と定期再確認では Discovery の `termsAcknowledged: true` を必須にし、店舗の 404 `mcp_disabled` は `suspended` として扱う
+
+検証用店舗の準備: [LOCAL_VERIFICATION.md](LOCAL_VERIFICATION.md) の検証ショップ（公開 HTTPS は [CHATGPT_CONNECT.md](CHATGPT_CONNECT.md) §7 のトンネル）。`.env` に `TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR`・`AI_CHAT_BASE_URL=https://<公開URL>`・`framework.trusted_hosts` を設定し、管理画面「外部AI接続（MCP）」で MCP 有効（既定 1）・「取扱商品の確認」にチェック・注文確定に使う支払方法・除外カテゴリ／ダウンロード商品除外・接続トークンを設定する。会員（既存注文あり）、商品・在庫、除外対象の商品を用意する。
+
+#### 層 1: ゲートウェイ単体（モック店舗、CI）
+
+`go test -race ./...` / `go vet ./...` / `gofmt -l .` / `govulncheck ./...` に加え、モック店舗（OAuth + MCP の HTTP テストサーバー）で M2〜M5 の異常系まで通す。
+
+| フェーズ | 確認内容 |
+| --- | --- |
+| M0 | `/healthz` 200（DB 接続込み）、TLS・Caddy、DB マイグレーション |
+| M1 | メタデータ 2 本の JSON 項目、challenge、`GET /mcp` 405、`OPTIONS /mcp` 204（CORS は許可 Origin のみ）、未認証 `POST /mcp` 401 + `WWW-Authenticate: Bearer resource_metadata="<BASE>/.well-known/oauth-protected-resource/mcp"`、`Content-Type: application/octet-stream` 受理、バッチ拒否、256 KiB 超 413、`tools/list` が契約カタログと一致 |
+| M2 | DCR の入力検証（http リダイレクト拒否・件数・長さ・フラグメント）とレート制限 10 回/時/IP、`/oauth/authorize` の検証、認可コード 60 秒・単回使用、PKCE S256、`resource` 束縛、`iss`、リフレッシュ回転と再利用検出（接続全体の失効）、`/oauth/revoke`、店舗 401 時の 1 回だけのリフレッシュと `needs_reauth` |
+| M3 | 所有確認（接続トークンで `tools/list`、`serverInfo.name == "ec-mcp"`）、`termsAcknowledged: false` と 404 `mcp_disabled` の拒否、承認・停止、接続一覧と失効（店舗 `/oauth/revoke` 連鎖） |
+| M4 | スコープ検査（`catalog.read` で注文系・履歴が拒否）、カタログ外ツール拒否、タイムアウト 15 秒、リダイレクト不追従、応答 1 MiB 上限、店舗 4xx/5xx・JSON 不正の変換（内部情報を出さない）、`audit_logs.order_no`、監査ログにトークン・引数・本文・PII が無いこと |
+| M5 | SSRF 行列、DNS リバインディング、レート制限の原子性、入力上限、ヘッダ（`X-Content-Type-Options: nosniff`、トークン応答 `Cache-Control: no-store`・`Pragma: no-cache`）、同意画面の XSS/CSRF/CSP、クリーンアップ（認可一時データ 1 時間・期限切れトークン 30 日・監査ログ 90 日）、鍵ローテーション |
+
+#### 層 2: ゲートウェイ + 実 EC-CUBE 1.5.0 の結合（ステージング/ローカル）
+
+公開 URL（本番と同じ origin でも一時トンネルでも可。メタデータと `GATEWAY_BASE_URL` が一致していること）で行う。
+
+入口の確認:
+
+```bash
+BASE=https://chatgpt.rakuichi-rakumon.jp
+curl -si $BASE/healthz
+curl -s  $BASE/.well-known/oauth-protected-resource/mcp | jq   # resource / authorization_servers / scopes_supported 3 つ
+curl -s  $BASE/.well-known/oauth-authorization-server | jq
+curl -si $BASE/.well-known/openai-apps-challenge                # 200 プレーンテキスト（未設定は 404）
+curl -si $BASE/mcp                                             # GET 405
+curl -si -X OPTIONS $BASE/mcp                                  # 204、CORS ヘッダなし（許可 Origin 設定時のみ）
+curl -si -X POST $BASE/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'  # 401 + WWW-Authenticate
+
+curl -s https://<demo-store>/.well-known/mcp.json | jq '{transport, termsAcknowledged, n: (.tools|length)}'
+# transport.url が公開 URL の /mcp、termsAcknowledged が true、tools が 11
+```
+
+結合シナリオ（ChatGPT の代わりに MCP Inspector または curl スクリプトで OAuth から流す）:
+
+1. ゲートウェイ管理画面でテナント登録（店舗 URL + 接続トークン + 規約同意）。所有確認が店舗 `/mcp` に `tools/list` を投げ、11 ツールで成功する。店舗 OAuth の DCR（または CIMD `client.json`）でクライアントが登録され、管理者承認で `active`
+2. DCR → `/oauth/authorize`（店舗 URL 入力）→ 店舗の会員ログイン → 店舗の同意画面（`orders.write` は「注文の下見・確定」）→ `/oauth/store/callback` → ゲートウェイ同意画面（店舗名・スコープ）→ `/oauth/token`。`Cache-Control: no-store`・`iss` 付き。`state` / `iss` / PKCE / `resource` の不一致とコード再利用は拒否され、再利用で接続が失効する
+3. 取得したアクセストークンで `/mcp`: `initialize`（プロトコル版交渉）、`ping`、`notifications/initialized` 202、`tools/list` が 11 ツールでカタログ一致
+4. 11 ツールを実店舗へ:
+   - カタログ 7 ツール: 除外カテゴリ（子孫含む）・ダウンロード商品が出ない
+   - 注文履歴 2 ツール: 本人の注文だけ。別会員・未ログインは拒否
+   - `prepare_order`: 見積りと使い切り token。注文はまだ作られない。50,000 円超は拒否
+   - `place_order`: EC-CUBE に受注が 1 件でき、在庫が減り、支払方法は管理画面で選んだもの。同じ token の 2 回目は失敗。支払方法未設定なら注文系は閉じる。`catalog.read` だけのトークンでは注文系・履歴が拒否される
+5. 注文の計測: 店舗 DB の `plg_ai_chat_assistant_order_draft` に `order_no` と `channel = 'mcp_gateway'`。管理画面レポートの「MCP 経由の注文（チャット経由の購入）」に件数・キャンセル・売上。EC-CUBE でキャンセルするとキャンセル件数が増える。ゲートウェイの `audit_logs` の `place_order` 成功行に `order_no`（引数・本文・トークンは無い）。店舗へ直接接続した注文が `mcp_direct` になることも確認
+6. 異常系:
+   - 店舗管理画面で MCP を停止 → 店舗の全入口が 404 `{"error":"mcp_disabled"}`、ゲートウェイは `tools/call` で内部情報を出さないエラー、定期再確認で `suspended`
+   - 規約確認を外す → Discovery の `termsAcknowledged: false`
+   - 店舗管理画面で OAuth 接続を失効 → リフレッシュ失敗で `needs_reauth`、401 + `WWW-Authenticate`
+   - ゲートウェイ管理画面で接続失効 → 店舗 `/oauth/revoke` まで呼ばれる
+   - テナント停止 → 新規認可と `tools/call` を拒否
+   - 店舗タイムアウト・5xx・巨大応答・リダイレクト → サニタイズされた `isError` / JSON-RPC エラー
+   - ログ・監査・例外にトークン・メール・商品名・注文本文が出ないことを grep
+
+#### 層 3: 公開 URL + 実機 ChatGPT（M6）
+
+1. 本番相当の HTTPS（`https://chatgpt.rakuichi-rakumon.jp`。M6 前は一時トンネルでも可）と、プラグイン 1.5.0 のデモ店舗を公開する
+2. `openai-plugin/mcp.json` を確定値に差し替える: `url = <BASE>/mcp`、`authorizationUrl = <BASE>/oauth/authorize`、`tokenUrl = <BASE>/oauth/token`、`registrationUrl = <BASE>/oauth/register`。カタログと `plugin.json` を 1.5.0 に合わせ `./bin/chatgpt-plugin-package.sh` で ZIP を作る
+3. ChatGPT 開発者モードのカスタムコネクター（サーバー URL `<BASE>/mcp`）で接続し、401 → OAuth 誘導 → 店舗 URL 入力 → 会員ログイン → 店舗同意 → ゲートウェイ同意 → 戻る、を通す
+4. `@` で呼び出して 11 ツールを実行: 商品検索（除外カテゴリ・ダウンロード商品が出ない）、注文履歴、`prepare_order` の下見 → 拒否して注文が作られないこと → 明示同意して `place_order` → EC-CUBE の受注・店舗レポート・ゲートウェイ監査を確認。50,000 円超、支払方法未設定、未ログイン、別会員の注文が見えないこと、MCP 停止・接続失効後の再認可導線も確認する
+5. 証跡（会話スクリーンショット、同意画面、受注、`order_no`、レポート、`audit_logs`、`/healthz`、challenge、公開 URL のメタデータ）を残す。OpenAI 提出の動作確認と審査の正例・負例の根拠にする
+
+### 10.2 完了の判定
+
+- **M0〜M5**: 層 1（自動テスト）と層 2（実店舗結合）が緑。SSRF 行列・トークン非漏洩・失効連鎖の証跡が残る
+- **M6**: 層 3 の実機 ChatGPT で 11 ツールが動き、`order_no` が店舗レポートとゲートウェイ監査の両方で追える。OpenAI の Scan Tools 相当と提出用 `mcp.json` の値が確定する
+- 運用: `docker stats` / `free -m` で `mem_limit` を実測確定、バックアップ・リストアと鍵ローテーションを一度実施、クリーンアップと監査保持（90 日）を確認する
 
 ---
 
 ## 11. プラグイン側との境界
 
-ゲートウェイが利用する既存のプラグイン機能（1.4.1）:
+ゲートウェイが利用する既存のプラグイン機能（1.5.0）:
 
 - `POST <store>/mcp`（JSON-RPC、Bearer、`tools/list` / `tools/call`、`Content-Type: application/octet-stream` 受理、ステートレス）
 - `GET <store>/.well-known/mcp.json`、`GET <store>/.well-known/oauth-protected-resource`、`GET <store>/.well-known/oauth-authorization-server`
@@ -314,16 +396,16 @@ sequenceDiagram
 | --- | --- | --- |
 | `/mcp` | `GET` 405 / `POST` 200（プラグイン 1.1.2 が応答。未認証でも `tools/list` が返る） | **衝突**。店舗プラグインの MCP エンドポイント。ゲートウェイの `/mcp` に使えない |
 | `/.well-known/mcp.json` | 200（プラグイン 1.1.2、ツール 12 個） | プラグインが使用 |
-| `/.well-known/oauth-protected-resource` / `.../mcp` | 現在 404（プラグイン 1.1.2 に OAuth が無い） | **プラグイン 1.4.1 に更新すると使用される**（`Resource/config/routes.yaml` に定義） |
-| `/.well-known/oauth-authorization-server` | 現在 404（同上） | **プラグイン 1.4.1 に更新すると使用される** |
+| `/.well-known/oauth-protected-resource` / `.../mcp` | 現在 404（プラグイン 1.1.2 に OAuth が無い） | **プラグイン 1.5.0 に更新すると使用される**（`Resource/config/routes.yaml` に定義） |
+| `/.well-known/oauth-authorization-server` | 現在 404（同上） | **プラグイン 1.5.0 に更新すると使用される** |
 | `/healthz` | 200 JSON（`{"status":"ok","checks":...}` を返す既存のヘルスチェック） | **衝突**。ゲートウェイのヘルスチェックに使えない |
 | `/oauth/authorize` `/oauth/token` `/oauth/revoke` `/oauth/register` `/oauth/client.json` `/oauth/store/callback` `/oauth/store/consent` | 404 | 現状は空き。ただし同一 origin では issuer 問題（下記）が残る |
 | `/.well-known/openai-apps-challenge` | 404 | 空き |
 
 ### 14.2 同一 origin に載せられない理由
 
-1. **`/mcp` が店舗プラグインのもの**（プラグイン 1.1.2 でも 1.4.1 でも）。ゲートウェイの MCP エンドポイントを同じ `/mcp` に置けない。
-2. **OAuth メタデータのパスがプラグイン 1.4.1 と重なる**。`/.well-known/oauth-authorization-server` と `/.well-known/oauth-protected-resource`（＋ `/mcp` 版）はプラグインの店舗 OAuth が使用する。同一 origin では issuer を共有できず、ChatGPT の認可サーバー発見（`/.well-known/oauth-authorization-server`）も店舗側の文書と区別できない。
+1. **`/mcp` が店舗プラグインのもの**（プラグイン 1.1.2 でも 1.5.0 でも）。ゲートウェイの MCP エンドポイントを同じ `/mcp` に置けない。
+2. **OAuth メタデータのパスがプラグイン 1.5.0 と重なる**。`/.well-known/oauth-authorization-server` と `/.well-known/oauth-protected-resource`（＋ `/mcp` 版）はプラグインの店舗 OAuth が使用する。同一 origin では issuer を共有できず、ChatGPT の認可サーバー発見（`/.well-known/oauth-authorization-server`）も店舗側の文書と区別できない。
 3. **`/healthz` が既存のヘルスチェックで使用中**。
 4. 既存サイトの nginx 設定・CSP（`default-src 'self'` 等）・Cookie（`eccube` セッション）とゲートウェイのセッションを混在させない方が安全。
 
@@ -331,12 +413,12 @@ sequenceDiagram
 
 - **ゲートウェイは店舗サイトと別 origin（別サーバー）に置く**（§2 D13）。本番 origin は `https://chatgpt.rakuichi-rakumon.jp` に決定済み（§14.4）。店舗サイトと同じ origin を使う案は下記の衝突で不可。
 - これにより `/mcp`・`/.well-known/*`・`/oauth/*`・`/healthz` の衝突はなくなる。同一 origin を許す実装はしない（`GATEWAY_BASE_URL` とテナントの store origin の一致を拒否する）。
-- 既存サイトのプラグインは **1.1.2** であり、ゲートウェイの前提（1.4.1 の OAuth 2.1・`/mcp` 認証必須・注文履歴 2 ツール・商品 7 ツールの `oauth2` 宣言）と一致しない。実測した差分:
+- 既存サイトのプラグインは **1.1.2** であり、ゲートウェイの前提（1.5.0 の OAuth 2.1・`/mcp` 認証必須・11 ツールと `orders.write`・商品 7 ツールの `oauth2` 宣言・`termsAcknowledged`・`mcp_enabled`）と一致しない。実測した差分:
   - `serverInfo.version = 1.1.2`、`protocolVersion = 2024-11-05`
   - ツール 12 個（商品 7 + `get_news` / `get_articles` / `search_information` / `search_help` / `get_help_detail`）。注文履歴 2 ツールは無い
   - `/ai-chat-assistant/oauth/authorize`・`/register` は 404（OAuth 未実装）
   - `POST /mcp` が未認証で 200（認証必須の現行仕様と異なる）
-- したがって、**既存サイトをテナントとして接続する前に、プラグインを 1.4.1 以降へ更新する**（OAuth・スコープ・認証必須・注文履歴ツールが入る）。ゲートウェイのカタログ 11 ツールと互換になるのは 1.4.1 以降。加えて、1.1.2 の未認証 `/mcp` はセキュリティ上も早急に更新が必要。
+- したがって、**既存サイトをテナントとして接続する前に、プラグインを 1.5.0 以降へ更新する**（OAuth・スコープ・認証必須・注文履歴ツール・注文書き込み 2 ツールに加え、1.5.0 で `mcp_enabled`・`termsAcknowledged`・商品除外・注文の `order_no` / `channel` 記録が入る）。ゲートウェイのカタログ 11 ツールと互換になるのは 1.5.0 以降。加えて、1.1.2 の未認証 `/mcp` はセキュリティ上も早急に更新が必要。
 - ゲートウェイの審査用デモ店舗を既存サイトにする場合は、この更新と、禁止品目・デジタル商品の除外（プラグイン側 issue #41）が完了していることを前提とする。
 
 ### 14.4 本番 origin と配置先（オーナー決定）
@@ -352,7 +434,7 @@ sequenceDiagram
 3. **compose.production.yaml（agent-bank）**: ゲートウェイを既存ネットワーク（`lamprey`）にサービス追加。ホストへポート公開せず Caddy から `gateway:<port>` で到達させる。`restart: unless-stopped` とログ上限（10m×3）を他サービスと揃える。VPS は 1.9GiB で約 1.0GB 使用中のため、`mem_limit` は実測で決める。
 4. **Ansible（agent-bank）**: `ansible/playbooks/app.yml` の build は現状 `web worker` 固定。ゲートウェイを自前 Dockerfile で建てるなら build 対象に追加し、公開イメージなら不要。Caddyfile を変更した場合は rsync → `compose up -d` → caddy 再作成。
 5. **ゲートウェイ設定**: `GATEWAY_BASE_URL=https://chatgpt.rakuichi-rakumon.jp`。OAuth の `issuer` / `resource`、`/.well-known/openai-apps-challenge`、DCR の登録 URL、ChatGPT に提出する URL はすべてこの値から生成される。
-6. **テナント側**: 店舗サイト `https://www.thch-vape.shop` は origin が異なるため D13 を満たし、テナントとして登録できる。ただし §14.3 のとおり、テナントにする前にプラグインを 1.1.2 → 1.4.1 以降へ更新する。
+6. **テナント側**: 店舗サイト `https://www.thch-vape.shop` は origin が異なるため D13 を満たし、テナントとして登録できる。ただし §14.3 のとおり、テナントにする前にプラグインを 1.1.2 → 1.5.0 以降へ更新する。
 
 留意: 公開後に origin を変更できないため、DNS 追加と Caddy の疎通（`GET https://chatgpt.rakuichi-rakumon.jp/healthz` が 200、既存の `https://rakuichi-rakumon.jp/` と `https://www.thch-vape.shop/mcp` が従来どおり応答）を確認してから提出する。
 
