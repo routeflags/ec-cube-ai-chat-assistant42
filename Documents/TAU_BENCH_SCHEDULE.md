@@ -340,3 +340,7 @@ worker が見つけた **S-01 の不具合を直した（私が修正）**: `pla
   - **残課題（フォローアップ）**: チャット面の `tool_errors` が 0 固定（PHP 内部の失敗が見えない）、
     `c2-02` の「上限を確かめる読み取り経路」の確認、`required_tools` の厳しさのタスク別調整、
     `c4-03` の再現（`replay.json` の準備をランナーに）、再計測の合流の自動化。
+- 2026-12-31: **結果を資料化し、README に比較グラフを追加**（`e44c83f`）。
+  - `Documents/TAU_BENCH_RESULTS.md`: 方法、モデル別・タスク別の表、失敗の内訳、費用、制約、再現手順。
+  - `Resource/images/bench-pass1.svg`: MCP 面 / Web チャット面 × 3 モデルの pass^1 棒グラフ。
+  - `README.md` / `Documents/README.ja.md` に「ベンチマーク」の節（グラフ・表・ストアにとっての効果）を追加。
