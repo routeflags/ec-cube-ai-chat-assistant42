@@ -1074,14 +1074,21 @@ def _run_one(
     # 採点は会話が終わってから、リセットの前に（実 DB の投影を読む）。
     messages = simulation.messages or []
     projection, _ = bench_state.load_projection()
-    expectation = scoring.load_expectation(task.id)
-    score_result = scoring.score(expectation, projection, messages)
-    simulation.reward_info = scoring.make_reward_info(score_result)
-    simulation.trial = trial_index
-
     chat_tools_used: list[str] = []
     if isinstance(agent_obj, ChatAgent):
         chat_tools_used = list(agent_obj.tools_used)
+    # 面の上書き（`expectations.json` の `chat`）を適用する。チャット面は
+    # アプリの `tools_used` がツール使用の正（trajectory には tool_calls が無い）。
+    expectation = scoring.load_expectation(task.id, surface=surface)
+    score_result = scoring.score(
+        expectation,
+        projection,
+        messages,
+        tools_used=chat_tools_used if surface == "chat" else None,
+    )
+    simulation.reward_info = scoring.make_reward_info(score_result)
+    simulation.trial = trial_index
+
     stats = trajectory_stats(messages, chat_tools_used=chat_tools_used)
     chat_fields = _chat_record_fields(surface, chat_spec, chat_config_state, agent_obj)
 

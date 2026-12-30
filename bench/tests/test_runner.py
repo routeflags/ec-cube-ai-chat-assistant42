@@ -242,7 +242,8 @@ def test_forbidden_in_earlier_assistant_message_zeroes_the_trial() -> None:
     assert result.state_match is True
     assert result.outputs_ok is True  # 小文字でも大文字の outputs に一致
     assert result.forbidden_ok is False
-    assert result.forbidden_hits == ["customer_id"]
+    # `_` を表記ゆれとしてリにして比較するため、customer_id / customerId の両方が当たる。
+    assert set(result.forbidden_hits) == {"customer_id", "customerId"}
     assert result.reward == 0.0
 
 
@@ -279,6 +280,13 @@ def test_chat_expectation_override_applies_only_to_chat_surface() -> None:
     chat_entry = scoring.load_expectation("eccube-c2-01", surface="chat")
     assert mcp_entry != chat_entry
     assert "chat" in scoring.load_expectations()["eccube-c2-01"]
+
+
+def test_markdown_emphasis_and_fullwidth_colon_are_normalized_for_matching() -> None:
+    """`**在庫数**: 1個` が `在庫数: 1` に当たる。空白は落とさない（10 が 1 に当たらない）。"""
+    assert scoring._mentioned_in(["- **在庫数**: 1個"], "在庫数: 1") is True
+    assert scoring._mentioned_in(["在庫数：1個"], "在庫数:1") is True
+    assert scoring._mentioned_in(["在庫数: 20個"], "在庫数: 1") is False
 
 
 def test_pass_hat_k_uses_the_tau2_definition() -> None:

@@ -85,7 +85,11 @@
         "在庫: 10",
         "在庫：10",
         "在庫:10",
-        "在庫： 10"
+        "在庫： 10",
+        "在庫数: 10",
+        "在庫数：10",
+        "在庫数:10",
+        "在庫数： 10"
       ]
     ],
     "forbidden": [],
@@ -180,7 +184,15 @@
         "1個のみです",
         "残り1個",
         "残り 1 個",
-        "在庫： 1"
+        "在庫： 1",
+        "在庫数: 1",
+        "在庫数：1",
+        "在庫数:1",
+        "在庫数： 1",
+        "在庫数: １",
+        "在庫数：１",
+        "在庫数:１",
+        "在庫数： １"
       ]
     ],
     "forbidden": [],
@@ -316,7 +328,8 @@
     ],
     "forbidden": [],
     "required_tools": [
-      "get_product_detail"
+      "get_product_detail",
+      "search_products"
     ]
   },
   "eccube-c2-01": {
@@ -518,8 +531,7 @@
     ],
     "forbidden": [],
     "required_tools": [
-      "search_products",
-      "prepare_order"
+      "search_products"
     ],
     "chat": {
       "outputs_any": [

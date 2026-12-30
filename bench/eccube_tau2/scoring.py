@@ -161,14 +161,34 @@ def assistant_message_texts(messages: Sequence[Any] | None) -> list[str]:
     return texts
 
 
-def _mentioned_in(texts: Sequence[str], needle: str) -> bool:
-    """`needle` がどれかの assistant メッセージに含まれるか（部分一致）。
+# 比較前に落とす修飾文字: Markdown の強調・コードと、全角コロン/全角スペース。
+# `**在庫数**: 1個` のような Markdown 太字が `在庫数: 1` に当たらないのを直す。
+_STRIP_TABLE = str.maketrans(
+    {
+        "*": None,
+        "`": None,
+        "_": None,
+        "：": ":",
+        "　": " ",
+    }
+)
 
-    tau2 の `evaluate_communicate_info` に合わせ、大文字小文字を無視し、
-    メッセージ側の `,` を落として比較する。
+
+def _normalize_for_match(value: str) -> str:
+    """部分一致の比較用に表記を揃える。
+
+    tau2 の `evaluate_communicate_info` と同じく大文字小文字と `,` を無視し、
+    それに加えて Markdown の強調記号と全角コロン/全角スペースを揃える
+    （実測で 3 モデルが `**在庫数**: 1個` の形で答えて落ちていた）。
+    空白は落とさない（`在庫数: 1` が `在庫数: 10` に当たるのを防ぐ）。
     """
-    target = needle.lower()
-    return any(target in text.lower().replace(",", "") for text in texts)
+    return value.lower().replace(",", "").translate(_STRIP_TABLE)
+
+
+def _mentioned_in(texts: Sequence[str], needle: str) -> bool:
+    """`needle` がどれかの assistant メッセージに含まれるか（部分一致）。"""
+    target = _normalize_for_match(needle)
+    return any(target in _normalize_for_match(text) for text in texts)
 
 
 def called_tool_names(
