@@ -559,3 +559,55 @@ SHA-256（`sort_keys=True`, UTF-8, separators 固定）を取る:
   走査する（`Tests/Docker/dbs` と同様の除外は既存スクリプトに入れていない）。
   構文チェック自体は通過するが、PHP 8.2 の deprecation 警告がログに出る。
 - `make verify` の PHPCS はプラグインルートの `vendor/` が必要（既存の前提）。
+
+## Amazon ESCI ベンチマーク（Issue #42）
+
+EC-CUBE の商品検索・推薦の品質を、外部研究と比較できる数字にするための独立した
+評価プログラム。**τ-bench とは別の評価軸**で、ESCI スコアと pass^k を合成しない。
+
+- 計画: [../Documents/ESCI_BENCH_PLAN.md](../Documents/ESCI_BENCH_PLAN.md)
+- 結果: [../Documents/ESCI_BENCH_RESULTS.md](../Documents/ESCI_BENCH_RESULTS.md)
+- 手順・仕様・出力: [esci/README.md](esci/README.md)
+
+### 既存 τ-bench との分離
+
+| | τ-bench | ESCI |
+| --- | --- | --- |
+| compose | `bench/compose.yml` | `bench/esci/compose.yml` |
+| プロジェクト名 | `eccube-bench` | `eccube-bench-esci` |
+| ポート | 8091 | 8093 |
+| EC-CUBE 実体 | `bench/.ec-cube` | `bench/.ec-cube-esci` |
+| ボリューム | `bench_*` | `esci_*` |
+| スナップショット | `bench-baseline.db` | `esci-baseline.db` |
+| 商品コード | `BENCH-*` | `ESCI-JP-<product_id>` |
+
+データ・キャッシュ・fixture JSON・実行結果・生ログは `bench/.esci-data/`（gitignore）。
+
+### コマンド
+
+```bash
+make bench-esci-data                       # 固定 commit の上流データ取得・検証（約 1.2GB）
+make bench-esci-up                         # ESCI 専用 EC-CUBE（8093）を起動
+make bench-esci-seed ESCI_SPLIT=train ESCI_QUERIES=5 ESCI_SEED=300
+make bench-esci-run ESCI_SURFACE=bm25-title ESCI_SPLIT=train ESCI_QUERIES=5
+make bench-esci-report ESCI_RUN_DIR=bench/.esci-data/runs/<run-id>
+make bench-esci-down
+```
+
+面: `random` / `bm25-title` / `bm25-full` / `llm-candidates`（Track A）、
+`ec-cube-standard` / `mcp+llm` / `chat+llm`（Track B）。
+
+### テスト
+
+```bash
+uv run --project bench pytest bench/tests            # ESCI を含む全テスト
+# コンテナを使う冪等性テストのみ有効化する場合
+ESCI_DOCKER_TESTS=1 uv run --project bench pytest bench/tests/test_esci_fixtures.py
+```
+
+### 上流とライセンス
+
+`amazon-science/esci-data`（Apache-2.0）の commit
+`7916cdf6ab75a462e77f20ab40428a10923998d5` に固定。上流コードはコピーせず、
+採点・データ処理は `bench/esci/` に独立実装する。帰属と改変は
+[esci/NOTICE](esci/NOTICE)。API キーは `bench/.env`（gitignore）。
