@@ -1,0 +1,209 @@
+# bench/esci/ — Amazon ESCI ベンチマーク（Task 1 / 日本語）
+
+EC-CUBE の商品検索・推薦の品質を外部研究と比較できる数字にするための、**独立した
+外部評価プログラム**。τ-bench（注文・会話・ポリシー）とは別の評価軸で、**ESCI スコアと
+τ-bench の pass^k を合成しない**。
+
+- 計画: [../../Documents/ESCI_BENCH_PLAN.md](../../Documents/ESCI_BENCH_PLAN.md)
+- 結果: [../../Documents/ESCI_BENCH_RESULTS.md](../../Documents/ESCI_BENCH_RESULTS.md)
+- Issue: [#42](https://github.com/routeflags/ec-cube-ai-chat-assistant42/issues/42)
+
+## 0. 上流データとライセンス
+
+| 項目 | 値 |
+| --- | --- |
+| 上流 | https://github.com/amazon-science/esci-data |
+| 固定 commit | `7916cdf6ab75a462e77f20ab40428a10923998d5` |
+| ライセンス | Apache-2.0（帰属と改変は [NOTICE](NOTICE)） |
+| 対象 | Task 1（query-product ranking） / `product_locale=jp` / `small_version=1` |
+
+上流の Parquet は **Git に入れない**。`make bench-esci-data` が固定 commit の Git LFS
+media URL から `bench/.esci-data/raw/` へ取得し、サイズと SHA-256 を検証する。
+
+| ファイル | バイト数 | SHA-256 |
+| --- | ---: | --- |
+| `shopping_queries_dataset_examples.parquet` | 51,286,808 | `4a735b693b4a424a6fc67f5be6e4c811495c488bbf66d02a602d308b2744263a` |
+| `shopping_queries_dataset_products.parquet` | 1,108,857,465 | `25124442d064d64b26f74082d6fa09438d679efc0c183cf28d19064a2b65a265` |
+| `shopping_queries_dataset_sources.csv` | 1,682,802 | `a5fed8ecc016443de40bf3c63098f0e3f23bbe4daa4236f1c38b8c3184778c50` |
+
+上流コード（`ranking/prepare_trec_eval_files.py` 等）は **コピーしていない**。
+採点・データ処理・ランナーは仕様から本ディレクトリに独立実装し、製品（GPL-2.0-only）の
+コードへは取り込まない。評価の境界は MCP / Web API。
+
+## 1. 環境の分離
+
+| | τ-bench | ESCI |
+| --- | --- | --- |
+| compose | `bench/compose.yml` | `bench/esci/compose.yml` |
+| プロジェクト名 | `eccube-bench` | `eccube-bench-esci` |
+| ホストポート | 8091 | **8093**（`ESCI_BENCH_PORT`） |
+| EC-CUBE 実体 | `bench/.ec-cube` | `bench/.ec-cube-esci` |
+| ボリューム | `bench_*` | `esci_*` |
+| スナップショット | `/var/www/html/var/bench-baseline.db` | `/var/www/html/var/esci-baseline.db` |
+| 商品コード | `BENCH-*` | `ESCI-JP-<product_id>` |
+
+`Tests/Docker/dbs`（`eccube-verify-dbs` / 8088–8090）にも相乗りしない。
+
+## 2. コマンド
+
+```bash
+# 1. 上流データの取得と検証（約 1.2GB、初回のみ。再実行は取得を飛ばす）
+make bench-esci-data
+
+# 2. ESCI 専用 EC-CUBE の起動（初回は clone + composer + install で数分）
+make bench-esci-up
+
+# 3. 指定クエリの候補商品を投入（fixture JSON を作って upsert → スナップショット）
+make bench-esci-seed ESCI_SPLIT=train ESCI_QUERIES=5 ESCI_SEED=300
+
+# 4. 実行（面は明示。既定は LLM なしのベースライン）
+make bench-esci-run ESCI_SURFACE=bm25-title ESCI_SPLIT=train ESCI_QUERIES=5
+make bench-esci-run ESCI_SURFACE=random     ESCI_SPLIT=train ESCI_QUERIES=5
+
+# 5. 集計だけやり直す
+make bench-esci-report ESCI_RUN_DIR=bench/.esci-data/runs/<run-id>
+
+# 後片付け（ESCI のボリュームだけ。bench_* / dbs_* には触れない）
+make bench-esci-down
+```
+
+直接実行する場合（`PYTHONPATH=bench` が必要）:
+
+```bash
+PYTHONPATH=bench uv run --project bench python -m esci.download
+PYTHONPATH=bench uv run --project bench python -m esci.fixtures --split train --queries 5 --seed 300
+PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+  --surface llm-candidates --split train --queries 5 --model openai/gpt-4o \
+  --condition title-only --trials 1 --seed 300
+PYTHONPATH=bench uv run --project bench python -m esci.runner report --run-dir <dir>
+```
+
+### テスト
+
+```bash
+uv run --project bench pytest bench/tests
+# ESCI だけ: bench/tests/test_esci_*.py
+# コンテナを使う冪等性テスト（任意）: ESCI_DOCKER_TESTS=1 uv run --project bench pytest bench/tests/test_esci_fixtures.py
+```
+
+## 3. スプリットと抽出
+
+- 既定: `product_locale=jp`, `small_version=1`, `split=test`（3,123 クエリ / 88,789 判断）。
+  `train` は 7,284 クエリ / 209,094 判断。件数は上流 README と一致（実測で検証）。
+- 結合は `(product_locale, product_id)`。重複ペアは最初の 1 件、商品行が無い候補は
+  件数を記録して空テキストで残す（実データではどちらも 0）。
+- `dataset.select_queries(ids, n, seed=300)`: ソート済み `query_id` を
+  `random.Random(300)` でシャッフルして先頭 n 件、最後に昇順で返す。
+  S3 は `n=100, seed=300`。スモークは `train` から 5 件（テストセットを調整しない）。
+- 候補の提示順は `dataset.assign_candidate_order(query_id, ids, seed)`。
+  `query_id` と `seed` だけから決定的にシャッフルし、**ラベルには依存しない**。
+
+## 4. 採点
+
+上流の重み不一致に対応するため **2 方式を別々に実装**する（常にどちらかを明示）。
+
+| 名前 | gain (E/S/C/I) | 根拠 |
+| --- | --- | --- |
+| `esci_repo_ndcg` | E=1, S=0.01, C=0.1, I=0 | 固定 commit の `prepare_trec_eval_files.py`（qrels rel E=4,S=2,C=3,I=1）＋ `launch-predictions-task1.sh` の `-m 'ndcg.1=0,2=0.01,3=0.1,4=1'` |
+| `esci_challenge_ndcg` | E=1, S=0.1, C=0.01, I=0 | KDD Cup 2022 ESCI Challenge 方式 |
+
+- 式は trec_eval と同じ（線形 gain、`Σ gain / log2(rank+1)`、rank は 1 始まり、
+  IDCG は qrels の gain 降順、関連ゼロは 0）。`pytrec-eval-terrier` との一致を
+  `bench/tests/test_esci_scoring.py` で固定（gain を 10000 倍の整数にして比較）。
+- 補助指標: `nDCG@10`（両方式）、`precision@10` / `recall@10`（関連は既定で **Exact のみ**）、
+  `exact@1`、`complete_ranking`、`unjudged_rate`、`fabricated_id_rate`、`duplicate_id_rate`。
+- 固定ルール:
+  - 重複 ID は最初の 1 件だけ採用（後続は `duplicate_id_count`）
+  - 架空 ID は順位の枠を消費（gain 0）して `fabricated_id_rate` に計上
+  - 未注釈（qrels に無い）は gain 0 で `unjudged_rate` に計上（**I と見なさない**）
+  - 同点は与えられた順を保持
+  - 失敗（タイムアウト・API 障害・パース失敗）は **0 点として全クエリ分母に含める**。
+    完了分だけの平均は `completed.*` に併記
+
+公開 README の nDCG 0.83 は全体ベースラインなので、日本語 100 件の値と直接比較しない。
+
+## 5. 面（surface）
+
+| surface | track | 内容 |
+| --- | --- | --- |
+| `random` | A | 候補を seed で決定的にシャッフル |
+| `bm25-title` | A | BM25（タイトルのみ） |
+| `bm25-full` | A | BM25（タイトル + 説明 + bullet + brand + color） |
+| `llm-candidates` | A | クエリ + 候補（コード + テキスト）を 1 回の LLM 呼び出しで並べ替え（`--condition title-only|title+full`） |
+| `ec-cube-standard` | B | MCP `search_products`（LLM なし） |
+| `mcp+llm` | B | LLM + MCP ツールループ（catalog 系ツールのみ） |
+| `chat+llm` | B | Web チャット API（`POST /api/ai-chat-assistant/chat`） |
+
+- Track A は ESCI の候補集合（公式の examples にある全 `product_id`）を並べ替える。
+- Track B は固定カタログ（投入した ESCI 商品）から検索する。ESCI に注釈が無い商品は
+  I と見なさず `unjudged_rate` に計上する。
+- プロンプトには **正解ラベル・query_id・評価用語を入れない**（テストで固定）。
+- ESCI に無い価格・在庫は固定の架空値（`price=1000`, `stock=100`, `stock_unlimited=true`）。
+  fixture JSON の `synthetic` と manifest の `catalog.synthetic` で区別する。
+
+## 6. 出力（`bench/.esci-data/runs/<run-id>/`、gitignore）
+
+- `manifest.json`: 上流 commit / ファイルハッシュ / dataset 統計 / `seed` / `query_ids` /
+  `candidate_sets` / `schemes` / `run`（面・モデル・試行・温度・上限）/ `product_map` /
+  `catalog`（件数、合成値、fixture のハッシュ）
+- `records.jsonl`: 1 行 = `query_id` × `trial` × `surface` × `model`。
+  項目: `ground_truth`, `ranked_product_ids`, `ranked_product_codes`, `metrics`,
+  `complete_ranking`, `unjudged_rate`, `fabricated_id_rate`, `duplicate_id_rate`,
+  `tool_calls`, `tool_call_names`, `tokens`, `cost_usd`, `duration_ms`, `failure_reason`,
+  `parse_strategy`
+- `summary.csv` / `summary.md` / `summary.json`: `track, surface, model, condition` ごとの
+  平均（`all.*` は失敗を 0 として全クエリ分母、`completed.*` は完了分のみ）
+- `raw/<query_id>.<trial>.json`: プロンプトと応答（ローカルのみ）
+- `esci_fixture.json`: Track B で投入した fixture JSON
+
+## 7. ランナーの設定
+
+| 設定 | 既定 | 内容 |
+| --- | --- | --- |
+| `--surface` | （必須） | 上の表 |
+| `--split` | `test` | `train` / `test` |
+| `--model` | `openai/gpt-4o` | litellm 形式（chat 面は DB 設定依存） |
+| `--condition` | `title-only` | `title-only` / `title+full` |
+| `--trials` | `1` | 試行回数 |
+| `--seed` | `300` | 抽出と候補順、乱数ベースライン |
+| `--queries` | 全件 | `select_queries` の件数（`--query-ids` で明示可） |
+| `--temperature` | `0.0` | 推論温度 |
+| `--max-tokens` | `1200` | 1 応答の上限 |
+| `--max-tool-calls` | `8` | MCP ツールループの上限 |
+| `--top-k` | `10` | `search_products` の limit |
+| `--no-seed-fixtures` | — | Track B でコンテナへシードしない（既存カタログを使う） |
+| `--offline` | — | LLM/MCP クライアントを作らない |
+
+## 8. API キー
+
+LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`）が必要。
+`bench/.env` は gitignore 済みで、分離 worktree には入っていない。`./bench/scripts/env.sh`
+で作成するか、シェルで export してから実行する。**キーが無い面は実行せず「未計測」と記録する**
+（結果を推測しない）。
+
+## 8.1 S2 実測で分かったモデル別の挙動
+
+- **`seed`** は `openai/*` にだけ送る（anthropic / gemini は `seed` を拒否して
+  `UnsupportedParamsError` になる）。
+- **`anthropic/claude-sonnet-5`** は `temperature` も拒否する（`temperature is deprecated for
+  this model`）。その場合だけパラメータを外して 1 回再試行する。
+- **`anthropic/claude-sonnet-5`** は `ESCI-JP-` を付けずに product_id（ASIN）だけを
+  返すことがある。既知の候補 ID に限った bare ID 抽出（`parse_strategy=ids`）を入れた。
+- **`gemini/gemini-3.6-flash`** は出力トークンが多く（推論分を含むためか 3,000〜4,300
+  tok/クエリ）、`max_tokens=1200` では切れる。S2 は 8000 で計測した。
+- **Track B の応答**は EC-CUBE の商品コードを直接知らないため、商品 URL
+  （`/products/detail/<id>`）や `ESCI-JP-<EC 商品 id>` で返ることがある。ランナーは
+  `ec_id_map`（EC 商品 ID → ESCI product_id）で戻す。
+- 詳細と数値は [../../Documents/ESCI_BENCH_RESULTS.md](../../Documents/ESCI_BENCH_RESULTS.md)。
+
+## 9. 既知の制約
+
+- `chat+llm` 面の推論は PHP 側なので、このランナーの `tokens` / `cost_usd` には入らない
+  （`plg_ai_chat_assistant_log` のトークンを見る必要がある）。
+- チャット応答が商品コードを出さない場合は、候補商品名の部分一致で順位を取り出す
+  （`parse_strategy=names`）。どちらも取れなければ `parse_error`（0 点）。
+- BM25 の日本語トークン化は文字 unigram+bigram（NFKC・小文字化）。形態素解析や
+  Lucene など外部実装の値とは一致しない。
+- 上流の `sources.csv` は取得・ハッシュ記録のみで、採点には使わない。
+- `esci_repo_ndcg` と `esci_challenge_ndcg` は C と S の重みが入替わっている。
+  どちらを報告するかは常に明示する。

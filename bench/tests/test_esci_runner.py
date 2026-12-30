@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from esci import dataset, runner, scoring
+
+from esci_helpers import write_synthetic_dataset
+
+
+class FakeLlm(runner.LlmClient):
+    """スクリプト化された応答を返す LLM。"""
+
+    def __init__(self, responses: list[runner.LlmResponse]):
+        self.responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def complete(self, messages, **kwargs):
+        self.calls.append({"messages": [dict(m) for m in messages], **kwargs})
+        if not self.responses:
+            return runner.LlmResponse(failure_reason="no_more_responses")
+        return self.responses.pop(0)
+
+
+class FakeChat:
+    def __init__(self, replies: list[str]):
+        self.replies = list(replies)
+        self.messages: list[str] = []
+
+    def chat(self, message: str, session_id: str) -> dict[str, Any]:
+        self.messages.append(message)
+        if not self.replies:
+            return {"success": True, "reply": "", "tools_used": []}
+        return {"success": True, "reply": self.replies.pop(0), "tools_used": []}
+
+
+class FakeMcp:
+    def __init__(self, tool_responses: list[Any]):
+        self.tool_responses = list(tool_responses)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def call_tool(self, name: str, arguments=None):
+        self.calls.append((name, dict(arguments or {})))
+        if not self.tool_responses:
+            return []
+        return self.tool_responses.pop(0)
+
+
+@pytest.fixture()
+def data_dir(tmp_path: Path) -> Path:
+    write_synthetic_dataset(tmp_path)
+    return tmp_path
+
+
+def make_config(tmp_path: Path, **overrides) -> runner.RunConfig:
+    defaults = dict(
+        surface="random",
+        split="test",
+        queries=2,
+        seed=300,
+        trials=1,
+        data_dir=str(tmp_path),
+        run_dir=str(tmp_path / "run"),
+    )
+    defaults.update(overrides)
+    return runner.RunConfig(**defaults)
+
+
+class TestParse:
+    def test_extracts_codes_in_order_without_duplicates(self):
+        text = "1. ESCI-JP-p1\n2. ESCI-JP-p2\n1. ESCI-JP-p1\n"
+        codes = runner.parse_ranked_codes(text)
+        assert codes == ["ESCI-JP-p1", "ESCI-JP-p2"]
+
+    def test_extracts_from_markdown_and_japanese(self):
+        text = "おすすめは **ESCI-JP-p5** と `ESCI-JP-p6` です。"
+        ids, strategy = runner.extract_ranked_ids(text)
+        assert ids == ["p5", "p6"]
+        assert strategy == "codes"
+
+    def test_unknown_code_becomes_fabricated_id(self):
+        ids, _ = runner.extract_ranked_ids("ESCI-JP-NOTREAL")
+        assert ids == ["NOTREAL"]
+
+    def test_no_codes_returns_parse_error_marker(self):
+        ids, strategy = runner.extract_ranked_ids("商品はこちらです")
+        assert ids == []
+        assert strategy == "none"
+
+    def test_name_matching_when_allowed(self):
+        names = {"ワイヤレスイヤホン Bluetooth": "p1", "キッチンタオル": "p4"}
+        ids, strategy = runner.extract_ranked_ids(
+            "おすすめは キッチンタオル と ワイヤレスイヤホン Bluetooth",
+            allow_names=True,
+            names=names,
+        )
+        assert ids == ["p4", "p1"]
+        assert strategy == "names"
+
+    def test_bare_product_ids_are_accepted(self):
+        # 実測: claude-sonnet-5 は ESCI-JP- を付けずに ASIN だけを並べた
+        ids, strategy = runner.extract_ranked_ids(
+            "B00LN7GTNG\nB014GMLKTM\n",
+            known_ids={"B00LN7GTNG", "B014GMLKTM", "B00G99DM7Y"},
+        )
+        assert ids == ["B00LN7GTNG", "B014GMLKTM"]
+        assert strategy == "ids"
+
+    def test_unknown_bare_token_is_ignored(self):
+        ids, strategy = runner.extract_ranked_ids("NOT-A-PRODUCT", known_ids={"B00LN7GTNG"})
+        assert ids == []
+        assert strategy == "none"
+
+    def test_codes_take_precedence_over_names(self):
+        names = {"ワイヤレスイヤホン Bluetooth": "p1"}
+        ids, strategy = runner.extract_ranked_ids(
+            "ワイヤレスイヤホン Bluetooth より ESCI-JP-p2",
+            allow_names=True,
+            names=names,
+        )
+        assert ids == ["p2"]
+        assert strategy == "codes"
+
+
+class TestEcIdResolution:
+    def test_ec_cube_numeric_id_and_product_url(self):
+        ec = {174: "B0REAL01", 146: "B0REAL02"}
+        ids, strategy = runner.extract_ranked_ids(
+            "1. ESCI-JP-174\n2. http://localhost:8093/products/detail/146",
+            ec_id_map=ec,
+            known_ids=set(ec.values()),
+        )
+        assert ids == ["B0REAL01", "B0REAL02"]
+        assert strategy == "codes"
+
+    def test_unknown_ec_id_is_left_as_fabricated(self):
+        ids, _ = runner.extract_ranked_ids(
+            "https://shop/products/detail/999", ec_id_map={174: "B0REAL01"}
+        )
+        assert ids == ["999"]
+
+    def test_known_esci_numeric_product_id_wins_over_ec_id(self):
+        ids, _ = runner.extract_ranked_ids(
+            "ESCI-JP-4295402281",
+            ec_id_map={4295402281: "WRONG"},
+            known_ids={"4295402281"},
+        )
+        assert ids == ["4295402281"]
+
+
+class TestPrompt:
+    def test_candidates_prompt_has_no_labels_or_eval_terms(self, data_dir: Path):
+        queries, _ = dataset.build_dataset("test", root=data_dir)
+        record = queries["q1"]
+        order = dataset.assign_candidate_order("q1", record.candidate_ids(), seed=300)
+        messages = runner.build_candidates_prompt(
+            record.query, record.query_id, [record.candidates[p] for p in order], order
+        )
+        prompt = "\n".join(m["content"] for m in messages)
+        assert "q1" not in prompt
+        for needle in ("esci_label", "正解", "ラベル", "E/S/C/I"):
+            assert needle not in prompt
+        assert prompt.count("ESCI-JP-") >= 4
+        assert "ワイヤレスイヤホン Bluetooth" in prompt
+
+    def test_title_only_condition_omits_description(self, data_dir: Path):
+        queries, _ = dataset.build_dataset("test", root=data_dir)
+        record = queries["q1"]
+        order = record.candidate_ids()
+        messages = runner.build_candidates_prompt(
+            record.query, record.query_id, [record.candidates[p] for p in order], order,
+            condition="title-only",
+        )
+        prompt = messages[-1]["content"]
+        assert "ノイズキャンセリング" not in prompt
+
+    def test_full_condition_includes_description(self, data_dir: Path):
+        queries, _ = dataset.build_dataset("test", root=data_dir)
+        record = queries["q1"]
+        order = record.candidate_ids()
+        messages = runner.build_candidates_prompt(
+            record.query, record.query_id, [record.candidates[p] for p in order], order,
+            condition="title+full",
+        )
+        assert "ノイズキャンセリング" in messages[-1]["content"]
+
+
+class TestBaselineSurfaces:
+    @pytest.mark.parametrize("surface", ["random", "bm25-title", "bm25-full"])
+    def test_baseline_records_and_determinism(self, data_dir: Path, tmp_path: Path, surface):
+        config = make_config(tmp_path, surface=surface)
+        first = runner.run(config)
+        rows_first = first["records"]
+        second = runner.run(config)
+        rows_second = second["records"]
+        assert len(rows_first) == 2
+        for record in rows_first:
+            assert record["failure_reason"] is None
+            assert record["surface"] == surface
+            assert record["track"] == "A"
+            assert record["complete_ranking"] is True
+            assert sorted(record["ranked_product_ids"]) == list(record["ground_truth"])
+            assert record["cost_usd"] == 0.0
+            assert "esci_repo_ndcg" in record["metrics"]
+        assert [r["ranked_product_ids"] for r in rows_first] == [
+            r["ranked_product_ids"] for r in rows_second
+        ]
+
+    def test_manifest_records_query_ids_candidates_and_schemes(self, data_dir: Path, tmp_path: Path):
+        result = runner.run(make_config(tmp_path, surface="bm25-title"))
+        manifest = json.loads((Path(result["run_dir"]) / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["query_ids"] == ["q1", "q2"]
+        assert sorted(manifest["candidate_sets"]["q1"]) == ["p1", "p2", "p3", "p4"]
+        assert manifest["scoring"]["relevant_labels"] == ["E"]
+        assert manifest["run"]["surface"] == "bm25-title"
+        assert manifest["product_map"]["p1"] == "ESCI-JP-p1"
+        assert manifest["catalog"]["synthetic"]["price"] == 1000
+
+    def test_selection_with_seed_is_recorded(self, data_dir: Path, tmp_path: Path):
+        config = make_config(tmp_path, surface="random", queries=1, seed=300)
+        result = runner.run(config)
+        assert result["manifest"]["query_ids"] == dataset.select_queries(["q1", "q2"], 1, seed=300)
+
+
+class TestLlmCandidateSurface:
+    def test_parses_response_and_records_metrics(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(text="ESCI-JP-p1\nESCI-JP-p3\nESCI-JP-p2\nESCI-JP-p4", input_tokens=100, output_tokens=20, cost_usd=0.01),
+                runner.LlmResponse(text="ESCI-JP-p5\nESCI-JP-p6", input_tokens=80, output_tokens=10, cost_usd=0.008),
+            ]
+        )
+        config = make_config(tmp_path, surface="llm-candidates", model="openai/gpt-4o", queries=2)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        records = result["records"]
+        assert len(records) == 2
+        assert records[0]["failure_reason"] is None
+        assert records[0]["metrics"]["esci_repo_ndcg"] == pytest.approx(1.0)
+        assert records[0]["tokens"] == {"input": 100, "output": 20}
+        assert records[0]["cost_usd"] == pytest.approx(0.01)
+        assert records[0]["model"] == "openai/gpt-4o"
+        assert fake.calls[0]["model"] == "openai/gpt-4o"
+        assert fake.calls[0]["seed"] == 300
+
+    def test_two_trials_record_trial_index(self, data_dir: Path, tmp_path: Path):
+        response = runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4")
+        fake = FakeLlm([response, response, response, response])
+        config = make_config(tmp_path, surface="llm-candidates", queries=2, trials=2)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert sorted((r["query_id"], r["trial"]) for r in result["records"]) == [
+            ("q1", 0),
+            ("q1", 1),
+            ("q2", 0),
+            ("q2", 1),
+        ]
+
+    def test_api_failure_scores_zero_and_is_in_denominator(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(failure_reason="api_error: Timeout"),
+                runner.LlmResponse(text="ESCI-JP-p5\nESCI-JP-p6"),
+            ]
+        )
+        config = make_config(tmp_path, surface="llm-candidates", queries=2)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        failed = next(r for r in result["records"] if r["query_id"] == "q1")
+        ok = next(r for r in result["records"] if r["query_id"] == "q2")
+        assert failed["failure_reason"].startswith("api_error")
+        assert failed["metrics"]["esci_repo_ndcg"] == 0.0
+        assert ok["metrics"]["esci_repo_ndcg"] == pytest.approx(1.0)
+        row = next(r for r in result["summary"] if r["surface"] == "llm-candidates")
+        assert row["n_records"] == 2
+        assert row["n_failed"] == 1
+        assert row["all.esci_repo_ndcg"] == pytest.approx(0.5)
+        assert row["completed.esci_repo_ndcg"] == pytest.approx(1.0)
+
+    def test_parse_error_is_recorded(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm([runner.LlmResponse(text="商品はこちらです"), runner.LlmResponse(text="")])
+        config = make_config(tmp_path, surface="llm-candidates", queries=2)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert {r["failure_reason"] for r in result["records"]} == {"empty_ranking", "empty_output"}
+        assert all(r["metrics"]["esci_repo_ndcg"] == 0.0 for r in result["records"])
+
+    def test_raw_logs_are_saved_locally(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm([runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4")])
+        config = make_config(tmp_path, surface="llm-candidates", queries=1)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        raw_files = list((Path(result["run_dir"]) / "raw").glob("*.json"))
+        assert len(raw_files) == 1
+        payload = json.loads(raw_files[0].read_text(encoding="utf-8"))
+        assert payload[0]["query_id"] == result["records"][0]["query_id"]
+
+
+class TestTrackBSurfaces:
+    def _context(self, **kwargs):
+        # 合成データの p1..p6 に EC-CUBE の商品 ID を振る
+        ec_map = {101: "p1", 102: "p2", 103: "p3", 104: "p4", 105: "p5", 106: "p6"}
+        return runner.RunContext(ec_id_map=ec_map, **kwargs)
+
+    def test_ec_cube_standard_maps_ec_ids_to_product_ids(self, data_dir: Path, tmp_path: Path):
+        mcp = FakeMcp(
+            [
+                [{"id": 102, "name": "x"}, {"id": 101, "name": "y"}],
+                [{"id": 105, "name": "z"}],
+            ]
+        )
+        config = make_config(tmp_path, surface="ec-cube-standard", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._context(mcp_client=mcp))
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        assert q1["ranked_product_ids"] == ["p2", "p1"]
+        assert q1["track"] == "B"
+        assert q1["tool_calls"] == 1
+        assert q1["tool_call_names"] == ["search_products"]
+        assert q1["metrics"]["unjudged_rate"] == 0.0
+        assert mcp.calls[0][0] == "search_products"
+        assert mcp.calls[0][1]["keyword"] == "ワイヤレス イヤホン"
+
+    def test_track_b_unjudged_rate_is_not_treated_as_I(self, data_dir: Path, tmp_path: Path):
+        # q1 の検索が p1 (E) と p5（カタログ内だが q1 では未注釈）を返した。
+        mcp = FakeMcp([[{"id": 101}, {"id": 105}], []])
+        config = make_config(tmp_path, surface="ec-cube-standard", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._context(mcp_client=mcp))
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        # Track B の candidate_ids はカタログ全体（p1..p6）なので p5 は未判定（I ではない）
+        assert q1["metrics"]["unjudged_rate"] == pytest.approx(0.5)
+        assert q1["metrics"]["fabricated_id_rate"] == 0.0
+        assert q1["metrics"]["esci_repo_ndcg"] > 0.9  # p5 は I 扱いで減点されない
+
+    def test_ec_cube_standard_mcp_error_is_recorded(self, data_dir: Path, tmp_path: Path):
+        mcp = FakeMcp([{"error": "unauthorized"}, {"error": "unauthorized"}])
+        config = make_config(tmp_path, surface="ec-cube-standard", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._context(mcp_client=mcp))
+        assert all(r["failure_reason"].startswith("mcp_error") for r in result["records"])
+
+    def test_mcp_llm_tool_loop(self, data_dir: Path, tmp_path: Path):
+        tool_calls = [
+            {"id": "c1", "name": "search_products", "arguments": {"keyword": "ワイヤレス イヤホン"}}
+        ]
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(text="", tool_calls=tool_calls, input_tokens=50, output_tokens=5, cost_usd=0.001),
+                runner.LlmResponse(text="ESCI-JP-p1\nESCI-JP-p2\nESCI-JP-p3\nESCI-JP-p4", input_tokens=80, output_tokens=20, cost_usd=0.002),
+                runner.LlmResponse(text="ESCI-JP-p5\nESCI-JP-p6", input_tokens=60, output_tokens=10, cost_usd=0.001),
+            ]
+        )
+        mcp = FakeMcp([[{"id": 101, "name": "ワイヤレスイヤホン"}], []])
+        tools = [
+            {"name": "search_products", "description": "search", "inputSchema": {"type": "object", "properties": {"keyword": {"type": "string"}}}},
+            {"name": "place_order", "description": "order", "inputSchema": {"type": "object", "properties": {}}},
+        ]
+        context = self._context(llm=fake, mcp_client=mcp, mcp_tools=tools)
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        assert q1["failure_reason"] is None
+        assert q1["tool_calls"] == 1
+        assert q1["tool_call_names"] == ["search_products"]
+        assert q1["tokens"] == {"input": 130, "output": 25}
+        assert q1["cost_usd"] == pytest.approx(0.003)
+        # 注文系ツールは litellm に渡さない
+        sent_tools = fake.calls[0]["tools"]
+        assert [t["function"]["name"] for t in sent_tools] == ["search_products"]
+
+    def test_mcp_llm_without_tools_call(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm([
+            runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4"),
+            runner.LlmResponse(text="ESCI-JP-p5 ESCI-JP-p6"),
+        ])
+        context = self._context(llm=fake, mcp_client=FakeMcp([]), mcp_tools=[])
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        assert all(r["failure_reason"] is None for r in result["records"])
+        assert all(r["tool_calls"] == 0 for r in result["records"])
+
+    def test_chat_llm_parses_codes_then_names(self, data_dir: Path, tmp_path: Path):
+        chat = FakeChat(
+            [
+                "おすすめ順です:\nESCI-JP-p2\nESCI-JP-p1",
+                "おすすめは ロードシューズ ランニング です。",
+            ]
+        )
+        config = make_config(tmp_path, surface="chat+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._context(chat_client=chat))
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        q2 = next(r for r in result["records"] if r["query_id"] == "q2")
+        assert q1["ranked_product_ids"] == ["p2", "p1"]
+        assert q1["parse_strategy"] == "codes"
+        assert q2["ranked_product_ids"] == ["p5"]
+        assert q2["parse_strategy"] == "names"
+        assert "検索クエリ: ワイヤレス イヤホン" in chat.messages[0]
+
+    def test_chat_error_is_recorded(self, data_dir: Path, tmp_path: Path):
+        class BrokenChat:
+            def chat(self, message, session_id):
+                raise RuntimeError("HTTP 500")
+
+        config = make_config(tmp_path, surface="chat+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._context(chat_client=BrokenChat()))
+        assert all(r["failure_reason"].startswith("chat_error") for r in result["records"])
+
+
+class TestReporting:
+    def test_summary_files_and_report_command(self, data_dir: Path, tmp_path: Path):
+        config = make_config(tmp_path, surface="random")
+        result = runner.run(config)
+        run_dir = Path(result["run_dir"])
+        for name in ("manifest.json", "records.jsonl", "summary.csv", "summary.md", "summary.json"):
+            assert (run_dir / name).is_file(), name
+        records = runner.load_records(run_dir)
+        assert len(records) == 2
+        # 再集計しても同じ件数
+        assert runner.main(["report", "--run-dir", str(run_dir)]) == 0
+        summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+        assert summary[0]["n_records"] == 2
+        assert summary[0]["surface"] == "random"
+
+    def test_summarize_groups_by_surface_model_condition(self):
+        base = {
+            "track": "A",
+            "surface": "llm-candidates",
+            "model": "openai/gpt-4o",
+            "condition": "title-only",
+            "failure_reason": None,
+            "metrics": {"esci_repo_ndcg": 1.0},
+        }
+        other = {**base, "model": "gemini/gemini-3.6-flash"}
+        rows = runner.summarize_records([base, other])
+        assert len(rows) == 2
+        assert {row["model"] for row in rows} == {"openai/gpt-4o", "gemini/gemini-3.6-flash"}
+
+    def test_empty_records_do_not_crash(self, tmp_path: Path):
+        rows = runner.write_summary(tmp_path, [])
+        assert rows == []
+        assert (tmp_path / "summary.md").is_file()
+
+
+class TestAppend:
+    def test_append_merges_surfaces_and_overwrites_same_key(self, data_dir: Path, tmp_path: Path):
+        first = runner.run(make_config(tmp_path, surface="random"))
+        second = runner.run(make_config(tmp_path, surface="bm25-title", append=True))
+        records = runner.load_records(Path(second["run_dir"]))
+        assert len(records) == 4
+        assert {r["surface"] for r in records} == {"random", "bm25-title"}
+        # 同じキー（同一面）を追記すると上書きされる
+        runner.run(make_config(tmp_path, surface="random", append=True))
+        records = runner.load_records(Path(first["run_dir"]))
+        assert len(records) == 4
+
+
+class TestConfig:
+    def test_unknown_surface_raises(self, data_dir: Path, tmp_path: Path):
+        with pytest.raises(ValueError):
+            runner.run(make_config(tmp_path, surface="nope"))
+
+    def test_unknown_query_ids_raise(self, data_dir: Path, tmp_path: Path):
+        with pytest.raises(ValueError):
+            runner.run(make_config(tmp_path, query_ids=["nope"]))
+
+    def test_track_b_saves_fixture_json(self, data_dir: Path, tmp_path: Path):
+        config = make_config(tmp_path, surface="chat+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=runner.RunContext(chat_client=FakeChat([])))
+        fixture_path = Path(result["run_dir"]) / "esci_fixture.json"
+        assert fixture_path.is_file()
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        assert fixture["count"] == 6
+        assert fixture["synthetic"]["price"] == 1000

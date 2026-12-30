@@ -7,7 +7,9 @@ set -euo pipefail
 
 BENCH_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_ROOT="$(cd "$BENCH_DIR/.." && pwd)"
-COMPOSE_FILE="$BENCH_DIR/compose.yml"
+# ESCI など別スタックが同じスクリプトを使えるよう、compose ファイルは
+# 環境変数で上書きできる（既定は従来どおり bench/compose.yml）。
+COMPOSE_FILE="${BENCH_COMPOSE_FILE:-$BENCH_DIR/compose.yml}"
 PROJECT="${BENCH_PROJECT:-eccube-bench}"
 SERVICE=eccube
 PORT="${BENCH_PORT:-8091}"

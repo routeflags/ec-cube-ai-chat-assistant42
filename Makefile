@@ -52,7 +52,7 @@ DBS_COMPOSE ?= docker-compose.dbs.yml
 DBS_PROJECT ?= eccube-verify-dbs
 DBS_SERVICES ?= eccube-sqlite eccube-mysql eccube-pg
 
-.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install bench-up bench-seed bench-reset bench-tau2-data bench-smoke bench-run ship bump tag
+.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install bench-up bench-seed bench-reset bench-tau2-data bench-smoke bench-run bench-esci-up bench-esci-down bench-esci-data bench-esci-seed bench-esci-run bench-esci-report ship bump tag
 
 db-up:
 	brew services start $(MYSQL_SVC)
@@ -223,3 +223,50 @@ tag:
 	else \
 	  echo "tree is dirty. commit first."; exit 1; \
 	fi
+
+# ---------------------------------------------------------------------------
+# Amazon ESCI ベンチマーク（bench/esci/、Issue #42）
+#
+# データ・キャッシュ・fixture JSON・実行結果は bench/.esci-data/（gitignore）。
+# ESCI は τ-bench とは別の評価軸。結果を合成しない。
+# ESCI 専用の EC-CUBE は bench/esci/compose.yml（プロジェクト eccube-bench-esci、
+# ポート 8093、ボリューム esci_*）。既存の bench（8091）とは独立。
+#
+#   make bench-esci-up       # ESCI 専用 EC-CUBE を起動（壊れたら make bench-esci-down）
+#   make bench-esci-data     # 固定 commit のデータ取得・検証（bench/.esci-data/raw）
+#   make bench-esci-seed     # 指定クエリの候補商品を投入（既定 train 5 件）
+#   make bench-esci-run ESCI_SURFACE=bm25-title ESCI_SPLIT=train ESCI_QUERIES=5
+#   make bench-esci-report ESCI_RUN_DIR=bench/.esci-data/runs/<run-id>
+#   make bench-esci-down     # ESCI 専用スタックを停止（ボリュームは残す）
+ESCI_SURFACE ?= bm25-title
+ESCI_MODEL ?= openai/gpt-4o
+ESCI_SPLIT ?= train
+ESCI_QUERIES ?= 5
+ESCI_TRIALS ?= 1
+ESCI_SEED ?= 300
+ESCI_CONDITION ?= title-only
+ESCI_RUN_DIR ?=
+
+bench-esci-up:
+	bash bench/esci/scripts/up.sh
+
+bench-esci-down:
+	docker compose -p eccube-bench-esci -f bench/esci/compose.yml down
+
+bench-esci-data:
+	PYTHONPATH=bench uv run --project bench python -m esci.download
+
+bench-esci-seed:
+	PYTHONPATH=bench uv run --project bench python -m esci.fixtures \
+		--split $(ESCI_SPLIT) --queries $(ESCI_QUERIES) --seed $(ESCI_SEED)
+
+bench-esci-run:
+	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+		--surface $(ESCI_SURFACE) --split $(ESCI_SPLIT) --model $(ESCI_MODEL) \
+		--condition $(ESCI_CONDITION) --trials $(ESCI_TRIALS) --seed $(ESCI_SEED) \
+		$(if $(filter $(ESCI_QUERIES),all),,--queries $(ESCI_QUERIES)) \
+		$(if $(ESCI_RUN_DIR),--run-dir $(ESCI_RUN_DIR))
+
+bench-esci-report:
+	PYTHONPATH=bench uv run --project bench python -m esci.runner report \
+		--run-dir $(ESCI_RUN_DIR)

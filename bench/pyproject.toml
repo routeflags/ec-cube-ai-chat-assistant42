@@ -7,11 +7,15 @@ description = "EC-CUBE AI chat assistant task-bench harness (S-01 foundation)"
 # 上流が >=3.14 に未対応のため 3.12/3.13 に閉じる。
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "pyarrow>=27.0.0",
     "tau2 @ git+https://github.com/sierra-research/tau2-bench.git@fc0055dc4e0a316c3f83133267fbd6faaa770992",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "pytrec-eval-terrier>=0.5.11",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
