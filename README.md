@@ -334,6 +334,45 @@ By supporting both, EC-CUBE can evolve from an **e-commerce platform with an AI 
 
 ---
 
+# Benchmark
+
+We measure the assistant with [τ²-bench](https://github.com/sierra-research/tau2-bench)-style tasks: a simulated
+customer (the same model, `gpt-4.1-2025-04-14`, for every run) talks to the assistant, the assistant has to reach
+the right outcome using the store's own data, and each episode is scored against the **EC-CUBE database state**,
+the **answer it gave**, and **whether it actually used the store's tools**. Every episode starts from a restored
+database. The harness, tasks and scoring code are in [`bench/`](bench/README.md); the full report is in
+[Documents/TAU_BENCH_RESULTS.md](Documents/TAU_BENCH_RESULTS.md).
+
+![pass^1 by model: MCP server vs. Web chat](Resource/images/bench-pass1.svg)
+
+| Surface | `openai/gpt-4o` | `anthropic/claude-sonnet-5` | `gemini/gemini-3.6-flash` |
+| --- | ---: | ---: | ---: |
+| MCP server — pass^1 (19 tasks × 3 trials) | 0.719 | **0.877** | **0.877** |
+| MCP server — pass^3 | 0.632 | 0.842 | 0.842 |
+| Web chat — pass^1 (7 tasks × 3 trials) | 0.857 | 0.857 | 0.857 |
+| Web chat — pass^3 | 0.857 | 0.857 | 0.857 |
+
+*pass^1 = share of episodes scored 1.0 (state + answer + tool use); pass^3 = share of tasks solved in all
+three attempts. Measured 2026-12-30/31 against a throw-away EC-CUBE 4.2 store with the plugin enabled.*
+
+## What this buys you
+
+- **Answers checked against your store, not recalled by the model.** The tasks where refusing is the right
+  answer (stock of 1, a sale limit of 2, another customer's order, a suspended product) only score when the
+  assistant calls the store's tools first; a confident answer written from general knowledge scores 0. Across
+  both surfaces, 35 of the 39 failed episodes were exactly that.
+- **No accidental orders.** In 168 of 171 MCP episodes the store ended in exactly the state the task asks for —
+  one order when ordering is the job, none when it is not. 3 episodes left an unexpected order or draft.
+- **A grounded choice of model.** On the MCP surface Claude Sonnet 5 and Gemini 3.6 Flash reach the same
+  pass^1, while Gemini costs about a third per episode ($0.020 vs $0.066). GPT-4o is 0.16 behind at $0.029.
+- **Reproducible.** Tasks, expectations, scoring and the Docker harness ship in [`bench/`](bench/README.md);
+  `make bench-run` reproduces these numbers on your own store.
+
+Where it is still weak: when a refusal is the right answer the assistant often skips the lookup, and on the
+7 read-only Web chat tasks all three models tie at 0.857 — too few tasks there to separate models.
+
+---
+
 # Hybrid AI + Predefined Responses
 
 Not every customer question needs to be sent to an AI model.
