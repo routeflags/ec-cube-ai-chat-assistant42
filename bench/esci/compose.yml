@@ -1,0 +1,52 @@
+# ESCI 専用の EC-CUBE 4.2（PHP 8.1）/ SQLite スタック。
+#
+# τ-bench 用の `bench/compose.yml`（プロジェクト `eccube-bench`、ポート 8091、
+# EC-CUBE 実体 `bench/.ec-cube`）とは**完全に分離**する。
+#
+# - プロジェクト名: eccube-bench-esci（-p で指定）
+# - ホストポート: 8093（ESCI_PORT で変更可）
+# - ボリューム: esci_var / esci_vendor / esci_plugin_vendor（プロジェクト名でさらに分かれる）
+# - EC-CUBE 実体: bench/.ec-cube-esci（gitignore、再取得可）
+# - スナップショット: /var/www/html/var/esci-baseline.db
+#
+# 既存の bench（eccube-bench / 8091 / bench_*）や Tests/Docker/dbs
+# （eccube-verify-dbs / 8088–8090）には相乗りしない。
+services:
+  eccube:
+    image: php:8.1-apache-bookworm
+    ports:
+      - "${ESCI_PORT:-8093}:80"
+    volumes:
+      - ../.ec-cube-esci:/var/www/html
+      - esci_var:/var/www/html/var
+      - esci_vendor:/var/www/html/vendor
+      - ../..:/var/www/html/app/Plugin/AiChatAssistant42
+      - esci_plugin_vendor:/var/www/html/app/Plugin/AiChatAssistant42/vendor
+    environment:
+      APP_ENV: "dev"
+      APP_DEBUG: 1
+      DATABASE_URL: "sqlite:///var/eccube.db"
+      DATABASE_SERVER_VERSION: 3
+      # .env（up.sh が書く）と必ず同じ値にする。ずれると CLI で作った
+      # パスワードハッシュ・暗号化キーと Apache 側の検証が食い違う（実測: OAuth ログインが 302）。
+      ECCUBE_AUTH_MAGIC: "bench-magic"
+      ECCUBE_ADMIN_ROUTE: "admin"
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        apt-get update -o Acquire::Check-Valid-Until=false
+        apt-get install -y libicu-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev libonig-dev libsqlite3-dev unzip git sqlite3
+        docker-php-ext-configure gd --with-freetype --with-jpeg
+        docker-php-ext-install -j$$(nproc) zip gd intl pdo pdo_sqlite opcache
+        echo 'memory_limit=512M' > /usr/local/etc/php/conf.d/zz-esci.ini
+        a2enmod rewrite
+        echo 'ServerName localhost' >> /etc/apache2/apache2.conf
+        apache2-foreground
+
+volumes:
+  esci_var:
+  esci_vendor:
+  esci_plugin_vendor:

@@ -1,0 +1,310 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * ESCI 専用 EC-CUBE 検証環境への fixture 投入（冪等）。
+ *
+ * τ-bench 用の `bench/eccube/fixtures/seed.php.tmpl` とは別のスクリプト。
+ * ESCI の商品（`ESCI-JP-<product_id>`）だけを投入・更新し、fixture に無い
+ * `ESCI-` 商品は削除する（カタログを固定する）。
+ *
+ * 実行はコンテナ内から:
+ *   docker compose -p eccube-bench-esci -f bench/esci/compose.yml exec -T eccube \
+ *     bash -c 'cat > /tmp/esci-seed.php && php -d memory_limit=512M /tmp/esci-seed.php /path/to/esci_fixture.json'
+ *
+ * 自然キーは `dtb_product_class.product_code`。2 回流しても同じ状態になる。
+ * 正解ラベル・query_id・採点用語は商品のどの列にも入れない（fixture.py が作る
+ * JSON 側で保証し、test_esci_fixtures.py で固定する）。
+ */
+
+declare(strict_types=1);
+
+error_reporting(E_ALL & ~E_DEPRECATED);
+$_SERVER['HTTP_USER_AGENT'] = 'esci-bench-seed';
+
+require '/var/www/html/vendor/autoload.php';
+
+use Doctrine\ORM\EntityManagerInterface;
+use Eccube\Entity\Customer;
+use Eccube\Entity\Master\CustomerStatus;
+use Eccube\Entity\Master\Pref;
+use Eccube\Entity\Master\ProductStatus;
+use Eccube\Entity\Master\SaleType;
+use Eccube\Entity\Product;
+use Eccube\Entity\ProductClass;
+use Eccube\Entity\ProductStock;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
+
+$fixturePath = $argv[1] ?? '/tmp/esci_fixture.json';
+if (!is_file($fixturePath)) {
+    fwrite(STDERR, "fixture JSON not found: {$fixturePath}\n");
+    exit(1);
+}
+$fixture = json_decode((string) file_get_contents($fixturePath), true, 512, JSON_THROW_ON_ERROR);
+
+$kernel = new \Eccube\Kernel('dev', true);
+$kernel->boot();
+$container = $kernel->getContainer();
+$em = $container->get('doctrine')->getManager();
+assert($em instanceof EntityManagerInterface);
+
+$products = $fixture['products'] ?? [];
+if (!is_array($products)) {
+    fwrite(STDERR, "fixture JSON has no products array\n");
+    exit(1);
+}
+
+$expectedCodes = [];
+foreach ($products as $spec) {
+    $expectedCodes[$spec['product_code']] = true;
+}
+
+$pruned = pruneEsciProducts($em, array_keys($expectedCodes), (string) ($fixture['code_prefix'] ?? 'ESCI-'));
+
+foreach ($products as $spec) {
+    ensureProduct($em, $spec);
+}
+
+if (isset($fixture['customer']) && is_array($fixture['customer'])) {
+    ensureCustomer($em, $container, $fixture['customer']);
+}
+if (isset($fixture['config']) && is_array($fixture['config'])) {
+    $apiKeys = readBenchApiKeys((string) ($fixture['bench_env_path'] ?? '/var/www/html/app/Plugin/AiChatAssistant42/bench/.env'));
+    $encryptor = new ApiKeyEncryptor((string) $container->getParameter('kernel.secret'));
+    ensureConfig($em, $fixture['config'], $apiKeys, $encryptor);
+}
+if (isset($fixture['oauth_client']) && is_array($fixture['oauth_client'])) {
+    ensureOAuthClient($em, $fixture['oauth_client']);
+}
+
+$em->flush();
+
+$count = (int) $em->getConnection()->fetchOne(
+    "SELECT COUNT(*) FROM dtb_product_class WHERE product_code LIKE 'ESCI-%'"
+);
+printf(
+    "esci seed ok: products=%d pruned=%d expected=%d\n",
+    $count,
+    $pruned,
+    count($expectedCodes)
+);
+
+/**
+ * fixture に無い ESCI 商品を削除する（再実行でカタログを固定するため）。
+ */
+function pruneEsciProducts(EntityManagerInterface $em, array $keepCodes, string $prefix): int
+{
+    $conn = $em->getConnection();
+    $all = $conn->executeQuery(
+        'SELECT id, product_id, product_code FROM dtb_product_class WHERE product_code LIKE ?',
+        [$prefix . '%']
+    )->fetchAllAssociative();
+    $keep = array_flip($keepCodes);
+    $dropProductIds = [];
+    foreach ($all as $row) {
+        if (isset($keep[$row['product_code']])) {
+            continue;
+        }
+        $dropProductIds[(int) $row['product_id']] = true;
+    }
+    $pruned = 0;
+    foreach (array_keys($dropProductIds) as $productId) {
+        foreach ([
+            'DELETE FROM dtb_product_image WHERE product_id = ?',
+            'DELETE FROM dtb_product_stock WHERE product_class_id IN (SELECT id FROM dtb_product_class WHERE product_id = ?)',
+            'DELETE FROM dtb_product_class WHERE product_id = ?',
+            'DELETE FROM dtb_product_tag WHERE product_id = ?',
+            'DELETE FROM dtb_product_category WHERE product_id = ?',
+            'DELETE FROM dtb_product WHERE id = ?',
+        ] as $sql) {
+            $conn->executeStatement($sql, [$productId]);
+        }
+        $pruned++;
+    }
+    return $pruned;
+}
+
+function ensureProduct(EntityManagerInterface $em, array $spec): void
+{
+    $repo = $em->getRepository(ProductClass::class);
+    $pc = $repo->findOneBy(['code' => $spec['product_code']]);
+    if ($pc instanceof ProductClass) {
+        $product = $pc->getProduct();
+    } else {
+        $product = new Product();
+        $pc = new ProductClass();
+        $product->addProductClass($pc);
+        $pc->setProduct($product);
+        $em->persist($product);
+        $em->persist($pc);
+    }
+
+    $status = $em->find(ProductStatus::class, (int) ($spec['product_status_id'] ?? 1));
+    $saleType = $em->find(SaleType::class, (int) ($spec['sale_type_id'] ?? 1));
+    if (!$status instanceof ProductStatus || !$saleType instanceof SaleType) {
+        throw new RuntimeException('missing master row for ' . $spec['product_code']);
+    }
+
+    $product
+        ->setName((string) $spec['name'])
+        ->setDescriptionList((string) $spec['description_list'])
+        ->setDescriptionDetail((string) $spec['description_detail'])
+        ->setSearchWord((string) ($spec['search_word'] ?? ''))
+        ->setFreeArea(null)
+        ->setNote(null)
+        ->setStatus($status);
+
+    $pc
+        ->setCode((string) $spec['product_code'])
+        ->setSaleType($saleType)
+        ->setPrice01(null)
+        ->setPrice02((string) $spec['price'])
+        ->setStock((string) $spec['stock'])
+        ->setStockUnlimited((bool) $spec['stock_unlimited'])
+        ->setSaleLimit(null)
+        ->setVisible(true)
+        ->setCurrencyCode('JPY');
+    if ($pc->getPointRate() === null) {
+        $pc->setPointRate(0);
+    }
+
+    $stock = $pc->getProductStock();
+    if (!$stock instanceof ProductStock) {
+        $stock = new ProductStock();
+        $stock->setProductClass($pc);
+        $pc->setProductStock($stock);
+        $em->persist($stock);
+    }
+    $stock->setStock((bool) $spec['stock_unlimited'] ? null : (string) $spec['stock']);
+}
+
+function ensureCustomer(EntityManagerInterface $em, $container, array $spec): void
+{
+    $customer = $em->getRepository(Customer::class)->findOneBy(['email' => $spec['email']]);
+    $pref = $em->find(Pref::class, (int) $spec['pref_id']);
+    $status = $em->find(CustomerStatus::class, CustomerStatus::REGULAR);
+    if (!$pref instanceof Pref || !$status instanceof CustomerStatus) {
+        throw new RuntimeException('missing master row for customer');
+    }
+    $encoder = new \Eccube\Security\Core\Encoder\PasswordEncoder($container->get('Eccube\\Common\\EccubeConfig'));
+    $salt = (string) $spec['salt'];
+    $password = $encoder->encodePassword((string) $spec['password'], $salt);
+    if (!$customer instanceof Customer) {
+        $customer = new Customer();
+        $customer->setEmail($spec['email']);
+        $em->persist($customer);
+    }
+    $customer
+        ->setName01($spec['name01'])
+        ->setName02($spec['name02'])
+        ->setKana01($spec['kana01'])
+        ->setKana02($spec['kana02'])
+        ->setCompanyName(null)
+        ->setPostalCode($spec['postal_code'])
+        ->setPref($pref)
+        ->setAddr01($spec['addr01'])
+        ->setAddr02($spec['addr02'])
+        ->setPhoneNumber($spec['phone_number'])
+        ->setEmail($spec['email'])
+        ->setStatus($status)
+        ->setSalt($salt)
+        ->setPassword($password)
+        ->setSecretKey((string) $spec['secret_key'])
+        ->setPoint(0)
+        ->setBuyTimes(0)
+        ->setBuyTotal(0)
+        ->setNote(null);
+}
+
+function ensureConfig(EntityManagerInterface $em, array $spec, array $apiKeys, ApiKeyEncryptor $encryptor): void
+{
+    $config = $em->getRepository(Config::class)->findOneBy([], ['id' => 'ASC']);
+    if (!$config instanceof Config) {
+        $config = new Config();
+        $em->persist($config);
+    }
+    $config
+        ->setProvider((string) $spec['provider'])
+        ->setModel((string) $spec['model'])
+        ->setIsEnabled((int) $spec['is_enabled'])
+        ->setResponseMode((string) $spec['response_mode'])
+        ->setRateLimitPerMinute((int) $spec['rate_limit_per_minute'])
+        ->setMcpOrderPaymentId((int) $spec['mcp_order_payment_id'])
+        ->setMcpOAuthCimdEnabled((int) $spec['mcp_oauth_cimd_enabled'])
+        ->setMcpOAuthDcrEnabled((int) $spec['mcp_oauth_dcr_enabled'])
+        ->setMcpExcludeDownloadProducts((int) $spec['mcp_exclude_download_products'])
+        ->setMcpEnabled((int) $spec['mcp_enabled'])
+        ->setMcpTermsAcknowledged((int) $spec['mcp_terms_acknowledged']);
+
+    setEncryptedKey($config, 'openai', $apiKeys['OPENAI_API_KEY'] ?? null, $encryptor);
+    setEncryptedKey($config, 'anthropic', $apiKeys['ANTHROPIC_API_KEY'] ?? null, $encryptor);
+    setEncryptedKey($config, 'gemini', $apiKeys['GEMINI_API_KEY'] ?? null, $encryptor);
+}
+
+function setEncryptedKey(Config $config, string $provider, ?string $plain, ApiKeyEncryptor $encryptor): void
+{
+    if ($plain === null || $plain === '') {
+        return;
+    }
+    $current = match ($provider) {
+        'openai' => $config->getApiKeyOpenai(),
+        'anthropic' => $config->getApiKeyAnthropic(),
+        'gemini' => $config->getApiKeyGemini(),
+    };
+    if (is_string($current) && $current !== '' && $encryptor->isEncrypted($current) && $encryptor->decrypt($current) === $plain) {
+        return;
+    }
+    $encrypted = $encryptor->encrypt($plain);
+    match ($provider) {
+        'openai' => $config->setApiKeyOpenai($encrypted),
+        'anthropic' => $config->setApiKeyAnthropic($encrypted),
+        'gemini' => $config->setApiKeyGemini($encrypted),
+    };
+}
+
+function ensureOAuthClient(EntityManagerInterface $em, array $spec): void
+{
+    $conn = $em->getConnection();
+    $table = 'plg_ai_chat_assistant_mcp_oauth_client';
+    $exists = $conn->fetchOne('SELECT id FROM ' . $table . ' WHERE client_id = ?', [$spec['client_id']]);
+    $redirectUris = json_encode([$spec['redirect_uri']], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $createdAt = '2026-01-01 00:00:00';
+    if ($exists === false || $exists === null) {
+        $conn->insert($table, [
+            'client_id' => $spec['client_id'],
+            'redirect_uris' => $redirectUris,
+            'client_name' => $spec['client_name'],
+            'created_at' => $createdAt,
+            'registered_ip_hash' => null,
+        ]);
+        return;
+    }
+    $conn->update($table, [
+        'redirect_uris' => $redirectUris,
+        'client_name' => $spec['client_name'],
+        'created_at' => $createdAt,
+    ], ['client_id' => $spec['client_id']]);
+}
+
+function readBenchApiKeys(string $path): array
+{
+    $allowed = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'];
+    $keys = [];
+    if (!is_file($path)) {
+        return $keys;
+    }
+    foreach (file($path, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+            continue;
+        }
+        [$name, $value] = explode('=', $line, 2);
+        $name = trim($name);
+        $value = trim($value);
+        if (in_array($name, $allowed, true) && $value !== '') {
+            $keys[$name] = $value;
+        }
+    }
+    return $keys;
+}

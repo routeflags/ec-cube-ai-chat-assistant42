@@ -1,0 +1,23 @@
+本ディレクトリ（bench/esci/）は、以下の上流データセットとその仕様を参照している。
+
+- 上流: Amazon Shopping Queries Dataset (ESCI)
+  https://github.com/amazon-science/esci-data
+  固定 commit: 7916cdf6ab75a462e77f20ab40428a10923998d5
+- ライセンス: Apache License, Version 2.0
+  https://www.apache.org/licenses/LICENSE-2.0
+- 上流 NOTICE:
+  Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+取り込み・改変の内容:
+
+- 上流のコード（ranking/prepare_trec_eval_files.py、ranking/launch-predictions-task1.sh 等）
+  はコピーせず、仕様（スプリットの定義、qrels の relevance マップ、trec_eval の
+  パラメータ）を読み取って Python で独立に実装した。
+- 上流のデータは Git に含めない。利用者が固定 commit から取得し、SHA-256 を検証する。
+- 日本語・small_version=1 のサブセット化、gain 重みの再マップ（esci_repo_ndcg /
+  esci_challenge_ndcg）、EC-CUBE 用の管理商品コード付与、価格・在庫の固定架空値の
+  付与（synthetic）は本評価プログラム側の改変である。
+- 派生データ（fixture JSON・集計結果・ログ）も Git に含めない
+  （bench/.esci-data/ は gitignore）。
+
+本ディレクトリのコードは本リポジトリのライセンスに従う。上流コードの再配布は行わない。
