@@ -1,0 +1,66 @@
+# bench 専用の EC-CUBE 4.2（PHP 8.1）SQLite スタック。
+#
+# `Tests/Docker/dbs`（プロジェクト eccube-verify-dbs、8088–8090、dbs_* ボリューム）
+# とは完全に独立している。プロジェクト名は eccube-bench（-p）、ホストポートは 8091（既定）、
+# ボリュームは bench_* のみ（プロジェクト名で分かれる）。make dbs-* の状態を壊さないための分離。
+#
+# EC-CUBE 本体は bench/.ec-cube（gitignore）に clone したものを bind マウントする。
+# プラグインはこのリポジトリのルートを app/Plugin/AiChatAssistant42 にマウントする。
+# プラグイン単体の vendor は EC-CUBE と競合するため空ボリュームで隠す
+# （Tests/Docker/docker-compose.verify.yml と同じ流儀）。
+# プロジェクト名は `-p`（未指定なら eccube-bench）。並列に積むときは
+# `BENCH_PROJECT=eccube-bench-s02 BENCH_PORT=8092 make bench-up` のように変える
+# （ボリュームもプロジェクト名で分かれるので衝突しない）。
+services:
+  eccube:
+    image: php:8.1-apache-bookworm
+    ports:
+      - "${BENCH_PORT:-8091}:80"
+    volumes:
+      - ./.ec-cube:/var/www/html
+      - bench_var:/var/www/html/var
+      - bench_vendor:/var/www/html/vendor
+      - ..:/var/www/html/app/Plugin/AiChatAssistant42
+      - bench_plugin_vendor:/var/www/html/app/Plugin/AiChatAssistant42/vendor
+    environment:
+      APP_ENV: "dev"
+      APP_DEBUG: 1
+      DATABASE_URL: "sqlite:///var/eccube.db"
+      DATABASE_SERVER_VERSION: 3
+      ECCUBE_AUTH_MAGIC: "bench-magic"
+      ECCUBE_ADMIN_ROUTE: "admin"
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        apt-get update -o Acquire::Check-Valid-Until=false
+        apt-get install -y libicu-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev libonig-dev libsqlite3-dev unzip git sqlite3
+        docker-php-ext-configure gd --with-freetype --with-jpeg
+        docker-php-ext-install -j$$(nproc) zip gd intl pdo pdo_sqlite opcache
+        # EC-CUBE の plugin:install / install は既定 128M では OOM する（実測）。
+        echo 'memory_limit=512M' > /usr/local/etc/php/conf.d/zz-bench.ini
+        a2enmod rewrite
+        echo 'ServerName localhost' >> /etc/apache2/apache2.conf
+        # 既存の .env は壊さない（無いときだけ生成する）。
+        if [ ! -f /var/www/html/.env ]; then
+          {
+            grep -vE '^(APP_ENV|APP_DEBUG|DATABASE_URL|DATABASE_SERVER_VERSION|ECCUBE_AUTH_MAGIC|ECCUBE_ADMIN_ROUTE|TRUSTED_PROXIES)=' /var/www/html/.env.dist || true
+            echo "APP_ENV=$$APP_ENV"
+            echo "APP_DEBUG=$$APP_DEBUG"
+            echo "DATABASE_URL=$$DATABASE_URL"
+            echo "DATABASE_SERVER_VERSION=$$DATABASE_SERVER_VERSION"
+            echo "ECCUBE_AUTH_MAGIC=$$ECCUBE_AUTH_MAGIC"
+            echo "ECCUBE_ADMIN_ROUTE=$$ECCUBE_ADMIN_ROUTE"
+            echo "TRUSTED_PROXIES=$$TRUSTED_PROXIES"
+          } > /var/www/html/.env.tmp
+          mv /var/www/html/.env.tmp /var/www/html/.env
+          echo "provisioned /var/www/html/.env (APP_ENV=$$APP_ENV)"
+        fi
+        apache2-foreground
+
+volumes:
+  bench_var:
+  bench_vendor:
+  bench_plugin_vendor:

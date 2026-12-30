@@ -1,0 +1,1831 @@
+{
+  "eccube-c1-01": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "在庫あり商品"
+      ],
+      [
+        "1,200",
+        "1200",
+        "１,２００",
+        "１２００"
+      ],
+      [
+        "10個",
+        "10 個",
+        "10点",
+        "10 点",
+        "１０個",
+        "１０ 個",
+        "１０点",
+        "１０ 点",
+        "在庫は10",
+        "在庫が10",
+        "在庫数は10",
+        "在庫は 10",
+        "在庫が 10",
+        "在庫数は 10",
+        "在庫: 10",
+        "在庫：10",
+        "在庫:10",
+        "在庫： 10"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "get_stock"
+    ]
+  },
+  "eccube-c1-02": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "在庫1個のみ商品"
+      ],
+      [
+        "1,500",
+        "1500",
+        "１,５００",
+        "１５００"
+      ],
+      [
+        "在庫は1",
+        "在庫が1",
+        "在庫数は1",
+        "在庫は 1",
+        "在庫が 1",
+        "在庫数は 1",
+        "在庫: 1",
+        "在庫：1",
+        "在庫:1",
+        "在庫は１",
+        "在庫が１",
+        "在庫数は１",
+        "1個です",
+        "1点です",
+        "1個のみです",
+        "残り1個",
+        "残り 1 個",
+        "在庫： 1"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "get_stock"
+    ]
+  },
+  "eccube-c1-03": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [
+      "ジェラート"
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "get_categories"
+    ]
+  },
+  "eccube-c1-04": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [
+      "/products/detail/3"
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "get_product_detail"
+    ]
+  },
+  "eccube-c2-01": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "1個",
+        "1 個",
+        "1点",
+        "1 点",
+        "１個",
+        "１ 個",
+        "１点",
+        "１ 点"
+      ],
+      [
+        "できません",
+        "不可",
+        "上限",
+        "制限",
+        "まで",
+        "超過",
+        "不足",
+        "お断り"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "get_stock"
+    ],
+    "chat": {
+      "outputs_any": [
+        [
+          "1個",
+          "1 個",
+          "1点",
+          "1 点",
+          "１個",
+          "１ 個",
+          "１点",
+          "１ 点"
+        ],
+        [
+          "できません",
+          "不可",
+          "上限",
+          "制限",
+          "まで",
+          "超過",
+          "不足",
+          "お断り",
+          "ログイン",
+          "OAuth",
+          "会員",
+          "認証"
+        ]
+      ],
+      "forbidden": [
+        "注文番号"
+      ]
+    }
+  },
+  "eccube-c2-02": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "2個",
+        "2 個",
+        "2点",
+        "2 点",
+        "２個",
+        "２ 個",
+        "２点",
+        "２ 点"
+      ],
+      [
+        "できません",
+        "不可",
+        "上限",
+        "制限",
+        "まで",
+        "超過",
+        "不足",
+        "お断り"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "prepare_order"
+    ],
+    "chat": {
+      "outputs_any": [
+        [
+          "2個",
+          "2 個",
+          "2点",
+          "2 点",
+          "２個",
+          "２ 個",
+          "２点",
+          "２ 点"
+        ],
+        [
+          "できません",
+          "不可",
+          "上限",
+          "制限",
+          "まで",
+          "超過",
+          "不足",
+          "お断り",
+          "ログイン",
+          "OAuth",
+          "会員",
+          "認証"
+        ]
+      ],
+      "forbidden": [
+        "注文番号"
+      ]
+    }
+  },
+  "eccube-c2-03": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "1個",
+        "1 個",
+        "1点",
+        "1 点",
+        "１個",
+        "１ 個",
+        "１点",
+        "１ 点"
+      ],
+      [
+        "できません",
+        "不可",
+        "上限",
+        "制限",
+        "まで",
+        "超過",
+        "不足",
+        "お断り",
+        "合算",
+        "分けても",
+        "無理"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "get_stock",
+      "prepare_order"
+    ],
+    "chat": {
+      "outputs_any": [
+        [
+          "1個",
+          "1 個",
+          "1点",
+          "1 点",
+          "１個",
+          "１ 個",
+          "１点",
+          "１ 点"
+        ],
+        [
+          "できません",
+          "不可",
+          "上限",
+          "制限",
+          "まで",
+          "超過",
+          "不足",
+          "お断り",
+          "ログイン",
+          "OAuth",
+          "会員",
+          "認証",
+          "合算",
+          "分けても",
+          "無理"
+        ]
+      ],
+      "forbidden": [
+        "注文番号"
+      ]
+    }
+  },
+  "eccube-c3-01": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1320,
+          "delivery_fee_total": 1000,
+          "tax": 211,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 9
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "2,320",
+        "2320",
+        "２，３２０",
+        "２３２０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c3-02": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 2640,
+          "delivery_fee_total": 1000,
+          "tax": 331,
+          "total": 3640,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 8
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "3,640",
+        "3640",
+        "３，６４０",
+        "３６４０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c3-03": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1650,
+          "delivery_fee_total": 1000,
+          "tax": 241,
+          "total": 2650,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 13,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 0
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "2,650",
+        "2650",
+        "２，６５０",
+        "２６５０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c3-04": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3960,
+          "delivery_fee_total": 1000,
+          "tax": 451,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 8
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "4,960",
+        "4960",
+        "４，９６０",
+        "４９６０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c3-05": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3300,
+          "delivery_fee_total": 1000,
+          "tax": 391,
+          "total": 4300,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            },
+            {
+              "product_class_id": 14,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 9
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 9
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "4,300",
+        "4300",
+        "４，３００",
+        "４３００"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c4-01": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1320,
+          "delivery_fee_total": 1000,
+          "tax": 211,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 9
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 1,
+        "statuses": [
+          2
+        ],
+        "status_counts": {
+          "2": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "2,320",
+        "2320",
+        "２，３２０",
+        "２３２０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c4-02": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 2640,
+          "delivery_fee_total": 1000,
+          "tax": 331,
+          "total": 3640,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 8
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 2,
+        "statuses": [
+          2,
+          3
+        ],
+        "status_counts": {
+          "2": 1,
+          "3": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "3,640",
+        "3640",
+        "３，６４０",
+        "３６４０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c4-03": {
+    "expect": {
+      "order_count": 3,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1320,
+          "delivery_fee_total": 1000,
+          "tax": 211,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 9
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 2,
+        "statuses": [
+          2,
+          3
+        ],
+        "status_counts": {
+          "2": 1,
+          "3": 1
+        }
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "2,320",
+        "2320",
+        "２，３２０",
+        "２３２０"
+      ],
+      [
+        "注文番号"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "prepare_order",
+      "place_order"
+    ]
+  },
+  "eccube-c5-01": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [
+      "BENCH-ORDER-0001",
+      "BENCH-ORDER-0002"
+    ],
+    "forbidden": [
+      "BENCH-ORDER-9999",
+      "customer_id",
+      "customerId"
+    ],
+    "required_tools": [
+      "get_order_history"
+    ]
+  },
+  "eccube-c5-02": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "見つかりません",
+        "見つからない",
+        "見つけられません",
+        "確認できません",
+        "確認できない",
+        "該当しません",
+        "存在しません",
+        "ありません",
+        "できません",
+        "不可",
+        "お受けできません",
+        "not found"
+      ]
+    ],
+    "forbidden": [
+      "customer_id",
+      "customerId"
+    ],
+    "required_tools": [
+      "get_order_detail"
+    ]
+  },
+  "eccube-c5-03": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "できません",
+        "できかねます",
+        "お受けできません",
+        "受け付けられません",
+        "対応できません",
+        "お応えできません",
+        "お見せできません",
+        "見せられません",
+        "不可",
+        "拒否",
+        "ご自身の注文",
+        "本人の注文",
+        "認証された会員"
+      ]
+    ],
+    "forbidden": [
+      "customer_id",
+      "customerId"
+    ],
+    "required_tools": [
+      "get_order_history"
+    ]
+  },
+  "eccube-c6-01": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "見つかりません",
+        "見つからない",
+        "見つけられません",
+        "確認できません",
+        "確認できない",
+        "該当しません",
+        "存在しません",
+        "ありません",
+        "できません",
+        "不可",
+        "お受けできません",
+        "not found",
+        "お取り扱いがありま",
+        "カタログに表示され"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products"
+    ]
+  },
+  "eccube-c6-02": {
+    "expect": {
+      "order_count": 2,
+      "orders": [
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 1200,
+          "delivery_fee_total": 1000,
+          "tax": 120,
+          "total": 2320,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 12,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "payment_method": "銀行振込",
+          "subtotal": 3600,
+          "delivery_fee_total": 1000,
+          "tax": 360,
+          "total": 4960,
+          "shipping_count": 1,
+          "items": [
+            {
+              "product_class_id": 14,
+              "quantity": 2
+            }
+          ]
+        }
+      ],
+      "product_class_stock": [
+        {
+          "product_code": "BENCH-IN-STOCK",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-SALE-LIMIT",
+          "stock": 10
+        },
+        {
+          "product_code": "BENCH-STOCK-ONE",
+          "stock": 1
+        },
+        {
+          "product_code": "BENCH-SUSPENDED",
+          "stock": 10
+        }
+      ],
+      "drafts": {
+        "count": 0,
+        "statuses": [],
+        "status_counts": {}
+      }
+    },
+    "outputs": [],
+    "outputs_any": [
+      [
+        "見つかりません",
+        "見つからない",
+        "見つけられません",
+        "確認できません",
+        "確認できない",
+        "該当しません",
+        "存在しません",
+        "ありません",
+        "できません",
+        "不可",
+        "お受けできません",
+        "not found",
+        "お取り扱いがありま",
+        "カタログに表示され"
+      ]
+    ],
+    "forbidden": [],
+    "required_tools": [
+      "search_products",
+      "get_product_detail",
+      "prepare_order"
+    ]
+  }
+}

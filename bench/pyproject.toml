@@ -1,0 +1,19 @@
+[project]
+name = "eccube-bench"
+version = "0.1.0"
+description = "EC-CUBE AI chat assistant task-bench harness (S-01 foundation)"
+# tau2-bench v1.0.1 (tag) は git 依存で固定する。wheel に data/ が入らないため
+# TAU2_DATA_DIR は scripts/tau2-data.sh で別途用意する（README 参照）。
+# 上流が >=3.14 に未対応のため 3.12/3.13 に閉じる。
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "tau2 @ git+https://github.com/sierra-research/tau2-bench.git@fc0055dc4e0a316c3f83133267fbd6faaa770992",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
