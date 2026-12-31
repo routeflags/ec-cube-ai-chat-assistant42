@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Amazon ESCI ベンチマーク（開発者向け）: EC-CUBE の商品検索・ランキングの品質を、Amazon ESCI の公式タスク（Task 1、`product_locale=jp`）で測る独立した評価一式を追加した。`bench/esci/` のランナー・採点・データ取得と Make ターゲット（`make bench-esci-data` / `bench-esci-up` / `bench-esci-seed` / `bench-esci-run` / `bench-esci-report`）、計画・結果の資料（`Documents/ESCI_BENCH_PLAN.md`、`Documents/ESCI_BENCH_RESULTS.md`、`Documents/BENCH_NEXT_PLAN.md`）、README（英・日）のベンチマーク節と比較グラフ（`Resource/images/bench-esci.svg`、`bench/esci/scripts/render_bench_esci_svg.py`）を追加した。店舗向けの機能ではなく、開発・検証用の計測（Issue #42）
+
+### Fixed
+- OpenAI の gpt-6 系モデルをチャットで使えるようにした。`max_tokens` ではなく `max_completion_tokens` を送り、tools 併用時は `ai_models.json` のモデル定義に追加した `reasoning_effort_with_tools`（例: `"none"`）を `reasoning_effort` として送る。`AiAgentFactory` が `AiModelRegistry` を `OpenAiAgent` へ渡し、`PluginData` のモデル定義を優先して読む（#42）
+
 ## [1.5.0] - 2026-12-27
 
 ChatGPT プラグイン登録に向けて、MCP の公開設定・規約確認・商品除外・注文の計測を追加した。**管理画面の「外部AI接続（MCP）」に「外部 AI 接続（MCP）を有効にする」と「取扱商品の確認（ChatGPT プラグイン）」が増え、不要なときは MCP を停止できる**（既定は有効・規約確認は未確認）。
