@@ -63,3 +63,31 @@
 - 2026-12-31: **T5 完了（検収）・PR 作成**（worker + 親、`feature/model-catalog`）。データ駆動化（`max_tokens_param`、`AiModelSyncService` の検証）、同梱一覧の 3 プロバイダ更新。親が実 API で全モデルをスモークし、GPT-6 Astra 系は Chat Completions + tools で 400、`gpt-6-terra` / `gpt-5` 系は 404 と判明したため一覧を修正（gpt-6-sol / gpt-6.1-terra / gpt-6-luna / gpt-5.4 系 / gpt-4o 系、Claude 5.6/5.5、Gemini 4 系・3.8/3.7）。PHPUnit 909 passed。`bench/esci/fixtures/ai_models.esci.json` に `max_tokens_param` を追記（PR #46 側）。PR #45（`feature/model-catalog`）を作成（マージ承認待ち）。
 - 2026-12-31: **T2 完了**。再レビュー（scout）で必須 5 件すべて解消・ブロッカーなしを確認。PR #44 を `main` にマージ（merge commit `c0b6dfe`）。`feature/taubench-harness` の内容もここで `main` に入った。並行して T4 + T7（worker、`feature/bench-smoke`）と T5（worker、`feature/model-catalog`）を依頼。
 - 2026-12-31: **T2 レビュー完了・指摘対応**（scout）。必須 5 件（Make の ESCI_* 変数未伝播、非 gpt-6 への `reasoning_effort` 送信、`ESCI_APP_ENV=prod` が効かない、MCP の許可外ツール実行、チャット面の条件と manifest の不一致）と推奨項目を worker が修正（`4f1386e` `465ef80` `19261e5`）。親が再検証: pytest 199 passed / 12 skipped、PHPUnit 881、verify OK、PHPMD exit 0、`make -n` に全引数、`docker compose config` で `ESCI_APP_ENV=prod`。
+
+## 6. 残タスクのスケジュール（自律進行）
+
+起点: 2026-12-31、`main` `f6bc537`（PR #44・#45・#46 マージ済み）。ブランチ `feature/bench-next`。
+ここからは「改善して数字が上がる」段階（前段の完了条件は §1 を参照）。
+
+| ID | タスク | 担当 | 依存 | 完了条件 | 費用 | 状態 |
+| --- | --- | --- | --- | --- | ---: | --- |
+| **P0** | 実環境の準備と **S3-lite 実測 1 回**（T7 後・改善前のベースライン） | 親 | T4・T7（済） | `bench/.esci-data/runs/s3-lite` に 3 面（`ec-cube-standard` / `mcp+llm` / `chat+llm`）の `summary.md` と `records.jsonl`。カタログ 79,957 件・test 100 クエリ（seed=300）× 1 試行 | 約 $0.16 | **着手** |
+| **T6a** | Track B 改善方式の**オフライン確定**（全 3,123 クエリ、検索のみ・LLM なし）: NFKC・語分割・BM25 順位・top_k の比較 | worker | — | 再現スクリプト（`bench/esci/scripts/offline_search_eval.py`）と全クエリの比較表、推奨方式・パラメータ、実装上の注意（DB 互換・速度） | $0 | **依頼中** |
+| **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。T6a の推奨に従う） | worker | T6a | PHP 変更 + ユニットテスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | T6a の検収後 |
+| **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | T6b と並列可（ファイル重複に注意） |
+| **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 約 $0.16/回 | 後 |
+| **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | T6d の結果次第（効果が出たら実施） |
+| **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker | T6d | 数字の一致・リンク切れなし | $0 | 後 |
+
+### 進行の判定ゲート
+
+1. **T6d の判定**: `mcp+llm` の repo nDCG が改善前より **+0.05 以上（相対 +15% 以上）** かつ失敗率が悪化しない → T8 へ。未達なら T6a に戻って方式を見直す（費用は S3-lite 1 回ごとに $0.16）。
+2. **T8 の実行**: T6d で効果が出た場合のみ。予算は 1 試行 ≈ $4.9（3 試行 ≈ $14.8）。S4 の旧条件との比較可能性は `Documents/ESCI_BENCH_RESULTS.md` §4.3 の 7 を参照（T7 後は既定が違う）。
+3. **停止条件**: 実 API の費用が累計 $10 を超える前に親が一度報告する。製品コードの変更はすべて PHPUnit / `verify-plugin.sh` が緑でなければマージしない。
+
+### 実行順（並列を最大化）
+
+1. **同時に開始**: P0（親が実環境準備と実測）と T6a（worker、$0）。両者は独立（T6a は既存データの読み取りのみ）。
+2. T6a の検収後: T6b と T6c を並列で依頼（製品コードの別ファイル。`ChatFlowService` / `ProductToolDefinition` と `ProductRepository` で分離）。P0 のベースラインが出ているので比較の準備が整う。
+3. T6b・T6c を検収して `main` にマージ → プラグインのコードは ESCI スタックに bind mount されているので再起動または `cache:clear` で反映 → T6d（S3-lite A/B）。
+4. ゲートを通過したら T8 → T9。
