@@ -357,6 +357,13 @@ ESCI テストの内訳: scoring 29 / dataset 27 / runner 62 / baselines 11 / fi
    manifest に要求値 0.0 と実際に送った値（なし = 既定 1）を記録。
 6. **完全順位率**: Track A title-only 0.77 / title+full 0.62。候補数が多いクエリで
    モデルが全候補を返さないことがある（出力上限 1600 トークン、400 では 40 候補が切れた）。
+7. **T7 前の旧条件で測った数値**: S4（および S3）は、MCP のツール結果を
+   4,000 文字で切り詰め（`--max-tool-result-chars 4000` 相当）、`max_tool_calls`（8）に
+   到達したら最終回答ターンなしで打ち切る実装で実行した。T7 後は既定が
+   **切り詰め無制限（`0`）**・**上限到達後に最終回答ターンを 1 回**に変わるため、
+  上の S4 の数値（特に `mcp+llm` の失敗 1,213 件・`empty_output` 272 件・nDCG）は
+   新既定とは同じ条件ではない。S4 の数値・表は書き換えず、旧条件の記録として残す。
+   再実行・比較の方法は §5.2 と `bench/esci/README.md` §10（S3-lite 回帰ゲート）を参照。
 
 ---
 
@@ -406,6 +413,7 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface ec-c
 PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface mcp+llm \
   --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 --concurrency 12 \
   --mcp-rate-per-minute 540 --model openai/gpt-6-luna --max-tokens 1600 --max-tool-calls 8 \
+  --max-tool-result-chars 4000 \
   --reasoning-effort none --budget-usd 28 \
   --run-dir bench/.esci-data/runs/s4-luna-b-mcp --append
 
@@ -416,11 +424,20 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat
   --run-dir bench/.esci-data/runs/s4-luna-b-chat --append
 ```
 
+- **S4 再現コマンドの注意（T7 以降）**: S4 は MCP ツール結果を 4,000 文字で
+  切り詰めて実行したので、上の `mcp+llm` コマンドには `--max-tool-result-chars 4000`
+  を明記している。T7 後の既定は `0`（無制限）で、`max_tool_calls` 到達後は最終回答用の
+  LLM 呼び出しを 1 回行う。切り詰めは上記で S4 と同じ 4,000 文字に戻せるが、
+  最終回答ターンは常に有効で旧挙動には戻せないため、S4 と厳密に同じ条件にはならない
+  （`empty_output` 等が変わり得る）。S4 の数値は旧条件の記録として扱う。
+  軽い再測定は `make bench-esci-smoke`（S3-lite、README §10）を使う。
 - 設定（温度 0.0 要求・実際に送った値・seed・reasoning_effort・並列数・予算）は
   run ごとに `manifest.json` と `manifests/<surface>-<model>-<condition>.json` に残る。
   チャット面の `model_settings` は、製品が使う `Config::max_tokens` に従うため
   `max_tokens: null`・`seed_applied: null`・`temperature_applied: null`・
   `reasoning_effort: null` と記録する（実際に送っていない値を記録しない）。
+  非 LLM 面（`random` / `bm25-*` / `ec-cube-standard`）も同様に `null` と
+  `not_applicable` の注記を記録する。
 
 ---
 
@@ -453,4 +470,6 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat
 - 結果を Issue #42 に進捗コメントとして投稿する（S3/S4 完了報告）。
 - 必要なら Track B の検索条件（語分割）を別途定義（要相談）。
 - MCP レート制限を超える並列測定が必要なら製品定数の扱いを相談（現状は未変更）。
+- T7 後・T4 の S3-lite 実測（`make bench-esci-smoke` 1 回）は未実施。手順は
+  `bench/esci/README.md` §10。S4 の数値は T7 前の旧条件のまま（§4.3 の 7 を参照）。
 - S5（Task 2/3）は別計画。

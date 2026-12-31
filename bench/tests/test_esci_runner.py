@@ -954,3 +954,378 @@ class TestMcpContext:
         clients = [context.mcp_factory() for _ in range(12)]
         assert all(isinstance(client, runner._PacedMcpClient) for client in clients)
         assert indexes == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0]
+
+
+MCP_TOOLS = [
+    {
+        "name": "search_products",
+        "description": "search",
+        "inputSchema": {"type": "object", "properties": {"keyword": {"type": "string"}}},
+    }
+]
+
+
+def _mcp_context(**kwargs):
+    return runner.RunContext(
+        ec_id_map={101: "p1", 102: "p2", 103: "p3", 104: "p4", 105: "p5", 106: "p6"},
+        **kwargs,
+    )
+
+
+def _huge_products(count: int = 200) -> dict[str, Any]:
+    return {
+        "total": count,
+        "products": [
+            {"id": 100 + index, "name": f"商品名-{index}-" + "あ" * 40}
+            for index in range(count)
+        ],
+    }
+
+
+class TestToolResultSerialization:
+    def test_zero_is_unlimited_and_keeps_full_json(self):
+        result = _huge_products()
+        text, truncated = runner.serialize_tool_result(result, 0)
+        assert truncated is False
+        assert len(text) > 4000
+        assert json.loads(text) == result
+
+    def test_positive_limit_returns_valid_json_with_marker(self):
+        result = _huge_products()
+        text, truncated = runner.serialize_tool_result(result, 4000)
+        assert truncated is True
+        assert len(text) <= 4000
+        parsed = json.loads(text)
+        assert parsed["_truncated"] is True
+        assert parsed["_original_items"] == 200
+        assert parsed["_kept_items"] == len(parsed["products"])
+        assert 0 < parsed["_kept_items"] < 200
+        assert parsed["_original_chars"] == len(json.dumps(result, ensure_ascii=False))
+        # 商品リスト以外のフィールドは保持する
+        assert parsed["total"] == 200
+
+    def test_top_level_list_is_wrapped_in_a_valid_object(self):
+        result = [{"id": index, "name": "x" * 30} for index in range(50)]
+        text, truncated = runner.serialize_tool_result(result, 300)
+        assert truncated is True
+        parsed = json.loads(text)
+        assert parsed["_truncated"] is True
+        assert parsed["products"] == result[: parsed["_kept_items"]]
+        assert parsed["_kept_items"] < 50
+
+    def test_mapping_without_a_list_returns_marker(self):
+        result = {"error": "x" * 500}
+        text, truncated = runner.serialize_tool_result(result, 100)
+        assert truncated is True
+        parsed = json.loads(text)
+        assert parsed == {"_truncated": True, "_original_chars": len(json.dumps(result))}
+
+    def test_tiny_limit_still_returns_valid_json(self):
+        result = {"products": [{"id": 1}], "note": "y" * 100}
+        text, truncated = runner.serialize_tool_result(result, 5)
+        assert truncated is True
+        assert json.loads(text)["_truncated"] is True
+
+
+class TestMcpToolResultTruncationInRun:
+    def _run(
+        self,
+        data_dir: Path,
+        tmp_path: Path,
+        *,
+        max_chars: int,
+        result: dict[str, Any] | list[Any],
+    ):
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(
+                    text="",
+                    tool_calls=[
+                        {
+                            "id": "c1",
+                            "name": "search_products",
+                            "arguments": {"keyword": "query", "limit": 20},
+                        }
+                    ],
+                ),
+                runner.LlmResponse(text="ESCI-JP-p1"),
+            ]
+        )
+        mcp = FakeMcp([result])
+        context = _mcp_context(llm=fake, mcp_client=mcp, mcp_tools=MCP_TOOLS)
+        config = make_config(
+            tmp_path,
+            surface="mcp+llm",
+            queries=1,
+            seed_fixtures=False,
+            max_tool_result_chars=max_chars,
+        )
+        result_data = runner.run(config, context=context)
+        tool_message = next(
+            message
+            for message in fake.calls[1]["messages"]
+            if message.get("role") == "tool"
+        )
+        return result_data, tool_message["content"]
+
+    def test_default_keeps_full_tool_result_and_records_unlimited(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        result = _huge_products()
+        run_result, content = self._run(
+            data_dir, tmp_path, max_chars=runner.DEFAULT_MAX_TOOL_RESULT_CHARS, result=result
+        )
+        assert json.loads(content) == result
+        record = run_result["records"][0]
+        assert record["failure_reason"] is None
+        assert record["tool_result_truncations"] == 0
+        assert run_result["manifest"]["tool_result"] == {
+            "max_chars": 0,
+            "truncation": "unlimited",
+        }
+        assert run_result["manifest"]["run"]["max_tool_result_chars"] == 0
+
+    def test_4000_limit_truncates_without_breaking_json(self, data_dir: Path, tmp_path: Path):
+        run_result, content = self._run(
+            data_dir, tmp_path, max_chars=4000, result=_huge_products()
+        )
+        assert len(content) <= 4000
+        parsed = json.loads(content)
+        assert parsed["_truncated"] is True
+        assert len(parsed["products"]) == parsed["_kept_items"]
+        record = run_result["records"][0]
+        assert record["failure_reason"] is None
+        assert record["tool_result_truncations"] == 1
+        assert run_result["manifest"]["tool_result"] == {
+            "max_chars": 4000,
+            "truncation": "structured_json",
+        }
+
+
+class TestFinalAnswerTurn:
+    def _tool_call_response(self, index: int) -> runner.LlmResponse:
+        return runner.LlmResponse(
+            text="",
+            tool_calls=[
+                {
+                    "id": f"c{index}",
+                    "name": "search_products",
+                    "arguments": {"keyword": f"q{index}"},
+                }
+            ],
+            input_tokens=10,
+            output_tokens=2,
+            cost_usd=0.001,
+        )
+
+    def _run(self, data_dir: Path, tmp_path: Path, responses: list[runner.LlmResponse], **overrides):
+        fake = FakeLlm(responses)
+        mcp = FakeMcp([[{"id": 101}] for _ in range(20)])
+        context = _mcp_context(llm=fake, mcp_client=mcp, mcp_tools=MCP_TOOLS)
+        config = make_config(
+            tmp_path,
+            surface="mcp+llm",
+            queries=1,
+            seed_fixtures=False,
+            max_tool_calls=8,
+            **overrides,
+        )
+        return runner.run(config, context=context), fake, mcp
+
+    def test_final_text_after_eight_tool_calls_is_success(self, data_dir: Path, tmp_path: Path):
+        responses = [self._tool_call_response(index) for index in range(8)]
+        responses.append(
+            runner.LlmResponse(text="ESCI-JP-p1", input_tokens=20, output_tokens=5, cost_usd=0.002)
+        )
+        result, fake, mcp = self._run(data_dir, tmp_path, responses)
+        record = result["records"][0]
+        assert record["failure_reason"] is None
+        assert record["ranked_product_ids"] == ["p1"]
+        assert record["tool_calls"] == 8
+        # 8 回のツール応答後に最終回答用の LLM 呼び出しが 1 回だけ入る
+        assert len(fake.calls) == 9
+        assert all(call["tools"] is not None for call in fake.calls[:8])
+        assert fake.calls[-1]["tools"] is None
+        assert len(mcp.calls) == 8
+        assert record["tokens"] == {"input": 10 * 8 + 20, "output": 2 * 8 + 5}
+        assert record["cost_usd"] == pytest.approx(0.008 + 0.002)
+
+    def test_empty_output_only_when_final_turn_is_empty(self, data_dir: Path, tmp_path: Path):
+        responses = [self._tool_call_response(index) for index in range(8)]
+        responses.append(runner.LlmResponse(text=""))
+        result, fake, mcp = self._run(data_dir, tmp_path, responses)
+        record = result["records"][0]
+        assert record["failure_reason"] == "empty_output"
+        assert record["tool_calls"] == 8
+        assert len(fake.calls) == 9
+        assert fake.calls[-1]["tools"] is None
+        assert len(mcp.calls) == 8
+
+    def test_final_turn_is_requested_only_once(self, data_dir: Path, tmp_path: Path):
+        responses = [self._tool_call_response(index) for index in range(8)]
+        # 最終ターンでモデルが再びツールコールを返しても、追加の LLM 呼び出しはしない
+        responses.append(self._tool_call_response(8))
+        result, fake, _mcp = self._run(data_dir, tmp_path, responses)
+        record = result["records"][0]
+        assert record["failure_reason"] == "empty_output"
+        assert len(fake.calls) == 9
+        assert fake.calls[-1]["tools"] is None
+
+    def test_calls_beyond_limit_in_one_response_are_answered_without_execution(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(
+                    text="",
+                    tool_calls=[
+                        {"id": f"c{i}", "name": "search_products", "arguments": {}}
+                        for i in range(3)
+                    ],
+                ),
+                runner.LlmResponse(text="ESCI-JP-p1"),
+            ]
+        )
+        mcp = FakeMcp([[{"id": 101}] for _ in range(10)])
+        context = _mcp_context(llm=fake, mcp_client=mcp, mcp_tools=MCP_TOOLS)
+        config = make_config(
+            tmp_path,
+            surface="mcp+llm",
+            queries=1,
+            seed_fixtures=False,
+            max_tool_calls=2,
+        )
+        result = runner.run(config, context=context)
+        record = result["records"][0]
+        assert record["failure_reason"] is None
+        assert record["tool_calls"] == 2
+        assert len(mcp.calls) == 2
+        assert len(fake.calls) == 2
+        assert fake.calls[-1]["tools"] is None
+        final_messages = fake.calls[-1]["messages"]
+        assistant = [m for m in final_messages if m.get("role") == "assistant"][-1]
+        tool_messages = [m for m in final_messages if m.get("role") == "tool"]
+        assert {m["tool_call_id"] for m in tool_messages} == {
+            call["id"] for call in assistant["tool_calls"]
+        }
+        assert any("tool_call_limit_reached" in m["content"] for m in tool_messages)
+
+
+class TestNonLlmSurfaceManifest:
+    @pytest.mark.parametrize("surface", ["random", "bm25-title", "bm25-full"])
+    def test_baseline_surfaces_record_not_applicable_model_settings(
+        self, data_dir: Path, tmp_path: Path, surface: str
+    ):
+        # 非 LLM 面は --model の未登録チェックをかけない（foo + budget でも例外にしない）
+        config = make_config(
+            tmp_path, surface=surface, model="foo", budget_usd=1.0, queries=1
+        )
+        result = runner.run(config)
+        settings = result["manifest"]["model_settings"]
+        assert settings["surface_calls_llm"] is False
+        assert settings["model"] is None
+        for key in (
+            "temperature_applied",
+            "seed_applied",
+            "reasoning_effort",
+            "max_tokens",
+            "max_tokens_param",
+        ):
+            assert settings[key] is None, key
+        for key in (
+            "temperature_note",
+            "seed_note",
+            "reasoning_effort_note",
+            "max_tokens_note",
+        ):
+            assert "not_applicable" in settings[key], key
+        assert result["records"][0]["model"] == ""
+
+    def test_ec_cube_standard_has_no_model_settings_or_budget_check(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        mcp = FakeMcp([[{"id": 101}]])
+        config = make_config(
+            tmp_path,
+            surface="ec-cube-standard",
+            model="foo",
+            budget_usd=1.0,
+            queries=1,
+            seed_fixtures=False,
+        )
+        result = runner.run(config, context=_mcp_context(mcp_client=mcp))
+        settings = result["manifest"]["model_settings"]
+        assert settings["surface_calls_llm"] is False
+        assert settings["temperature_applied"] is None
+        assert settings["seed_applied"] is None
+        assert settings["max_tokens"] is None
+        assert settings["reasoning_effort"] is None
+        assert "not_applicable" in settings["max_tokens_note"]
+        assert result["records"][0]["failure_reason"] is None
+
+    def test_llm_surface_keeps_model_settings_and_budget_check(self, data_dir: Path, tmp_path: Path):
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            model="openai/unknown-model",
+            budget_usd=1.0,
+            queries=1,
+        )
+        with pytest.raises(ValueError, match="MODEL_PRICES_PER_MILLION"):
+            runner.run(config, context=runner.RunContext(llm=FakeLlm([])))
+
+
+class TestCatalogRecordAndWarning:
+    def test_catalog_counts_are_in_manifest_and_summary_warns_mismatch(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        env = FakeEnv(tokens=(10, 5), provider_models=[("openai", "gpt-6-luna")])
+        config = make_config(
+            tmp_path,
+            surface="chat+llm",
+            model="openai/gpt-6-luna",
+            queries=1,
+            seed_fixtures=False,
+        )
+        result = runner.run(config, context=runner.RunContext(chat_client=FakeChat(["ESCI-JP-p1"]), env=env))
+        catalog = result["manifest"]["catalog"]
+        assert catalog["ec_products"] == 6
+        assert catalog["count"] == 4  # q1 の候補和集合 p1..p4
+        # 既存カタログ（6 件）を採点候補に含める（S3-lite で未判定/架空を正しく数える）
+        assert catalog["scoring_candidates"] == 6
+        assert catalog["seeded"] is False
+        assert catalog["expected_full_catalog"] == runner.S4_FULL_CATALOG_COUNT
+        assert any("catalog_count_mismatch" in w for w in catalog["warnings"])
+        summary_md = (Path(result["run_dir"]) / "summary.md").read_text(encoding="utf-8")
+        assert "カタログ警告" in summary_md
+        assert str(runner.S4_FULL_CATALOG_COUNT) in summary_md
+
+    def test_full_catalog_matching_expected_has_no_warning(
+        self, data_dir: Path, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr(runner, "S4_FULL_CATALOG_COUNT", 6)
+        env = FakeEnv(tokens=(10, 5), provider_models=[("openai", "gpt-6-luna")])
+        config = make_config(
+            tmp_path,
+            surface="chat+llm",
+            model="openai/gpt-6-luna",
+            queries=1,
+            seed_fixtures=False,
+        )
+        result = runner.run(config, context=runner.RunContext(chat_client=FakeChat(["ESCI-JP-p1"]), env=env))
+        assert result["manifest"]["catalog"]["warnings"] == []
+        summary_md = (Path(result["run_dir"]) / "summary.md").read_text(encoding="utf-8")
+        assert "カタログ警告" not in summary_md
+
+
+class TestCliOptions:
+    def test_max_tool_result_chars_defaults_to_zero(self):
+        args = runner._parse_args(["run", "--surface", "random"])
+        assert args.max_tool_result_chars == 0
+        assert runner.RunConfig(surface="random").max_tool_result_chars == 0
+
+    def test_max_tool_result_chars_can_be_set(self):
+        args = runner._parse_args(
+            ["run", "--surface", "mcp+llm", "--max-tool-result-chars", "4000"]
+        )
+        assert args.max_tool_result_chars == 4000

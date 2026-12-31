@@ -52,7 +52,7 @@ DBS_COMPOSE ?= docker-compose.dbs.yml
 DBS_PROJECT ?= eccube-verify-dbs
 DBS_SERVICES ?= eccube-sqlite eccube-mysql eccube-pg
 
-.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install bench-up bench-seed bench-reset bench-tau2-data bench-smoke bench-run bench-esci-up bench-esci-down bench-esci-data bench-esci-seed bench-esci-run bench-esci-report ship bump tag
+.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install bench-up bench-seed bench-reset bench-tau2-data bench-smoke bench-run bench-esci-up bench-esci-down bench-esci-data bench-esci-seed bench-esci-run bench-esci-report bench-esci-smoke ship bump tag
 
 db-up:
 	brew services start $(MYSQL_SVC)
@@ -254,6 +254,29 @@ ESCI_MCP_RATE ?= 540
 ESCI_APPEND ?=
 ESCI_BENCH_PROJECT ?= eccube-bench-esci
 
+# S3-lite 回帰ゲート（T4）。S4 と同じフルカタログ（79,957 件）を --no-seed-fixtures で
+# 使って test 100 クエリ × 1 試行 × Track B 3 面（ec-cube-standard / mcp+llm / chat+llm）
+# を回し、既定 run-dir bench/.esci-data/runs/s3-lite に集約する。
+# 費用の見積り: 約 $0.16（MCP $0.076 + chat $0.081）。予算上限は面ごと（既定 $0.2）。
+# ESCI_SMOKE_APPEND=1 で既存 records に追記、空なら先頭面で上書きして集約する。
+ESCI_SMOKE_RUN_DIR ?= bench/.esci-data/runs/s3-lite
+ESCI_SMOKE_MODEL ?= openai/gpt-6-luna
+ESCI_SMOKE_SPLIT ?= test
+ESCI_SMOKE_QUERIES ?= 100
+ESCI_SMOKE_TRIALS ?= 1
+ESCI_SMOKE_SEED ?= 300
+ESCI_SMOKE_CONDITION ?= title-only
+ESCI_SMOKE_CONCURRENCY ?= 4
+ESCI_SMOKE_BUDGET_USD ?= 0.2
+ESCI_SMOKE_MAX_TOKENS ?= 1600
+ESCI_SMOKE_REASONING ?= none
+ESCI_SMOKE_MAX_TOOL_CALLS ?= 8
+# 空なら runner の既定（0 = 無制限。T7 後）。S4 の旧条件（4,000 文字切り詰め）と
+# 切り詰めだけ揃えるなら ESCI_SMOKE_MAX_TOOL_RESULT_CHARS=4000 を指定する。
+ESCI_SMOKE_MAX_TOOL_RESULT_CHARS ?=
+ESCI_SMOKE_MCP_RATE ?= 540
+ESCI_SMOKE_APPEND ?=
+
 bench-esci-up:
 	bash bench/esci/scripts/up.sh
 
@@ -283,3 +306,33 @@ bench-esci-run:
 bench-esci-report:
 	PYTHONPATH=bench uv run --project bench python -m esci.runner report \
 		--run-dir $(ESCI_RUN_DIR)
+
+bench-esci-smoke:
+	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+		--surface ec-cube-standard --split $(ESCI_SMOKE_SPLIT) \
+		--queries $(ESCI_SMOKE_QUERIES) --seed $(ESCI_SMOKE_SEED) \
+		--trials $(ESCI_SMOKE_TRIALS) --concurrency $(ESCI_SMOKE_CONCURRENCY) \
+		--mcp-rate-per-minute $(ESCI_SMOKE_MCP_RATE) --no-seed-fixtures \
+		$(if $(ESCI_SMOKE_APPEND),--append) \
+		--run-dir $(ESCI_SMOKE_RUN_DIR)
+	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+		--surface mcp+llm --split $(ESCI_SMOKE_SPLIT) --model $(ESCI_SMOKE_MODEL) \
+		--condition $(ESCI_SMOKE_CONDITION) \
+		--queries $(ESCI_SMOKE_QUERIES) --seed $(ESCI_SMOKE_SEED) \
+		--trials $(ESCI_SMOKE_TRIALS) --concurrency $(ESCI_SMOKE_CONCURRENCY) \
+		--max-tokens $(ESCI_SMOKE_MAX_TOKENS) --reasoning-effort $(ESCI_SMOKE_REASONING) \
+		--max-tool-calls $(ESCI_SMOKE_MAX_TOOL_CALLS) \
+		$(if $(ESCI_SMOKE_MAX_TOOL_RESULT_CHARS),--max-tool-result-chars $(ESCI_SMOKE_MAX_TOOL_RESULT_CHARS)) \
+		--mcp-rate-per-minute $(ESCI_SMOKE_MCP_RATE) \
+		--budget-usd $(ESCI_SMOKE_BUDGET_USD) --no-seed-fixtures --append \
+		--run-dir $(ESCI_SMOKE_RUN_DIR)
+	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+		--surface chat+llm --split $(ESCI_SMOKE_SPLIT) --model $(ESCI_SMOKE_MODEL) \
+		--condition $(ESCI_SMOKE_CONDITION) \
+		--queries $(ESCI_SMOKE_QUERIES) --seed $(ESCI_SMOKE_SEED) \
+		--trials $(ESCI_SMOKE_TRIALS) --concurrency $(ESCI_SMOKE_CONCURRENCY) \
+		--max-tokens $(ESCI_SMOKE_MAX_TOKENS) --reasoning-effort $(ESCI_SMOKE_REASONING) \
+		--budget-usd $(ESCI_SMOKE_BUDGET_USD) --no-seed-fixtures --append \
+		--run-dir $(ESCI_SMOKE_RUN_DIR)
+	PYTHONPATH=bench uv run --project bench python -m esci.runner report \
+		--run-dir $(ESCI_SMOKE_RUN_DIR)

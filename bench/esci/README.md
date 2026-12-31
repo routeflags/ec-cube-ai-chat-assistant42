@@ -172,13 +172,15 @@ uv run --project bench pytest bench/tests
 ## 6. 出力（`bench/.esci-data/runs/<run-id>/`、gitignore）
 
 - `manifest.json`: 上流 commit / ファイルハッシュ / dataset 統計 / `seed` / `query_ids` /
-  `candidate_sets` / `schemes` / `run`（面・モデル・試行・温度・上限）/ `product_map` /
-  `catalog`（件数、合成値、fixture のハッシュ）
+  `candidate_sets` / `schemes` / `run`（面・モデル・試行・温度・上限）/ `model_settings`
+  （送信値と not_applicable）/ `tool_result`（MCP ツール結果の上限文字数と切り詰め方式）/
+  `product_map` / `catalog`（クエリ候補と EC-CUBE の投入商品数 `ec_products`、採点候補数、
+  合成値、fixture のハッシュ、警告）
 - `records.jsonl`: 1 行 = `query_id` × `trial` × `surface` × `model`。
   項目: `ground_truth`, `ranked_product_ids`, `ranked_product_codes`, `metrics`,
   `complete_ranking`, `unjudged_rate`, `fabricated_id_rate`, `duplicate_id_rate`,
-  `tool_calls`, `tool_call_names`, `tokens`, `cost_usd`, `duration_ms`, `failure_reason`,
-  `parse_strategy`
+  `tool_calls`, `tool_call_names`, `tool_result_truncations`, `tokens`, `cost_usd`,
+  `duration_ms`, `failure_reason`, `parse_strategy`
 - `summary.csv` / `summary.md` / `summary.json`: `track, surface, model, condition` ごとの
   平均（`all.*` は失敗を 0 として全クエリ分母、`completed.*` は完了分のみ）
 - `raw/<query_id>.<trial>.json`: プロンプトと応答（ローカルのみ）
@@ -198,10 +200,11 @@ uv run --project bench pytest bench/tests
 | `--query-ids` | — | 明示する `query_id` 列（`--queries` より優先。未知 ID はエラー） |
 | `--temperature` | `0.0` | 推論温度（gpt-6 系には送らない） |
 | `--max-tokens` | `1200` | 1 応答の上限（チャット面には効かない。製品 `Config::max_tokens` を使う） |
-| `--max-tool-calls` | `8` | MCP ツールループの上限 |
+| `--max-tool-calls` | `8` | MCP ツールの実行回数上限。上限到達後、最終回答用の LLM 呼び出しを 1 回行う（T7） |
+| `--max-tool-result-chars` | `0` | MCP ツール結果を LLM に渡す上限文字数（0=無制限）。正の値なら有効な JSON のまま商品リストの末尾を落として切り詰める。S3/S4 は `4000`（旧既定） |
 | `--reasoning-effort` | `none` | `openai/gpt-6*` のときだけ送る（`extra_body`） |
 | `--concurrency` | `1` | 並列ワーカー数 |
-| `--budget-usd` | なし | 累計費用上限。超過分は `budget_exceeded` の失敗レコードとして分母に残す |
+| `--budget-usd` | なし | 累計費用上限。超過分は `budget_exceeded` の失敗レコードとして分母に残す。判定はタスク開始時のみなので、並列時は最大 `--concurrency` 件ぶん上限を超え得る |
 | `--mcp-rate-per-minute` | `540` | MCP `call_tool` をクライアント側でペーシングする間隔 |
 | `--top-k` | `10` | `search_products` の limit |
 | `--run-dir` | 自動 | 出力先（既定 `bench/.esci-data/runs/<stamp>-<surface>-<model>`） |
@@ -244,6 +247,21 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 - `chat+llm` 面の推論は PHP 側だが、トークンと費用は実行後に
   `plg_ai_chat_assistant_log` を `chat_log_for_session` で集計して `records.jsonl` の
   `tokens` / `cost_usd` に回収する（ログのモデルが設定と違えば `model_mismatch` で失敗）。
+- **`chat+llm` 面のツール引数は復元できない**: 製品 API の応答は `reply` と
+  ツール名の配列 `tools_used` だけで、`plg_ai_chat_assistant_log` にも引数は入らない。
+  raw ログに残るのは `messages`（ユーザープロンプト）と `response`（`reply`,
+  `tools_used`）と `session_id` だけなので、chat 面で呼ばれたツールの
+  `keyword` / `limit` / `offset` とその結果は bench 側でも復元できない
+  （製品コードは変えない。引数つきで見たい場合は `mcp+llm` の raw ログを使う。
+  MCP 面は `messages` に assistant の `tool_calls` 引数と tool 結果が残る）。
+- `--budget-usd` の超過判定は各タスクの開始時だけなので、並列実行では実行中の
+  最大 `--concurrency` 件が判定をすり抜けて上限を超え得る（超過量の目安は
+  1 エピソードの実測費用 × concurrency。例: S4 の MCP は約 $0.00076/件）。
+- MCP のツール結果は T7 以前は 4,000 文字で切り詰めていた（S3 / S4 の数値はこの
+  旧条件）。T7 後の既定は無制限（`--max-tool-result-chars 0`）。切り詰めても
+  `--max-tool-result-chars` が正なら有効な JSON を保つ（商品リストの末尾を落とし
+  `_truncated` などのマーカーを付ける）。切り詰めた回数は records の
+  `tool_result_truncations` に残る。
 - チャット応答が商品コードを出さない場合は、候補商品名の部分一致で順位を取り出す
   （`parse_strategy=names`）。応答が空なら `empty_output`、コードも名前も取れなければ
   `empty_ranking`（0 点）。
@@ -258,6 +276,11 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 - モデル: `openai/gpt-6-luna` のみ。`--max-tokens 1600 --reasoning-effort none`。
   `--max-tokens` は Track A / MCP の LLM 呼び出しに効き、チャット面（`chat+llm`）には
   効かない（製品の `Config::max_tokens` 既定 4096 で送られ、`seed` も送らない）。
+- **S4 は T7 前の条件で測った**: MCP のツール結果は `--max-tool-result-chars 4000`
+  （旧既定）で切り詰め、`--max-tool-calls` 上限到達後は最終回答ターンなしで打ち切った。
+  T7 後は既定が無制限・最終回答ターン 1 回ありに変わる。S4 の数値と比べるときは
+  同じ条件ではないことを明示する（S4 再現コマンドは
+  `Documents/ESCI_BENCH_RESULTS.md` §5.2 を参照）。
 - EC-CUBE は **`ESCI_APP_ENV=prod make bench-esci-up`** で起動（dev は 1 リクエスト約 0.8 秒、
   prod は 0.02〜0.1 秒。Track B は約 52,000 リクエスト）。
 - カタログ: `python -m esci.fixtures --split test --queries 3123 --seed 300 --no-snapshot`
@@ -269,7 +292,10 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
   同時に書けないため）。
 - 費用上限: `--budget-usd`（超過したら以降のタスクは LLM を呼ばず
   `failure_reason="budget_exceeded"` の失敗レコードとして記録し、全クエリ分母を保つ。
-  `manifest.json` にも `budget_exceeded` を記録）。未登録モデルと併用するとエラー。
+  `manifest.json` にも `budget_exceeded` を記録）。LLM を呼ぶ面で未登録モデルと併用すると
+  エラー（非 LLM 面の `random` / `bm25-*` / `ec-cube-standard` はモデルを使わないので
+  検査しない）。判定はタスク開始時のみなので、並列時は最大 `--concurrency` 件ぶん上限を
+  超え得る。
 - 結果は [../../Documents/ESCI_BENCH_RESULTS.md](../../Documents/ESCI_BENCH_RESULTS.md) §3（S3）・§4（S4）。
 
 ### 実測メモ（2026-12-31）
@@ -283,3 +309,94 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 | Track B で名前・ID 抽出がカタログ全件走査（CPU 98%） | 名前は小文字化済みペアを事前計算、bare ID は候補のみ |
 | gpt-6 は `max_tokens` 拒否・tools 併用時 `reasoning_effort=none` 必須・`temperature: 0.0` 拒否 | ランナーと製品（`OpenAiAgent`）で対応。温度は送らない |
 | dev の Symfony が 1 リクエスト 0.8 秒 | S4 は `ESCI_APP_ENV=prod` |
+
+## 10. S3-lite 回帰ゲート（`make bench-esci-smoke`、T4）
+
+改善のたびに S4（$25.57・約 1.5 時間）は回せないので、**S4 と同じ 100 クエリ・同じフル
+カタログ**で軽く回す回帰ゲート。T7 後や製品改善（T6）の前後を同じ条件で比べる。
+
+### 目的
+
+- test の 100 クエリ（`seed=300`）× 1 試行 × Track B 3 面で、S4 の方向と揃う変化を
+  数分・約 $0.16 で確認する。
+- `summary.md` に 3 面の指標と失敗内訳、カタログ条件を出力し、前後比較の証跡を残す。
+
+### 前提（カタログ条件が重要）
+
+- **S4 と同じフルカタログ（79,957 件）で測る**。S3 のように 100 クエリ分だけを
+  再シードするとカタログが約 2,949 件になり、未判定が 1% 台でランキング問題が
+  見えない（`Documents/ESCI_TRACK_B_ANALYSIS.md` §6）。
+- そのため `bench-esci-smoke` は 3 面とも `--no-seed-fixtures` で既存カタログを使い、
+  再シードしない。事前に S4 と同じ手順でフルカタログを投入しておく:
+
+```bash
+ESCI_APP_ENV=prod make bench-esci-up
+# 3,123 クエリ分 = 79,957 商品を投入（S4 と同じ。--no-snapshot は pg_dump を省く）
+PYTHONPATH=bench uv run --project bench python -m esci.fixtures \
+  --split test --queries 3123 --seed 300 --no-snapshot
+```
+
+- 実行前に（シードする場合はシード後に）EC-CUBE の投入商品数を manifest の
+  `catalog.ec_products` に記録する。`summary.md` にカタログ件数を出し、79,957 件と
+  違えば `catalog_count_mismatch` の警告を出す（警告がある run は S4 と比較しない）。
+
+### コマンド
+
+```bash
+make bench-esci-smoke
+make bench-esci-smoke ESCI_SMOKE_CONCURRENCY=8 ESCI_SMOKE_BUDGET_USD=1
+make bench-esci-smoke ESCI_SMOKE_APPEND=1   # 既存 records に追記
+```
+
+- 出力先は `bench/.esci-data/runs/s3-lite`（既定）。3 面を同じ run-dir に集約し、
+  最後に `report` で `summary.md` を作り直す。
+- 既定では先頭面（`ec-cube-standard`）で `records.jsonl` を上書きし、残り 2 面を
+  `--append` する。`ESCI_SMOKE_APPEND=1` なら先頭面にも `--append` を付ける。
+
+| Make 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `ESCI_SMOKE_RUN_DIR` | `bench/.esci-data/runs/s3-lite` | 出力先 |
+| `ESCI_SMOKE_MODEL` | `openai/gpt-6-luna` | LLM モデル |
+| `ESCI_SMOKE_SPLIT` | `test` | スプリット |
+| `ESCI_SMOKE_QUERIES` | `100` | クエリ数（`select_queries`、`seed` 使用） |
+| `ESCI_SMOKE_TRIALS` | `1` | 試行回数 |
+| `ESCI_SMOKE_SEED` | `300` | 抽出・候補順・乱数 |
+| `ESCI_SMOKE_CONDITION` | `title-only` | 条件（Track B では指標に効かない） |
+| `ESCI_SMOKE_CONCURRENCY` | `4` | 並列数 |
+| `ESCI_SMOKE_BUDGET_USD` | `0.2` | 予算上限（LLM 面ごと） |
+| `ESCI_SMOKE_MAX_TOKENS` | `1600` | 1 応答の上限 |
+| `ESCI_SMOKE_REASONING` | `none` | `reasoning_effort` |
+| `ESCI_SMOKE_MAX_TOOL_CALLS` | `8` | MCP ツール実行回数の上限 |
+| `ESCI_SMOKE_MAX_TOOL_RESULT_CHARS` | 空（無制限） | MCP ツール結果の切り詰め。S4 の切り詰めだけ揃えるなら `4000` |
+| `ESCI_SMOKE_MCP_RATE` | `540` | MCP のクライアント側ペーシング |
+| `ESCI_SMOKE_APPEND` | 空 | 空なら先頭面で上書き／`1` で全面上書きせず追記 |
+
+### 費用・所要
+
+| 面 | 見積り（S4 実費からの換算） | 根拠 |
+| --- | ---: | --- |
+| `ec-cube-standard` | $0 | LLM なし |
+| `mcp+llm` | 約 $0.076 | S4 実費 $7.0847 / 9,369 エピソード × 100 |
+| `chat+llm` | 約 $0.081 | S4 実費 $7.5889 / 9,369 エピソード × 100 |
+| **合計** | **約 $0.16** | |
+
+- 予算上限は Make 既定で面ごと $0.2（合計で最大 $0.4）。余裕を見るなら
+  `ESCI_SMOKE_BUDGET_USD=1` を目安にする。並列時は最大 `--concurrency` 件ぶん
+  上限を超え得る。
+- 所要は並列 4〜8 で数分（S4 実測の平均所要は MCP 5.5 秒・chat 4.5 秒/エピソード）。
+  Docker 起動済み・フルカタログ投入済みが前提で、シードや起動の時間は含まない。
+
+### S4 と比較するときの注意
+
+- **T7 で既定が変わった**: 既定はツール結果の切り詰め無制限（`0`）・`max_tool_calls`
+  到達後の最終回答ターン 1 回あり。S4 の数値は旧条件（4,000 文字切り詰め・最終回答
+  ターンなし）で測ったものなので、S3-lite の既定の数値は S4 と厳密には同条件ではない。
+  切り詰めだけ揃えるには `ESCI_SMOKE_MAX_TOOL_RESULT_CHARS=4000` を指定する
+  （最終回答ターンは常に有効で、旧挙動には戻せない）。
+- 改善前後の比較は、同じ run 条件（`query_ids` / `seed` / 面 / モデル / カタログ）で
+  行う。`summary.md` のカタログ行と警告を確認し、`catalog.ec_products` が 79,957 で
+  ない run は S4 とも S3-lite とも比較しない。
+- 100 クエリ × 1 試行はサンプルが小さい。nDCG の小さな差（数ポイント未満）ではなく、
+  失敗内訳（`empty_output` / `empty_ranking`）、`tool_result_truncations`、
+  `unjudged_rate` / `fabricated_id_rate` と合わせて読む。`records.jsonl` から同じ
+  集計を再計算して一致を確認できる。
