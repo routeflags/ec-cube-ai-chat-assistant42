@@ -95,11 +95,18 @@ class TestEnvDefaults:
         assert env.project != "eccube-bench"
         assert fixtures.BASELINE_PATH != "/var/www/html/var/bench-baseline.db"
 
+    def test_query_helper_is_template_so_symfony_does_not_require_it(self):
+        # プラグインの services.yaml は resource: '../../*' で配下の .php を require する。
+        # bench の実行スクリプトが .php だと起動時に STDIN を読んで止まる（実測 2026-12-31）。
+        assert fixtures.QUERY_PHP.endswith(".php.tmpl")
+        assert not (fixtures.ESCI_DIR / "fixtures" / "query.php").exists()
+
     def test_compose_file_uses_separate_volumes_and_port(self):
         text = (fixtures.ESCI_DIR / "compose.yml").read_text(encoding="utf-8")
         assert "ec-cube-esci" in text
         assert "8093" in text
         assert "esci_var" in text
+        assert "postgres" in text
         assert "eccube-bench-esci" not in text or True  # プロジェクト名は -p で渡す
 
 

@@ -559,3 +559,41 @@ S3 の推奨構成（§10 の表の太字）は実測ベースで **約 $27〜$5
   `bench/.gitignore` 相当 → ルート `.gitignore`（`bench/.esci-data/`、`bench/.ec-cube-esci/`）、
   `bench/pyproject.toml` + `bench/uv.lock`（`pyarrow`、dev に `pytrec-eval-terrier`）、
   `bench/scripts/up.sh`（環境変数オーバーライド 2 行、既定値不変）
+
+---
+
+## 15. 実施結果の追記（S3 / S4、2026-12-31）
+
+計画からの主な差分と確定値。詳細は [ESCI_BENCH_RESULTS.md](ESCI_BENCH_RESULTS.md) §3–§5。
+
+### 15.1 計画からの差分
+
+| 項目 | 計画 | 実施 |
+| --- | --- | --- |
+| 承認モデル | 複数モデル比較の想定 | **`openai/gpt-6-luna` 1 本**（親の承認。料金 入力 $0.10 / 出力 $0.50 per 1M） |
+| チャット面のモデル | `chat_config.py` 相当で切替 | 製品 `Resource/config/ai_models.json` は変えず、bench 用 `ai_models.esci.json` を PluginData に置く。ランナーが Config 行を更新して検証 |
+| 製品コード変更 | 原則なし | **最小修正 1 件**: `OpenAiAgent` の gpt-6 系 `max_completion_tokens` と tools 併用時 `reasoning_effort_with_tools`（`none`）対応 + `AiAgentFactory` から `AiModelRegistry` を渡す（PHPUnit 20 件で固定） |
+| DB | SQLite（τ-bench 共用の compose） | ESCI だけ **PostgreSQL 17**。SQLite は並列時に `database is locked` で Track B を並列化できない（実測） |
+| 温度 0.0 | 全面で統一 | gpt-6 は 0.0 を拒否するため**送らない**（manifest に要求値と適用値を記録） |
+| 出力上限 | 既定 1200 | 1600（400 では候補 40 件のコード列が切れた） |
+| 並列 | 逐次 → 並列 4 を想定 | Track A 16 / MCP 12（540/分ペーシング）/ chat 16 の 3 プロセス並列 |
+| 予算 | S3 $5 / S4 $75 | 実費 **S3 $0.75 / S4 $25.57**（合計 $26.3） |
+
+### 15.2 確定した結果（全クエリ分母、失敗 0 点、S4 = test 3,123 × 3）
+
+| track | 面 | ESCI repo nDCG | ESCI challenge nDCG | 費用 |
+| --- | --- | ---: | ---: | ---: |
+| A | random | 0.7468 | 0.7707 | $0 |
+| A | bm25-title | 0.8441 | 0.8574 | $0 |
+| A | bm25-full | 0.8420 | 0.8549 | $0 |
+| A | `llm-candidates` title-only | **0.8949** | **0.9053** | $3.18 |
+| A | `llm-candidates` title+full | 0.8884 | 0.8986 | $7.71 |
+| B | `ec-cube-standard` | 0.0963 | 0.0926 | $0 |
+| B | `mcp+llm` | 0.3208 | 0.3098 | $7.08 |
+| B | `chat+llm` | 0.2066 | 0.2002 | $7.59 |
+
+- S3（100 クエリ）でも同じ順位（A: llm > bm25 > random、B: mcp+llm > chat+llm > ec-cube-standard）。
+- S4 の失敗率: `llm-candidates` 0% / `ec-cube-standard` 0.36% / `mcp+llm` 12.9% /
+  `chat+llm` 20.8%（大半はモデルの `empty_ranking`。API 障害は 0）。
+- 教訓: 製品の MCP レート制限（600/分/IP・120/分/会員）は変えず、ベンチ側で会員 12 名 +
+  540/分ペーシングで回避。EC-CUBE は `ESCI_APP_ENV=prod` で 1 リクエスト 0.8 秒 → 0.02〜0.1 秒。

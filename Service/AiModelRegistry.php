@@ -206,6 +206,24 @@ class AiModelRegistry
     }
 
     /**
+     * tools 併用時に送るべき reasoning_effort の必須値を返す。
+     *
+     * ai_models.json の `reasoning_effort_with_tools`（例: "none"）を参照する。
+     * 未設定・未知モデルは null（モデル側で必須でない）。
+     */
+    public function getReasoningEffortWithTools(string $provider, string $modelId): ?string
+    {
+        $model = $this->getModel($provider, $modelId);
+        if ($model === null) {
+            return null;
+        }
+
+        $value = $model['reasoning_effort_with_tools'] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
      * 指定モデルがツール呼び出しをサポートしているか判定する。
      */
     public function supportsTools(string $provider, string $modelId): bool

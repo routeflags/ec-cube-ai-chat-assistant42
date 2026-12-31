@@ -578,7 +578,8 @@ EC-CUBE の商品検索・推薦の品質を、外部研究と比較できる数
 | ポート | 8091 | 8093 |
 | EC-CUBE 実体 | `bench/.ec-cube` | `bench/.ec-cube-esci` |
 | ボリューム | `bench_*` | `esci_*` |
-| スナップショット | `bench-baseline.db` | `esci-baseline.db` |
+| DB | SQLite | PostgreSQL 17（`postgres` サービス。並列実行のため） |
+| スナップショット | `bench-baseline.db` | `bench/.esci-data/snapshots/esci-baseline.sql`（`pg_dump`） |
 | 商品コード | `BENCH-*` | `ESCI-JP-<product_id>` |
 
 データ・キャッシュ・fixture JSON・実行結果・生ログは `bench/.esci-data/`（gitignore）。

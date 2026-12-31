@@ -22,11 +22,14 @@ uv run --project bench python -m esci.runner report --run-dir <dir>
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +51,7 @@ SURFACE_META: dict[str, dict[str, str]] = {
 
 MODEL_PRICES_PER_MILLION: dict[str, tuple[float, float]] = {
     # (input, output) USD / 1M tokens
+    "openai/gpt-6-luna": (0.10, 0.50),
     "openai/gpt-4o": (2.5, 10.0),
     "anthropic/claude-sonnet-5": (3.0, 15.0),
     "gemini/gemini-3.6-flash": (0.3, 2.5),
@@ -56,6 +60,11 @@ MODEL_PRICES_PER_MILLION: dict[str, tuple[float, float]] = {
 DEFAULT_MAX_TOKENS = 1200
 DEFAULT_MAX_TOOL_CALLS = 8
 DEFAULT_TEMPERATURE = 0.0
+DEFAULT_REASONING_EFFORT = "none"
+
+
+def is_gpt6_model(model: str) -> bool:
+    return model.startswith("openai/gpt-6")
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -95,12 +104,22 @@ class LlmClient:
         seed: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         timeout: float = 120.0,
+        reasoning_effort: str | None = None,
     ) -> LlmResponse:
         raise NotImplementedError
 
 
 class LitellmClient(LlmClient):
-    """litellm 経由の実 LLM 呼び出し（API キーは環境変数）。"""
+    """litellm 経由の実 LLM 呼び出し（API キーは環境変数）。
+
+    gpt-6 系の実 API 制約（2026-12-31 実測）:
+    - `max_tokens` は 400 → `max_completion_tokens` を使う
+    - tools 併用時は `reasoning_effort: "none"` が必須（未指定は 400）
+    - `temperature: 0.0` は 400（既定の 1 のみ対応）→ 送らない
+    - `seed` は受け付ける
+    litellm は未知モデル `gpt-6-luna` に `reasoning_effort` の top-level 引数を
+    通さないので `extra_body` で送る。
+    """
 
     def complete(
         self,
@@ -112,6 +131,7 @@ class LitellmClient(LlmClient):
         seed: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         timeout: float = 120.0,
+        reasoning_effort: str | None = None,
     ) -> LlmResponse:
         try:
             import litellm
@@ -119,20 +139,27 @@ class LitellmClient(LlmClient):
             return LlmResponse(failure_reason=f"llm_import_error: {exc}")
 
         # プロバイダ側が `seed` や `temperature` を拒否するモデルがある
-        # （実測: anthropic/claude-sonnet-5 と gemini/gemini-3.6-flash は
-        # seed を拒否して UnsupportedParamsError になる）。未対応パラメータは
-        # litellm に落とさせる。seed は対応している openai/* にだけ渡す。
+        # （実測: anthropic/gemini は seed を拒否、claude-sonnet-5 は temperature も拒否）。
         litellm.drop_params = True
 
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
             "timeout": timeout,
         }
-        if seed is not None and model.startswith("openai/"):
-            kwargs["seed"] = seed
+        if is_gpt6_model(model):
+            kwargs["max_completion_tokens"] = max_tokens
+            if reasoning_effort:
+                kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
+            if seed is not None:
+                kwargs["seed"] = seed
+        else:
+            kwargs["max_tokens"] = max_tokens
+            kwargs["temperature"] = temperature
+            if seed is not None and model.startswith("openai/"):
+                kwargs["seed"] = seed
+            if reasoning_effort:
+                kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
         if tools:
             kwargs["tools"] = tools
         try:
@@ -246,8 +273,14 @@ def build_chat_prompt(query: str, locale: str = dataset.LOCALE) -> str:
     )
 
 
+# 商品コードの接尾辞は最大 63 文字に制限する（ESCI の product_id は ASIN 等で 10〜20 文字）。
+# 制限しないと、モデルが "ESCI-JP-ESCI-JP-..." のような壊れた出力をしたとき
+# 2460 文字のコードとして抽出され、records 生成で落ちる（S4 実測）。
+_CODE_SUFFIX = r"([A-Za-z0-9][A-Za-z0-9._\-]{0,62})"
+
+
 def _code_pattern(locale: str = dataset.LOCALE) -> re.Pattern[str]:
-    return re.compile(re.escape(dataset.code_prefix(locale)) + r"([A-Za-z0-9][A-Za-z0-9._\-]*)")
+    return re.compile(re.escape(dataset.code_prefix(locale)) + _CODE_SUFFIX)
 
 
 def parse_ranked_codes(
@@ -278,7 +311,8 @@ def extract_known_ids(text: str, known_ids: Iterable[str] | None) -> list[str]:
     if not known_ids or not text:
         return []
     hits: list[tuple[int, str]] = []
-    for product_id in set(str(pid) for pid in known_ids):
+    known_collection = known_ids if isinstance(known_ids, (set, frozenset)) else set(known_ids)
+    for product_id in (str(pid) for pid in known_collection):
         if not product_id:
             continue
         pattern = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(product_id) + r"(?![A-Za-z0-9_])")
@@ -296,16 +330,23 @@ def extract_known_ids(text: str, known_ids: Iterable[str] | None) -> list[str]:
     return ordered
 
 
-def extract_name_matches(text: str, names: Mapping[str, str]) -> list[str]:
-    """商品名の部分一致から product_id を出現順に抽出する（チャット面の補助）。"""
+def extract_name_matches(
+    text: str, names: Mapping[str, str] | Sequence[tuple[str, str]]
+) -> list[str]:
+    """商品名の部分一致から product_id を出現順に抽出する（チャット面の補助）。
+
+    `names` は {商品名: product_id} か、事前に小文字化した (lower_name, product_id) の列。
+    カタログが 8 万件ある S4 では毎回 lower() すると CPU を食うので事前計算を使う。
+    """
     if not text or not names:
         return []
     normalized = text.lower()
     hits: list[tuple[int, str]] = []
-    for name, product_id in names.items():
+    items = names.items() if isinstance(names, Mapping) else names
+    for name, product_id in items:
         if not name:
             continue
-        position = normalized.find(name.lower())
+        position = normalized.find(name if isinstance(names, Mapping) is False else name.lower())
         if position >= 0:
             hits.append((position, product_id))
     hits.sort(key=lambda item: (item[0], item[1]))
@@ -359,7 +400,11 @@ def extract_ranked_ids(
     - Track B の `/products/detail/<数値>` URL（`ec_id_map` が要る）
     - 商品名の部分一致（`allow_names`）
     """
-    known = set(known_ids) if known_ids is not None else None
+    known = (
+        known_ids
+        if isinstance(known_ids, (set, frozenset))
+        else (set(known_ids) if known_ids is not None else None)
+    )
     if ec_id_map is not None:
         events: list[tuple[int, str]] = []
         for match in _code_pattern(locale).finditer(text or ""):
@@ -419,6 +464,10 @@ class RunConfig:
     temperature: float = DEFAULT_TEMPERATURE
     max_tokens: int = DEFAULT_MAX_TOKENS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    reasoning_effort: str | None = DEFAULT_REASONING_EFFORT
+    concurrency: int = 1
+    budget_usd: float | None = None
+    mcp_rate_per_minute: int | None = 540
     top_k: int = 10
     locale: str = dataset.LOCALE
     data_dir: str | None = None
@@ -439,10 +488,104 @@ class RunContext:
     chat_client: Any = None
     mcp_client: Any = None
     mcp_tools: list[dict[str, Any]] | None = None
+    mcp_factory: Callable[[], Any] | None = None
     env: esci_fixtures.EsciEccubeEnv | None = None
     ec_id_map: dict[int, str] | None = None
     fixture_meta: dict[str, Any] | None = None
     catalog_names: dict[str, str] | None = None
+    catalog_name_pairs: list[tuple[str, str]] | None = None
+    catalog_product_ids: frozenset[str] | None = None
+    chat_provider_model: tuple[str, str] | None = None
+    mcp_limiter: "_Limiter | None" = None
+
+
+class _Budget:
+    """スレッド安全な費用の累計と上限判定。"""
+
+    def __init__(self, limit_usd: float | None) -> None:
+        self.limit_usd = limit_usd
+        self.spent = 0.0
+        self._lock = threading.Lock()
+
+    def add(self, cost: float) -> None:
+        with self._lock:
+            self.spent += float(cost)
+
+    def exceeded(self) -> bool:
+        if self.limit_usd is None:
+            return False
+        with self._lock:
+            return self.spent >= self.limit_usd
+
+
+class _Limiter:
+    """スレッド間で共有する単純なレートリミッタ（呼び出し間隔を空ける）。
+
+    MCP の製品側レート制限は mcp_request=600/分（IP 単位）、ツール既定=120/分。
+    並列で叩くと 429 になるので、クライアント側で 480/分に抑える。
+    """
+
+    def __init__(self, per_minute: int | None) -> None:
+        self.interval = (60.0 / per_minute) if per_minute else 0.0
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def acquire(self) -> None:
+        if self.interval <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            wait = self._next - now
+            self._next = (self._next if wait > 0 else now) + self.interval
+        if wait > 0:
+            time.sleep(wait)
+
+
+class _PacedMcpClient:
+    """`call_tool` の前にレートリミッタを待つ MCP クライアントのラッパー。"""
+
+    def __init__(self, client: Any, limiter: _Limiter) -> None:
+        self._client = client
+        self._limiter = limiter
+
+    def call_tool(self, name: str, arguments: Mapping[str, Any] | None = None) -> Any:
+        self._limiter.acquire()
+        return self._client.call_tool(name, arguments)
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._client, item)
+
+
+class _ThreadMcpClients:
+    """スレッドごとに 1 つの MCP クライアント（OAuth 済み）を使う。"""
+
+    def __init__(self, context: RunContext) -> None:
+        self._context = context
+        self._local = threading.local()
+
+    def get(self) -> Any:
+        if self._context.mcp_client is not None:
+            return self._context.mcp_client
+        client = getattr(self._local, "client", None)
+        if client is None:
+            if self._context.mcp_factory is None:
+                raise RuntimeError("mcp client is unavailable")
+            client = self._context.mcp_factory()
+            self._local.client = client
+        return client
+
+
+@dataclass
+class SurfaceOutcome:
+    ranked: list[str] = field(default_factory=list)
+    strategy: str = "none"
+    failure_reason: str | None = None
+    tool_calls: int = 0
+    tool_names: list[str] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    raw_logs: list[dict[str, Any]] = field(default_factory=list)
 
 
 def default_run_dir(config: RunConfig) -> Path:
@@ -452,28 +595,29 @@ def default_run_dir(config: RunConfig) -> Path:
     return root / "runs" / f"{stamp}-{config.surface}-{model_slug}"
 
 
+def _safe_product_code(product_id: str, locale: str = dataset.LOCALE) -> str:
+    """表示用の商品コード。壊れた（長すぎる）ID でも落ちないようにする。"""
+    try:
+        return dataset.product_code(product_id, locale)
+    except ValueError:
+        return str(product_id)[:64]
+
+
 def make_record(
     *,
     config: RunConfig,
     query_record: dataset.QueryRecord,
     trial: int,
-    ranked_ids: Sequence[str],
-    candidate_ids: Sequence[str],
-    failure_reason: str | None,
-    tool_calls: int,
-    tool_names: Sequence[str],
-    input_tokens: int,
-    output_tokens: int,
-    cost_usd: float,
+    outcome: SurfaceOutcome,
+    candidate_ids: Sequence[str] | frozenset[str],
     duration_ms: int,
-    strategy: str,
 ) -> dict[str, Any]:
     qrels = query_record.qrels()
     result = scoring.score_query(
-        ranked_ids,
+        outcome.ranked,
         qrels,
         candidate_ids=candidate_ids,
-        failure_reason=failure_reason,
+        failure_reason=outcome.failure_reason,
     )
     meta = SURFACE_META.get(config.surface, {"track": "?", "kind": "?"})
     return {
@@ -484,14 +628,14 @@ def make_record(
         "track": meta["track"],
         "condition": config.condition,
         "ground_truth": qrels,
-        "ranked_product_ids": list(ranked_ids),
-        "ranked_product_codes": [dataset.product_code(pid, config.locale) for pid in ranked_ids],
-        "failure_reason": failure_reason,
-        "parse_strategy": strategy,
-        "tool_calls": tool_calls,
-        "tool_call_names": list(tool_names),
-        "tokens": {"input": input_tokens, "output": output_tokens},
-        "cost_usd": round(float(cost_usd), 6),
+        "ranked_product_ids": list(outcome.ranked),
+        "ranked_product_codes": [_safe_product_code(pid, config.locale) for pid in outcome.ranked],
+        "failure_reason": outcome.failure_reason,
+        "parse_strategy": outcome.strategy,
+        "tool_calls": outcome.tool_calls,
+        "tool_call_names": list(outcome.tool_names),
+        "tokens": {"input": outcome.input_tokens, "output": outcome.output_tokens},
+        "cost_usd": round(float(outcome.cost_usd), 8),
         "duration_ms": duration_ms,
         "metrics": result["metrics"],
         "complete_ranking": result["complete_ranking"],
@@ -510,17 +654,24 @@ def _baseline_surface(
     config: RunConfig,
     query_record: dataset.QueryRecord,
     order: Sequence[str],
-) -> tuple[list[str], str, str | None]:
+) -> SurfaceOutcome:
     if config.surface == "random":
-        return baselines.random_ranking(query_record.query_id, order, seed=config.seed), "random", None
+        return SurfaceOutcome(
+            ranked=baselines.random_ranking(query_record.query_id, order, seed=config.seed),
+            strategy="random",
+        )
     if config.surface in ("bm25-title", "bm25-full"):
         full = config.surface == "bm25-full"
         texts = {
-            pid: (query_record.candidates[pid].full_text() if full else query_record.candidates[pid].title)
+            pid: (
+                query_record.candidates[pid].full_text()
+                if full
+                else query_record.candidates[pid].title
+            )
             for pid in order
         }
         ranked = baselines.bm25_ranking(query_record.query, list(order), texts)
-        return ranked, config.surface, None
+        return SurfaceOutcome(ranked=ranked, strategy=config.surface)
     raise ValueError(f"unknown baseline surface: {config.surface}")
 
 
@@ -529,10 +680,9 @@ def _llm_candidates_surface(
     query_record: dataset.QueryRecord,
     order: Sequence[str],
     context: RunContext,
-    raw_logs: list[dict[str, Any]],
-) -> tuple[list[str], str, str | None, int, list[str], int, int, float]:
+) -> SurfaceOutcome:
     if context.llm is None:
-        return [], "none", "no_llm_client", 0, [], 0, 0, 0.0
+        return SurfaceOutcome(failure_reason="no_llm_client")
     candidates = [query_record.candidates[pid] for pid in order]
     messages = build_candidates_prompt(
         query_record.query,
@@ -548,46 +698,39 @@ def _llm_candidates_surface(
         temperature=config.temperature,
         max_tokens=config.max_tokens,
         seed=config.seed,
+        reasoning_effort=config.reasoning_effort,
     )
-    raw_logs.append(
-        {
-            "query_id": query_record.query_id,
-            "surface": config.surface,
-            "messages": messages,
-            "response": response.raw or {"text": response.text},
-            "failure_reason": response.failure_reason,
-        }
+    outcome = SurfaceOutcome(
+        input_tokens=response.input_tokens,
+        output_tokens=response.output_tokens,
+        cost_usd=response.cost_usd,
+        tool_calls=len(response.tool_calls),
+        tool_names=[call.get("name", "") for call in response.tool_calls],
+        raw_logs=[
+            {
+                "query_id": query_record.query_id,
+                "surface": config.surface,
+                "messages": messages,
+                "response": response.raw or {"text": response.text},
+                "failure_reason": response.failure_reason,
+            }
+        ],
     )
     if response.failure_reason:
-        return (
-            [],
-            "none",
-            response.failure_reason,
-            len(response.tool_calls),
-            [call.get("name", "") for call in response.tool_calls],
-            response.input_tokens,
-            response.output_tokens,
-            response.cost_usd,
-        )
+        outcome.failure_reason = response.failure_reason
+        return outcome
     ranked, strategy = extract_ranked_ids(
         response.text,
         locale=config.locale,
         known_ids=order,
     )
-    if ranked:
-        failure = None
-    else:
-        failure = "empty_output" if not (response.text or "").strip() else "empty_ranking"
-    return (
-        ranked,
-        strategy,
-        failure,
-        len(response.tool_calls),
-        [call.get("name", "") for call in response.tool_calls],
-        response.input_tokens,
-        response.output_tokens,
-        response.cost_usd,
-    )
+    outcome.ranked = ranked
+    outcome.strategy = strategy
+    if not ranked:
+        outcome.failure_reason = (
+            "empty_output" if not (response.text or "").strip() else "empty_ranking"
+        )
+    return outcome
 
 
 def mcp_tools_for_litellm(mcp_tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -624,7 +767,7 @@ def _rows_to_product_ids(
     rows: Any,
     ec_id_to_product: Mapping[int, str],
 ) -> tuple[list[str], int]:
-    """MCP ツールの戻り（行の配列 or {"products": ...}）を product_id 列にする。""" 
+    """MCP ツールの戻り（行の配列 or {"products": ...}）を product_id 列にする。"""
     if isinstance(rows, Mapping):
         rows = rows.get("products") or rows.get("items") or []
     if not isinstance(rows, list):
@@ -652,36 +795,39 @@ def _ec_cube_standard_surface(
     config: RunConfig,
     query_record: dataset.QueryRecord,
     context: RunContext,
-) -> tuple[list[str], str, str | None, int, list[str]]:
-    if context.mcp_client is None or context.ec_id_map is None:
-        return [], "none", "no_mcp_client", 0, []
-    result = context.mcp_client.call_tool(
+    mcp_client: Any,
+) -> SurfaceOutcome:
+    if mcp_client is None or context.ec_id_map is None:
+        return SurfaceOutcome(failure_reason="no_mcp_client")
+    result = mcp_client.call_tool(
         "search_products",
         {"keyword": query_record.query, "limit": config.top_k},
     )
+    outcome = SurfaceOutcome(tool_calls=1, tool_names=["search_products"], strategy="search_products")
     if isinstance(result, Mapping) and result.get("error"):
-        return [], "none", f"mcp_error: {result.get('error')}", 1, ["search_products"]
-    ids, unknown = _rows_to_product_ids(result, context.ec_id_map)
-    return ids, "search_products", None, 1, ["search_products"]
+        outcome.failure_reason = f"mcp_error: {result.get('error')}"
+        outcome.strategy = "none"
+        return outcome
+    ids, _unknown = _rows_to_product_ids(result, context.ec_id_map)
+    outcome.ranked = ids
+    return outcome
 
 
 def _mcp_llm_surface(
     config: RunConfig,
     query_record: dataset.QueryRecord,
     context: RunContext,
-    raw_logs: list[dict[str, Any]],
-) -> tuple[list[str], str, str | None, int, list[str], int, int, float]:
-    if context.llm is None or context.mcp_client is None or context.mcp_tools is None:
-        return [], "none", "no_mcp_client", 0, [], 0, 0, 0.0
+    mcp_client: Any,
+) -> SurfaceOutcome:
+    if context.llm is None or mcp_client is None or context.mcp_tools is None:
+        return SurfaceOutcome(failure_reason="no_mcp_client")
     tools = mcp_tools_for_litellm(context.mcp_tools)
+    if not tools:
+        return SurfaceOutcome(failure_reason="no_mcp_tools")
     messages: list[dict[str, Any]] = list(build_tools_prompt(query_record.query))
-    tool_names: list[str] = []
-    input_tokens = 0
-    output_tokens = 0
-    cost = 0.0
-    tool_calls = 0
-    fail: str | None = None
+    outcome = SurfaceOutcome()
     text = ""
+    fail: str | None = None
     for _step in range(max(1, config.max_tool_calls) + 1):
         response = context.llm.complete(
             messages,
@@ -690,11 +836,12 @@ def _mcp_llm_surface(
             max_tokens=config.max_tokens,
             seed=config.seed,
             tools=tools,
+            reasoning_effort=config.reasoning_effort,
         )
-        input_tokens += response.input_tokens
-        output_tokens += response.output_tokens
-        cost += response.cost_usd
-        raw_logs.append(
+        outcome.input_tokens += response.input_tokens
+        outcome.output_tokens += response.output_tokens
+        outcome.cost_usd += response.cost_usd
+        outcome.raw_logs.append(
             {
                 "query_id": query_record.query_id,
                 "surface": config.surface,
@@ -713,11 +860,13 @@ def _mcp_llm_surface(
                     "content": response.text or "",
                     "tool_calls": [
                         {
-                            "id": call.get("id") or f"call_{tool_calls + index}",
+                            "id": call.get("id") or f"call_{outcome.tool_calls + index}",
                             "type": "function",
                             "function": {
                                 "name": call.get("name", ""),
-                                "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=False),
+                                "arguments": json.dumps(
+                                    call.get("arguments") or {}, ensure_ascii=False
+                                ),
                             },
                         }
                         for index, call in enumerate(response.tool_calls)
@@ -726,74 +875,109 @@ def _mcp_llm_surface(
             )
             for call in response.tool_calls:
                 name = str(call.get("name", ""))
-                tool_calls += 1
-                tool_names.append(name)
-                result = context.mcp_client.call_tool(name, call.get("arguments") or {})
+                outcome.tool_calls += 1
+                outcome.tool_names.append(name)
+                result = mcp_client.call_tool(name, call.get("arguments") or {})
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": call.get("id") or f"call_{tool_calls}",
+                        "tool_call_id": call.get("id") or f"call_{outcome.tool_calls}",
                         "content": json.dumps(result, ensure_ascii=False)[:4000],
                     }
                 )
-                if tool_calls >= config.max_tool_calls:
+                if outcome.tool_calls >= config.max_tool_calls:
                     break
-            if tool_calls >= config.max_tool_calls:
+            if outcome.tool_calls >= config.max_tool_calls:
                 break
             continue
         text = response.text or ""
         break
 
-    if fail is None and not text:
-        fail = "empty_output"
     if fail is not None:
-        return [], "none", fail, tool_calls, tool_names, input_tokens, output_tokens, cost
+        outcome.failure_reason = fail
+        return outcome
+    if not text:
+        outcome.failure_reason = "empty_output"
+        return outcome
     names = _name_map(query_record, context, config) if config.allow_names else None
-    known = _known_product_ids(context, query_record)
     ranked, strategy = extract_ranked_ids(
         text,
         locale=config.locale,
         allow_names=config.allow_names,
         names=names,
         ec_id_map=context.ec_id_map,
-        known_ids=known,
+        known_ids=_small_known_ids(query_record),
     )
+    outcome.ranked = ranked
+    outcome.strategy = strategy
     if not ranked:
-        return [], "none", "empty_ranking", tool_calls, tool_names, input_tokens, output_tokens, cost
-    return ranked, strategy, None, tool_calls, tool_names, input_tokens, output_tokens, cost
+        outcome.failure_reason = "empty_ranking"
+    return outcome
 
 
 def _chat_llm_surface(
     config: RunConfig,
     query_record: dataset.QueryRecord,
     context: RunContext,
-    raw_logs: list[dict[str, Any]],
-) -> tuple[list[str], str, str | None]:
+) -> SurfaceOutcome:
     if context.chat_client is None:
-        return [], "none", "no_chat_client"
+        return SurfaceOutcome(failure_reason="no_chat_client")
     prompt = build_chat_prompt(query_record.query, locale=config.locale)
+    session_id = _uuid4()
     try:
-        payload = context.chat_client.chat(prompt, _uuid4())
+        payload = context.chat_client.chat(prompt, session_id)
     except Exception as exc:  # ChatApiError を含む
-        raw_logs.append(
+        return SurfaceOutcome(
+            failure_reason=f"chat_error: {type(exc).__name__}: {exc}",
+            raw_logs=[
+                {
+                    "query_id": query_record.query_id,
+                    "surface": config.surface,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "session_id": session_id,
+                    "failure_reason": f"chat_error: {type(exc).__name__}: {exc}",
+                }
+            ],
+        )
+    reply = str(payload.get("reply") or "") if isinstance(payload, Mapping) else ""
+    outcome = SurfaceOutcome(
+        raw_logs=[
             {
                 "query_id": query_record.query_id,
                 "surface": config.surface,
                 "messages": [{"role": "user", "content": prompt}],
-                "failure_reason": f"chat_error: {type(exc).__name__}: {exc}",
+                "session_id": session_id,
+                "response": payload if isinstance(payload, Mapping) else {"reply": reply},
+                "failure_reason": None,
             }
-        )
-        return [], "none", f"chat_error: {type(exc).__name__}: {exc}"
-    reply = str(payload.get("reply") or "") if isinstance(payload, Mapping) else ""
-    raw_logs.append(
-        {
-            "query_id": query_record.query_id,
-            "surface": config.surface,
-            "messages": [{"role": "user", "content": prompt}],
-            "response": payload if isinstance(payload, Mapping) else {"reply": reply},
-            "failure_reason": None,
-        }
+        ]
     )
+    tools_used = payload.get("tools_used") if isinstance(payload, Mapping) else None
+    if isinstance(tools_used, list):
+        outcome.tool_calls = len(tools_used)
+        outcome.tool_names = [str(t) for t in tools_used]
+
+    if context.env is not None:
+        try:
+            log = context.env.chat_log_for_session(session_id)
+        except Exception as exc:  # ログ取得失敗で採点は止めない
+            log = {"calls": 0, "token_input": 0, "token_output": 0, "provider_models": [], "error": str(exc)}
+        outcome.input_tokens = int(log.get("token_input") or 0)
+        outcome.output_tokens = int(log.get("token_output") or 0)
+        provider_models = log.get("provider_models") or []
+        if context.chat_provider_model and provider_models:
+            expected = tuple(context.chat_provider_model)
+            if any(tuple(pm) != expected for pm in provider_models):
+                outcome.failure_reason = (
+                    f"model_mismatch: expected {expected}, log={provider_models}"
+                )
+                outcome.cost_usd = estimate_cost(config.model, outcome.input_tokens, outcome.output_tokens)
+                return outcome
+    outcome.cost_usd = estimate_cost(config.model, outcome.input_tokens, outcome.output_tokens)
+
+    if not reply.strip():
+        outcome.failure_reason = "empty_output"
+        return outcome
     names = _name_map(query_record, context, config) if config.allow_names else None
     ranked, strategy = extract_ranked_ids(
         reply,
@@ -801,12 +985,13 @@ def _chat_llm_surface(
         allow_names=config.allow_names,
         names=names,
         ec_id_map=context.ec_id_map,
-        known_ids=_known_product_ids(context, query_record),
+        known_ids=_small_known_ids(query_record),
     )
+    outcome.ranked = ranked
+    outcome.strategy = strategy
     if not ranked:
-        reason = "empty_output" if not reply.strip() else "empty_ranking"
-        return [], "none", reason
-    return ranked, strategy, None
+        outcome.failure_reason = "empty_ranking"
+    return outcome
 
 
 def _uuid4() -> str:
@@ -819,15 +1004,23 @@ def _name_map(
     query_record: dataset.QueryRecord,
     context: RunContext,
     config: RunConfig,
-) -> dict[str, str]:
-    """商品名 → product_id。クエリの候補（Track A/B とも）から作る。"""
-    if context.catalog_names:
-        return dict(context.catalog_names)
+) -> Mapping[str, str] | Sequence[tuple[str, str]]:
+    """商品名 → product_id。カタログ全体の名前（事前計算済み）があればそれを優先する。"""
+    if context.catalog_name_pairs:
+        return context.catalog_name_pairs
     names: dict[str, str] = {}
     for pid, candidate in query_record.candidates.items():
         if candidate.title:
             names[candidate.title] = pid
     return names
+
+
+def _small_known_ids(query_record: dataset.QueryRecord) -> frozenset[str]:
+    """候補 ID だけ（Track B のカタログ全件を走査しない）。
+
+    bare ID 抽出をカタログ全体で行うと 8 万件の正規表現走査になる（S4 実測で CPU 98%）。
+    """
+    return frozenset(query_record.candidates)
 
 
 def _known_product_ids(context: RunContext, query_record: dataset.QueryRecord) -> set[str]:
@@ -856,6 +1049,76 @@ def _resolve_query_ids(
     return dataset.select_queries(all_ids, count, seed=config.seed)
 
 
+def _run_one(
+    config: RunConfig,
+    meta: Mapping[str, str],
+    query_record: dataset.QueryRecord,
+    trial: int,
+    order: Sequence[str] | None,
+    catalog_ids: frozenset[str] | Sequence[str] | None,
+    context: RunContext,
+    clients: _ThreadMcpClients,
+    budget: _Budget,
+    raw_dir: Path,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    try:
+        if budget.exceeded():
+            outcome = SurfaceOutcome(failure_reason="budget_exceeded")
+        elif meta["kind"] == "baseline":
+            outcome = _baseline_surface(config, query_record, order or [])
+        elif config.surface == "llm-candidates":
+            outcome = _llm_candidates_surface(config, query_record, order or [], context)
+        elif config.surface == "ec-cube-standard":
+            outcome = _ec_cube_standard_surface(config, query_record, context, clients.get())
+        elif config.surface == "mcp+llm":
+            outcome = _mcp_llm_surface(config, query_record, context, clients.get())
+        elif config.surface == "chat+llm":
+            outcome = _chat_llm_surface(config, query_record, context)
+        else:  # pragma: no cover - SURFACE_META と同期している
+            outcome = SurfaceOutcome(failure_reason=f"unimplemented_surface: {config.surface}")
+    except Exception as exc:  # 1 エピソードの失敗で全体を止めない
+        outcome = SurfaceOutcome(failure_reason=f"runner_error: {type(exc).__name__}: {exc}")
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    budget.add(outcome.cost_usd)
+    candidate_ids = order if meta["track"] == "A" else catalog_ids
+    if candidate_ids is None:  # pragma: no cover - track A は order が必ずある
+        candidate_ids = []
+    try:
+        record = make_record(
+            config=config,
+            query_record=query_record,
+            trial=trial,
+            outcome=outcome,
+            candidate_ids=candidate_ids,
+            duration_ms=duration_ms,
+        )
+    except Exception as exc:  # 記録作成の失敗で run 全体を止めない（失敗として 0 点）
+        record = make_record(
+            config=config,
+            query_record=query_record,
+            trial=trial,
+            outcome=SurfaceOutcome(failure_reason=f"record_error: {type(exc).__name__}: {exc}"),
+            candidate_ids=candidate_ids,
+            duration_ms=duration_ms,
+        )
+    if outcome.raw_logs:
+        slug = (config.model or "none").replace("/", "-")
+        raw_path = (
+            raw_dir
+            / f"{config.surface}-{slug}-{config.condition}-{query_record.query_id}.{trial}.json"
+        )
+        try:
+            raw_path.write_text(
+                json.dumps(outcome.raw_logs, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:  # pragma: no cover - ディスク障害で採点を止めない
+            pass
+    return record
+
+
 def run(
     config: RunConfig,
     *,
@@ -881,22 +1144,19 @@ def run(
     # Track B は固定カタログを投入してから測る。
     catalog_ids: list[str] = []
     if track == "B":
-        fixture, product_map = esci_fixtures.build_fixture(queries, query_ids, locale=config.locale)
+        fixture, _product_map = esci_fixtures.build_fixture(queries, query_ids, locale=config.locale)
         fixture_path = run_dir / "esci_fixture.json"
         fixture_meta = esci_fixtures.write_fixture(fixture, fixture_path)
         context.fixture_meta = fixture_meta
-        catalog_ids = sorted(
-            pid for qid in query_ids for pid in queries[qid].candidates
-        )
-        catalog_ids = sorted(set(catalog_ids))
-        if config.seed_fixtures and context.env is not None:
-            context.env.seed(fixture_path)
-            context.env.snapshot()
+        catalog_ids = sorted({pid for qid in query_ids for pid in queries[qid].candidates})
+        if context.env is not None:
+            if config.seed_fixtures:
+                context.env.seed(fixture_path)
+                context.env.snapshot()
             ec_map = context.env.product_id_map()
-            code_to_id = ec_map
             context.ec_id_map = {
                 ec_id: dataset.product_id_from_code(code, config.locale)
-                for code, ec_id in code_to_id.items()
+                for code, ec_id in ec_map.items()
             }
             context.fixture_meta["ec_products"] = len(ec_map)
         if context.catalog_names is None:
@@ -906,15 +1166,32 @@ def run(
                     if candidate.title:
                         names.setdefault(candidate.title, pid)
             context.catalog_names = names
+            context.catalog_name_pairs = [
+                (name.lower(), pid) for name, pid in names.items() if name
+            ]
+            context.catalog_product_ids = frozenset(catalog_ids)
 
-    candidate_sets = {
-        qid: (
-            dataset.assign_candidate_order(qid, queries[qid].candidate_ids(), seed=config.seed)
-            if track == "A"
-            else list(catalog_ids)
-        )
-        for qid in query_ids
-    }
+    # チャット面は推論モデルを設定 DB に反映してから測る（ベースライン復元の後）。
+    if meta["kind"] == "chat":
+        if context.chat_provider_model is None:
+            try:
+                context.chat_provider_model = esci_fixtures.parse_chat_model(config.model)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+        if context.env is not None:
+            context.env.set_chat_model(*context.chat_provider_model)
+
+    if track == "A":
+        candidate_sets = {
+            qid: dataset.assign_candidate_order(qid, queries[qid].candidate_ids(), seed=config.seed)
+            for qid in query_ids
+        }
+        catalog_for_scoring: frozenset[str] | None = None
+    else:
+        # Track B の候補はカタログ全体（S4 では約 80,000 件）。クエリごとに複製すると
+        # メモリを食うので、1 つの frozenset を全レコードで共有する。
+        candidate_sets = {}
+        catalog_for_scoring = frozenset(catalog_ids)
     manifest = dataset.build_manifest(
         config.split,
         query_ids=query_ids,
@@ -928,6 +1205,7 @@ def run(
     manifest["surface"] = config.surface
     manifest["track"] = track
     manifest["run"] = config.to_dict()
+    manifest["model_settings"] = _model_settings(config, context)
     manifest["product_map"] = {
         pid: dataset.product_code(pid, config.locale)
         for qid in query_ids
@@ -951,8 +1229,6 @@ def run(
         payload = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         (run_dir / "manifest.json").write_text(payload, encoding="utf-8")
         if config.append:
-            # --append で複数 surface を 1 ディレクトリにまとめると manifest.json は
-            # 最後の 1 回になる。設定を失わないよう surface ごとにも残す。
             slug = (config.model or "none").replace("/", "-")
             per_run = run_dir / "manifests" / f"{config.surface}-{slug}-{config.condition}.json"
             per_run.parent.mkdir(parents=True, exist_ok=True)
@@ -963,85 +1239,75 @@ def run(
     if config.append and records_path.is_file():
         existing = load_records(run_dir)
     records: list[dict[str, Any]] = []
+    budget = _Budget(config.budget_usd)
+    clients = _ThreadMcpClients(context)
+    tasks = [(qid, trial) for qid in query_ids for trial in range(config.trials)]
+    budget_exceeded = False
+
     with records_path.open("w", encoding="utf-8") as handle:
-        for query_id in query_ids:
-            query_record = queries[query_id]
-            order = candidate_sets[query_id]
-            for trial in range(config.trials):
-                started = time.perf_counter()
-                raw_logs: list[dict[str, Any]] = []
-                tool_calls = 0
-                tool_names: list[str] = []
-                input_tokens = 0
-                output_tokens = 0
-                cost = 0.0
-                strategy = ""
-                failure: str | None = None
-                ranked: list[str] = []
-
-                if meta["kind"] == "baseline":
-                    ranked, strategy, failure = _baseline_surface(config, query_record, order)
-                elif config.surface == "llm-candidates":
-                    (
-                        ranked,
-                        strategy,
-                        failure,
-                        tool_calls,
-                        tool_names,
-                        input_tokens,
-                        output_tokens,
-                        cost,
-                    ) = _llm_candidates_surface(config, query_record, order, context, raw_logs)
-                elif config.surface == "ec-cube-standard":
-                    ranked, strategy, failure, tool_calls, tool_names = _ec_cube_standard_surface(
-                        config, query_record, context
-                    )
-                elif config.surface == "mcp+llm":
-                    (
-                        ranked,
-                        strategy,
-                        failure,
-                        tool_calls,
-                        tool_names,
-                        input_tokens,
-                        output_tokens,
-                        cost,
-                    ) = _mcp_llm_surface(config, query_record, context, raw_logs)
-                elif config.surface == "chat+llm":
-                    ranked, strategy, failure = _chat_llm_surface(config, query_record, context, raw_logs)
-                else:  # pragma: no cover - SURFACE_META と同期している
-                    failure = f"unimplemented_surface: {config.surface}"
-
-                duration_ms = int((time.perf_counter() - started) * 1000)
-                candidate_ids = order if track == "A" else catalog_ids
-                record = make_record(
-                    config=config,
-                    query_record=query_record,
-                    trial=trial,
-                    ranked_ids=ranked,
-                    candidate_ids=candidate_ids,
-                    failure_reason=failure,
-                    tool_calls=tool_calls,
-                    tool_names=tool_names,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cost_usd=cost,
-                    duration_ms=duration_ms,
-                    strategy=strategy,
+        if config.concurrency <= 1:
+            for query_id, trial in tasks:
+                if budget.exceeded():
+                    budget_exceeded = True
+                    break
+                record = _run_one(
+                    config,
+                    meta,
+                    queries[query_id],
+                    trial,
+                    candidate_sets.get(query_id),
+                    catalog_for_scoring,
+                    context,
+                    clients,
+                    budget,
+                    raw_dir,
                 )
                 records.append(record)
                 handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
                 handle.flush()
-                if raw_logs:
-                    slug = (config.model or "none").replace("/", "-")
-                    raw_path = (
-                        raw_dir
-                        / f"{config.surface}-{slug}-{config.condition}-{query_id}.{trial}.json"
-                    )
-                    raw_path.write_text(
-                        json.dumps(raw_logs, ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8",
-                    )
+                _progress(len(records), len(tasks), budget, config.surface)
+        else:
+            with ThreadPoolExecutor(max_workers=max(1, config.concurrency)) as pool:
+                pending: dict[Future[dict[str, Any]], tuple[str, int]] = {}
+                iterator = iter(tasks)
+                exhausted = False
+                while True:
+                    while not exhausted and len(pending) < max(1, config.concurrency) * 2:
+                        if budget.exceeded():
+                            budget_exceeded = True
+                            exhausted = True
+                            break
+                        try:
+                            query_id, trial = next(iterator)
+                        except StopIteration:
+                            exhausted = True
+                            break
+                        future = pool.submit(
+                            _run_one,
+                            config,
+                            meta,
+                            queries[query_id],
+                            trial,
+                            candidate_sets.get(query_id),
+                            catalog_for_scoring,
+                            context,
+                            clients,
+                            budget,
+                            raw_dir,
+                        )
+                        pending[future] = (query_id, trial)
+                    if not pending:
+                        break
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        pending.pop(future)
+                        record = future.result()
+                        records.append(record)
+                        handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+                        handle.flush()
+                        _progress(len(records), len(tasks), budget, config.surface)
+                    if exhausted and not pending:
+                        break
 
         if config.append:
             merged: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -1054,25 +1320,79 @@ def run(
                     item.get("condition"),
                 )
                 merged[key] = item
-            all_records = [
+            records_out = [
                 merged[key]
                 for key in sorted(merged, key=lambda k: tuple(str(part) for part in k))
             ]
             handle.seek(0)
             handle.truncate()
-            for item in all_records:
+            for item in records_out:
                 handle.write(json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n")
-            records_out = all_records
         else:
             records_out = list(records)
 
+    if budget_exceeded:
+        manifest["budget_exceeded"] = True
+        if write_manifest:
+            payload = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            (run_dir / "manifest.json").write_text(payload, encoding="utf-8")
+        print(
+            f"[esci-runner] budget exceeded: spent=${budget.spent:.4f} limit=${config.budget_usd}. "
+            f"stopped after {len(records_out)} records (planned {len(tasks)}).",
+            file=sys.stderr,
+        )
+
     summary = write_summary(run_dir, records_out)
+    spent = sum(float(r.get("cost_usd") or 0.0) for r in records_out)
+    print(
+        f"[esci-runner] {config.surface}: {len(records_out)} records, cost=${spent:.6f}"
+        + (f" (budget ${config.budget_usd})" if config.budget_usd else ""),
+        file=sys.stderr,
+    )
     return {
         "run_dir": str(run_dir),
         "records": records_out,
         "summary": summary,
         "manifest": manifest,
+        "budget_exceeded": budget_exceeded,
+        "cost_usd": spent,
     }
+
+
+def _progress(done: int, total: int, budget: _Budget, surface: str) -> None:
+    if done % 500 == 0 or done == total:
+        spent = budget.spent
+        print(
+            f"[esci-runner] {surface}: {done}/{total} records, spent=${spent:.6f}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _model_settings(config: RunConfig, context: RunContext) -> dict[str, Any]:
+    """実行時のモデル設定を manifest に残す（送った値と送らなかった値を区別）。"""
+    gpt6 = is_gpt6_model(config.model)
+    settings: dict[str, Any] = {
+        "model": config.model,
+        "temperature_requested": config.temperature,
+        "temperature_applied": None if gpt6 else config.temperature,
+        "temperature_note": (
+            "gpt-6-luna rejects temperature 0.0 (only the default 1 is supported); "
+            "the request omits temperature"
+            if gpt6
+            else None
+        ),
+        "seed_requested": config.seed,
+        "seed_applied": config.seed if config.model.startswith("openai/") else None,
+        "reasoning_effort": config.reasoning_effort if gpt6 else None,
+        "max_tokens_param": "max_completion_tokens" if gpt6 else "max_tokens",
+        "max_tokens": config.max_tokens,
+        "chat_provider_model": list(context.chat_provider_model)
+        if context.chat_provider_model
+        else None,
+        "concurrency": config.concurrency,
+    }
+    return settings
 
 
 def _load_download_manifest(root: Path) -> dict[str, Any] | None:
@@ -1251,6 +1571,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run_p.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     run_p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     run_p.add_argument("--max-tool-calls", type=int, default=DEFAULT_MAX_TOOL_CALLS)
+    run_p.add_argument("--reasoning-effort", default=DEFAULT_REASONING_EFFORT)
+    run_p.add_argument("--concurrency", type=int, default=1)
+    run_p.add_argument("--budget-usd", type=float, default=None)
+    run_p.add_argument("--mcp-rate-per-minute", type=int, default=540)
     run_p.add_argument("--top-k", type=int, default=10)
     run_p.add_argument("--run-dir", default=None)
     run_p.add_argument("--data-dir", default=None)
@@ -1264,32 +1588,74 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _mcp_credentials(index: int) -> tuple[str, str]:
+    """MCP の OAuth ログインに使う会員。0 番は τ-bench と同じ会員。"""
+    data = json.loads(
+        (Path(__file__).resolve().parent.parent / "eccube" / "fixtures" / "fixtures.json")
+        .read_text(encoding="utf-8")
+    )
+    base = data.get("customer") or {}
+    email = base.get("email", "")
+    password = base.get("password", "")
+    if index <= 0:
+        return email, password
+    return f"bench-buyer{index}@example.com", password
+
+
+def _connect_mcp(base_url: str, customer_index: int = 0) -> Any:
+    from eccube.mcp_client import McpClient
+
+    email, password = _mcp_credentials(customer_index)
+    client = McpClient(base_url=base_url, email=email, password=password)
+    if not client.authenticate():
+        raise RuntimeError(f"MCP auth failed (customer {customer_index}): {client.last_error}")
+    client.handshake()
+    return client
+
+
 def _build_context(config: RunConfig, *, offline: bool) -> RunContext:
     context = RunContext()
     meta = SURFACE_META[config.surface]
     if meta["kind"] in ("llm", "llm-tools") and not offline:
         context.llm = LitellmClient()
     if meta["kind"] in ("ec-cube", "llm-tools") and not offline:
-        try:
-            from eccube.mcp_client import McpClient
-
-            env = esci_fixtures.EsciEccubeEnv()
-            context.env = env
-            client = McpClient(base_url=env.base_url)
-            if not client.authenticate():
-                raise RuntimeError(f"MCP auth failed: {client.last_error}")
-            client.handshake()
-            context.mcp_client = client
-            context.mcp_tools = client.list_tools()
-            if context.env.is_running():
-                mapping = context.env.product_id_map()
-                context.ec_id_map = {
-                    ec_id: dataset.product_id_from_code(code, config.locale)
-                    for code, ec_id in mapping.items()
-                }
-        except Exception as exc:
-            raise SystemExit(f"MCP クライアントを用意できません: {exc}") from exc
+        env = esci_fixtures.EsciEccubeEnv()
+        context.env = env
+        limiter = _Limiter(config.mcp_rate_per_minute)
+        context.mcp_limiter = limiter
+        probe: Any = None
+        tools: list[dict[str, Any]] = []
+        last_error: Any = None
+        # MCP はレート制限（600/分・IP）で tools/list が [] を返すことがある。
+        # 空のまま進むと「ツールなしの LLM」を測ってしまうので、取れるまで待つ。
+        for _attempt in range(8):
+            try:
+                probe = _connect_mcp(env.base_url)
+                tools = probe.list_tools()
+                if tools:
+                    break
+                last_error = getattr(probe, "last_error", None)
+            except Exception as exc:  # 認証・ハンドシェイクもレート制限されうる
+                probe = None
+                last_error = exc
+            time.sleep(10)
+        if not tools or probe is None:
+            raise SystemExit(f"MCP の tools/list を取得できません: {last_error}")
+        context.mcp_tools = tools
+        if config.concurrency <= 1:
+            context.mcp_client = _PacedMcpClient(probe, limiter)
+        else:
+            counter = itertools.count(1)
+            context.mcp_factory = lambda base_url=env.base_url: _PacedMcpClient(
+                _connect_mcp(base_url, next(counter) % esci_fixtures.ESCI_MCP_CUSTOMERS),
+                limiter,
+            )
+            context.mcp_client = None
     if meta["kind"] == "chat" and not offline:
+        try:
+            context.chat_provider_model = esci_fixtures.parse_chat_model(config.model)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         try:
             from eccube.chat_client import ChatClient
 
@@ -1324,6 +1690,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         temperature=args.temperature,
         max_tokens=args.max_tokens,
         max_tool_calls=args.max_tool_calls,
+        reasoning_effort=args.reasoning_effort or None,
+        concurrency=args.concurrency,
+        budget_usd=args.budget_usd,
+        mcp_rate_per_minute=args.mcp_rate_per_minute,
         top_k=args.top_k,
         data_dir=args.data_dir,
         run_dir=args.run_dir,

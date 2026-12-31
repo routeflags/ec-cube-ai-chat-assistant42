@@ -246,6 +246,12 @@ ESCI_TRIALS ?= 1
 ESCI_SEED ?= 300
 ESCI_CONDITION ?= title-only
 ESCI_RUN_DIR ?=
+ESCI_MAX_TOKENS ?= 1200
+ESCI_REASONING ?= none
+ESCI_CONCURRENCY ?= 1
+ESCI_BUDGET_USD ?=
+ESCI_MCP_RATE ?= 540
+ESCI_APPEND ?=
 
 bench-esci-up:
 	bash bench/esci/scripts/up.sh
