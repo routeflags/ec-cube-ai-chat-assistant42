@@ -128,8 +128,7 @@ class TestSelection:
     def test_select_smoke_5_train_queries_is_stable(self):
         ids = [f"{100000 + i}" for i in range(7284)]
         selected = dataset.select_queries(ids, 5, seed=300)
-        assert selected == dataset.select_queries(ids, 5, seed=300)
-        assert len(set(selected)) == 5
+        assert selected == ["102597", "102761", "103162", "105660", "106834"]
 
     def test_candidate_order_is_label_independent_and_deterministic(self):
         ids = ["p1", "p2", "p3", "p4"]
@@ -250,6 +249,8 @@ class TestRealData:
         queries, _ = dataset.build_dataset("test")
         selected = dataset.select_queries(queries, 100, seed=300)
         assert len(selected) == 100
+        assert selected[:3] == ["10191", "114533", "116117"]
+        assert selected[-3:] == ["85443", "8639", "93600"]
         assert selected == dataset.select_queries(list(reversed(list(queries))), 100, seed=300)
         digest = hashlib.sha256(",".join(selected).encode()).hexdigest()
-        assert len(digest) == 64
+        assert digest == "cf32592a6e43536a60909e4acbe339fdbf605ee49e800e96ac5c9c224e1edac5"

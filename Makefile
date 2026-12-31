@@ -252,12 +252,13 @@ ESCI_CONCURRENCY ?= 1
 ESCI_BUDGET_USD ?=
 ESCI_MCP_RATE ?= 540
 ESCI_APPEND ?=
+ESCI_BENCH_PROJECT ?= eccube-bench-esci
 
 bench-esci-up:
 	bash bench/esci/scripts/up.sh
 
 bench-esci-down:
-	docker compose -p eccube-bench-esci -f bench/esci/compose.yml down
+	docker compose -p $(ESCI_BENCH_PROJECT) -f bench/esci/compose.yml down
 
 bench-esci-data:
 	PYTHONPATH=bench uv run --project bench python -m esci.download
@@ -270,6 +271,12 @@ bench-esci-run:
 	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
 		--surface $(ESCI_SURFACE) --split $(ESCI_SPLIT) --model $(ESCI_MODEL) \
 		--condition $(ESCI_CONDITION) --trials $(ESCI_TRIALS) --seed $(ESCI_SEED) \
+		$(if $(ESCI_MAX_TOKENS),--max-tokens $(ESCI_MAX_TOKENS)) \
+		$(if $(ESCI_REASONING),--reasoning-effort $(ESCI_REASONING)) \
+		$(if $(ESCI_CONCURRENCY),--concurrency $(ESCI_CONCURRENCY)) \
+		$(if $(ESCI_MCP_RATE),--mcp-rate-per-minute $(ESCI_MCP_RATE)) \
+		$(if $(ESCI_BUDGET_USD),--budget-usd $(ESCI_BUDGET_USD)) \
+		$(if $(ESCI_APPEND),--append) \
 		$(if $(filter $(ESCI_QUERIES),all),,--queries $(ESCI_QUERIES)) \
 		$(if $(ESCI_RUN_DIR),--run-dir $(ESCI_RUN_DIR))
 

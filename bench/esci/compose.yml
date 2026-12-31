@@ -42,8 +42,9 @@ services:
       - ../..:/var/www/html/app/Plugin/AiChatAssistant42
       - esci_plugin_vendor:/var/www/html/app/Plugin/AiChatAssistant42/vendor
     environment:
-      APP_ENV: "dev"
-      APP_DEBUG: 1
+      # up.sh が ESCI_APP_ENV / ESCI_APP_DEBUG を渡す（既定 dev / 1）。
+      APP_ENV: "${ESCI_APP_ENV:-dev}"
+      APP_DEBUG: "${ESCI_APP_DEBUG:-1}"
       DATABASE_URL: "pgsql://eccube:eccube@postgres:5432/eccube?serverVersion=17&charset=utf8"
       DATABASE_SERVER_VERSION: 17
       # .env（up.sh が書く）と必ず同じ値にする。ずれると CLI で作った

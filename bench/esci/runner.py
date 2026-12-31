@@ -62,6 +62,20 @@ DEFAULT_MAX_TOOL_CALLS = 8
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_REASONING_EFFORT = "none"
 
+# `mcp+llm` で LLM に渡す MCP ツール（catalog 参照系のみ）。実行ループでも
+# この許可リスト以外は呼ばない（製品 MCP には注文確定系のツールもある）。
+MCP_ALLOWED_TOOLS: frozenset[str] = frozenset(
+    {
+        "search_products",
+        "get_product_detail",
+        "get_stock",
+        "get_categories",
+        "get_category_products",
+        "get_tags",
+        "search_by_tag",
+    }
+)
+
 
 def is_gpt6_model(model: str) -> bool:
     return model.startswith("openai/gpt-6")
@@ -158,8 +172,8 @@ class LitellmClient(LlmClient):
             kwargs["temperature"] = temperature
             if seed is not None and model.startswith("openai/"):
                 kwargs["seed"] = seed
-            if reasoning_effort:
-                kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
+            # `reasoning_effort` は gpt-6 系だけが受け付ける（既定モデル
+            # openai/gpt-4o などに送ると 400 になりうる）。非 gpt-6 では送らない。
         if tools:
             kwargs["tools"] = tools
         try:
@@ -522,7 +536,7 @@ class _Limiter:
     """スレッド間で共有する単純なレートリミッタ（呼び出し間隔を空ける）。
 
     MCP の製品側レート制限は mcp_request=600/分（IP 単位）、ツール既定=120/分。
-    並列で叩くと 429 になるので、クライアント側で 480/分に抑える。
+    並列で叩くと 429 になるので、クライアント側で 540/分に抑える。
     """
 
     def __init__(self, per_minute: int | None) -> None:
@@ -637,6 +651,7 @@ def make_record(
         "tokens": {"input": outcome.input_tokens, "output": outcome.output_tokens},
         "cost_usd": round(float(outcome.cost_usd), 8),
         "duration_ms": duration_ms,
+        "failed": result["failed"],
         "metrics": result["metrics"],
         "complete_ranking": result["complete_ranking"],
         "zero_relevant": result["zero_relevant"],
@@ -735,19 +750,10 @@ def _llm_candidates_surface(
 
 def mcp_tools_for_litellm(mcp_tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """MCP の tool 定義を OpenAI function 形式にする（catalog 系のみ）。"""
-    allowed = {
-        "search_products",
-        "get_product_detail",
-        "get_stock",
-        "get_categories",
-        "get_category_products",
-        "get_tags",
-        "search_by_tag",
-    }
     converted: list[dict[str, Any]] = []
     for tool in mcp_tools:
         name = str(tool.get("name", ""))
-        if name not in allowed:
+        if name not in MCP_ALLOWED_TOOLS:
             continue
         schema = tool.get("inputSchema") or {"type": "object", "properties": {}}
         converted.append(
@@ -845,7 +851,7 @@ def _mcp_llm_surface(
             {
                 "query_id": query_record.query_id,
                 "surface": config.surface,
-                "messages": messages,
+                "messages": list(messages),
                 "response": response.raw or {"text": response.text},
                 "failure_reason": response.failure_reason,
             }
@@ -854,39 +860,55 @@ def _mcp_llm_surface(
             fail = response.failure_reason
             break
         if response.tool_calls:
+            # tool_call_id は assistant の tool_calls と tool 応答で同じ ID を使う。
+            normalized_calls: list[tuple[str, str, dict[str, Any]]] = []
+            for index, call in enumerate(response.tool_calls):
+                call_id = str(call.get("id") or f"call_{outcome.tool_calls + index}")
+                arguments = call.get("arguments") or {}
+                normalized_calls.append((call_id, str(call.get("name", "")), arguments))
             messages.append(
                 {
                     "role": "assistant",
                     "content": response.text or "",
                     "tool_calls": [
                         {
-                            "id": call.get("id") or f"call_{outcome.tool_calls + index}",
+                            "id": call_id,
                             "type": "function",
                             "function": {
-                                "name": call.get("name", ""),
-                                "arguments": json.dumps(
-                                    call.get("arguments") or {}, ensure_ascii=False
-                                ),
+                                "name": name,
+                                "arguments": json.dumps(arguments, ensure_ascii=False),
                             },
                         }
-                        for index, call in enumerate(response.tool_calls)
+                        for call_id, name, arguments in normalized_calls
                     ],
                 }
             )
-            for call in response.tool_calls:
-                name = str(call.get("name", ""))
+            for call_id, name, arguments in normalized_calls:
                 outcome.tool_calls += 1
                 outcome.tool_names.append(name)
-                result = mcp_client.call_tool(name, call.get("arguments") or {})
+                if name not in MCP_ALLOWED_TOOLS:
+                    # LLM が許可外（注文確定など）のツール名を返しても MCP は呼ばない。
+                    fail = f"disallowed_tool: {name}"
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps({"error": fail}, ensure_ascii=False),
+                        }
+                    )
+                    break
+                result = mcp_client.call_tool(name, arguments)
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": call.get("id") or f"call_{outcome.tool_calls}",
+                        "tool_call_id": call_id,
                         "content": json.dumps(result, ensure_ascii=False)[:4000],
                     }
                 )
                 if outcome.tool_calls >= config.max_tool_calls:
                     break
+            if fail is not None:
+                break
             if outcome.tool_calls >= config.max_tool_calls:
                 break
             continue
@@ -1128,6 +1150,11 @@ def run(
     """設定に従って 1 surface を実行し、run ディレクトリと集計を返す。"""
     if config.surface not in SURFACE_META:
         raise ValueError(f"unknown surface: {config.surface} (known: {sorted(SURFACE_META)})")
+    if config.budget_usd is not None and config.model not in MODEL_PRICES_PER_MILLION:
+        # 未登録モデルは estimate_cost が 0 を返し、上限が効かずに走り続ける。
+        raise ValueError(
+            f"budget_usd requires a priced model in MODEL_PRICES_PER_MILLION: {config.model!r}"
+        )
     root = Path(config.data_dir) if config.data_dir else esci_download.data_dir()
     queries, stats = dataset.build_dataset(config.split, root=root, locale=config.locale)
     query_ids = _resolve_query_ids(config, queries)
@@ -1179,6 +1206,11 @@ def run(
             except ValueError as exc:
                 raise SystemExit(str(exc)) from exc
         if context.env is not None:
+            # チャットのモデル検証は製品が PluginData の ai_models.json を読む。
+            # `--no-seed-fixtures` でも上書きを必ず置いてからモデルを設定する。
+            write_override = getattr(context.env, "write_ai_models_override", None)
+            if callable(write_override):
+                write_override()
             context.env.set_chat_model(*context.chat_provider_model)
 
     if track == "A":
@@ -1242,14 +1274,10 @@ def run(
     budget = _Budget(config.budget_usd)
     clients = _ThreadMcpClients(context)
     tasks = [(qid, trial) for qid in query_ids for trial in range(config.trials)]
-    budget_exceeded = False
 
     with records_path.open("w", encoding="utf-8") as handle:
         if config.concurrency <= 1:
             for query_id, trial in tasks:
-                if budget.exceeded():
-                    budget_exceeded = True
-                    break
                 record = _run_one(
                     config,
                     meta,
@@ -1273,10 +1301,6 @@ def run(
                 exhausted = False
                 while True:
                     while not exhausted and len(pending) < max(1, config.concurrency) * 2:
-                        if budget.exceeded():
-                            budget_exceeded = True
-                            exhausted = True
-                            break
                         try:
                             query_id, trial = next(iterator)
                         except StopIteration:
@@ -1331,6 +1355,8 @@ def run(
         else:
             records_out = list(records)
 
+    skipped = sum(1 for r in records if r.get("failure_reason") == "budget_exceeded")
+    budget_exceeded = skipped > 0
     if budget_exceeded:
         manifest["budget_exceeded"] = True
         if write_manifest:
@@ -1338,7 +1364,7 @@ def run(
             (run_dir / "manifest.json").write_text(payload, encoding="utf-8")
         print(
             f"[esci-runner] budget exceeded: spent=${budget.spent:.4f} limit=${config.budget_usd}. "
-            f"stopped after {len(records_out)} records (planned {len(tasks)}).",
+            f"{skipped} of {len(tasks)} tasks recorded as budget_exceeded.",
             file=sys.stderr,
         )
 
@@ -1375,23 +1401,58 @@ def _model_settings(config: RunConfig, context: RunContext) -> dict[str, Any]:
     settings: dict[str, Any] = {
         "model": config.model,
         "temperature_requested": config.temperature,
-        "temperature_applied": None if gpt6 else config.temperature,
-        "temperature_note": (
-            "gpt-6-luna rejects temperature 0.0 (only the default 1 is supported); "
-            "the request omits temperature"
-            if gpt6
-            else None
-        ),
         "seed_requested": config.seed,
-        "seed_applied": config.seed if config.model.startswith("openai/") else None,
-        "reasoning_effort": config.reasoning_effort if gpt6 else None,
-        "max_tokens_param": "max_completion_tokens" if gpt6 else "max_tokens",
-        "max_tokens": config.max_tokens,
+        "reasoning_effort_requested": config.reasoning_effort,
+        "max_tokens_requested": config.max_tokens,
         "chat_provider_model": list(context.chat_provider_model)
         if context.chat_provider_model
         else None,
         "concurrency": config.concurrency,
     }
+    if config.surface == "chat+llm":
+        # チャット面は製品（PHP）が送る。ランナーの --max-tokens / --seed /
+        # --reasoning-effort / 温度は使われないので「送っていない」と記録する。
+        settings.update(
+            {
+                "temperature_applied": None,
+                "temperature_note": "chat surface: product OpenAiAgent does not send temperature",
+                "seed_applied": None,
+                "seed_note": "chat surface: product OpenAiAgent does not send seed",
+                "reasoning_effort": None,
+                "reasoning_effort_note": (
+                    "chat surface: resolved by the product from ai_models.json"
+                    " (reasoning_effort_with_tools) when tools are used"
+                ),
+                "max_tokens_param": None,
+                "max_tokens": None,
+                "max_tokens_note": (
+                    "chat surface: product Config::max_tokens (default 4096); "
+                    "runner --max-tokens is not sent"
+                ),
+            }
+        )
+        return settings
+
+    openai_model = config.model.startswith("openai/")
+    settings.update(
+        {
+            "temperature_applied": None if gpt6 else config.temperature,
+            "temperature_note": (
+                "gpt-6-luna rejects temperature 0.0 (only the default 1 is supported); "
+                "the request omits temperature"
+                if gpt6
+                else None
+            ),
+            "seed_applied": config.seed if openai_model else None,
+            "seed_note": None if openai_model else "only openai/* receives seed",
+            "reasoning_effort": config.reasoning_effort if gpt6 else None,
+            "reasoning_effort_note": (
+                None if gpt6 else "only openai/gpt-6* receives reasoning_effort"
+            ),
+            "max_tokens_param": "max_completion_tokens" if gpt6 else "max_tokens",
+            "max_tokens": config.max_tokens,
+        }
+    )
     return settings
 
 

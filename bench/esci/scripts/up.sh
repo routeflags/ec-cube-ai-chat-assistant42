@@ -24,6 +24,10 @@ APP_ENV_VALUE="${ESCI_APP_ENV:-dev}"
 APP_DEBUG_VALUE=1
 [ "$APP_ENV_VALUE" = "prod" ] && APP_DEBUG_VALUE=0
 export ESCI_PORT="$PORT"
+# compose.yml の APP_ENV / APP_DEBUG と同じ値にする（.env だけではコンテナの
+# 環境変数 $_SERVER['APP_ENV'] が優先される）。
+export ESCI_APP_ENV="$APP_ENV_VALUE"
+export ESCI_APP_DEBUG="$APP_DEBUG_VALUE"
 
 dc() {
   docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "$@"

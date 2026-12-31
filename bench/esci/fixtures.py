@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -305,7 +306,7 @@ class EsciEccubeEnv:
             in_container_fixture = container_path(copy_to)
         command = (
             "cat > /tmp/esci-seed.php && "
-            f"php -d memory_limit=2048M /tmp/esci-seed.php {in_container_fixture}"
+            f"php -d memory_limit=2048M /tmp/esci-seed.php {shlex.quote(in_container_fixture)}"
         )
         proc = self.exec_shell(command, input_text=script)
         return (proc.stdout or "").strip()

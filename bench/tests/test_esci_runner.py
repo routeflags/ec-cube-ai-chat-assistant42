@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -402,6 +404,62 @@ class TestTrackBSurfaces:
         assert all(len(c) <= 80 for r in result["records"] for c in r["ranked_product_codes"])
         assert all("record_error" not in (r["failure_reason"] or "") for r in result["records"])
 
+    def test_mcp_llm_rejects_disallowed_tool_without_calling_mcp(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        # モデルが許可外の注文系ツールを返しても実 MCP は呼ばない（回帰）。
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(
+                    text="",
+                    tool_calls=[{"id": "c1", "name": "place_order", "arguments": {}}],
+                )
+            ]
+        )
+        mcp = FakeMcp([])
+        tools = [
+            {"name": "search_products", "description": "search", "inputSchema": {"type": "object"}},
+            {"name": "place_order", "description": "order", "inputSchema": {"type": "object"}},
+        ]
+        context = self._context(llm=fake, mcp_client=mcp, mcp_tools=tools)
+        config = make_config(tmp_path, surface="mcp+llm", queries=1, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        record = result["records"][0]
+        assert mcp.calls == []
+        assert record["failure_reason"] == "disallowed_tool: place_order"
+        assert record["tool_call_names"] == ["place_order"]
+        assert record["metrics"]["esci_repo_ndcg"] == 0.0
+
+    def test_mcp_llm_uses_same_call_id_and_copies_raw_messages(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        # call.id が無いときも assistant と tool で同じ ID を使い、raw ログは
+        # ステップ時点の messages をスナップショットする。
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(
+                    text="",
+                    tool_calls=[{"name": "search_products", "arguments": {"keyword": "x"}}],
+                ),
+                runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4"),
+            ]
+        )
+        mcp = FakeMcp([[{"id": 101}]])
+        tools = [{"name": "search_products", "description": "search", "inputSchema": {"type": "object"}}]
+        context = self._context(llm=fake, mcp_client=mcp, mcp_tools=tools)
+        config = make_config(tmp_path, surface="mcp+llm", queries=1, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        assert result["records"][0]["failure_reason"] is None
+        second_messages = fake.calls[1]["messages"]
+        assistant = next(m for m in second_messages if m.get("role") == "assistant")
+        tool = next(m for m in second_messages if m.get("role") == "tool")
+        assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"]
+        raw_files = list((Path(result["run_dir"]) / "raw").glob("*.json"))
+        payload = json.loads(raw_files[0].read_text(encoding="utf-8"))
+        assert len(payload) == 2
+        assert len(payload[0]["messages"]) == 2  # system + user（tool 応答前）
+        assert len(payload[1]["messages"]) == 4  # + assistant + tool
+
     def test_chat_llm_parses_codes_then_names(self, data_dir: Path, tmp_path: Path):
         chat = FakeChat(
             [
@@ -482,10 +540,15 @@ class FakeEnv:
 
     def __init__(self, *, tokens=(120, 30), provider_models=None, id_map=None):
         self.applied: list[tuple[str, str]] = []
+        self.override_written = 0
         self.tokens = tokens
         self.provider_models = provider_models
         self.id_map = id_map or {"ESCI-JP-p1": 101, "ESCI-JP-p2": 102, "ESCI-JP-p3": 103,
                                   "ESCI-JP-p4": 104, "ESCI-JP-p5": 105, "ESCI-JP-p6": 106}
+
+    def write_ai_models_override(self):
+        self.override_written += 1
+        return Path("/tmp/ai_models.json")
 
     def set_chat_model(self, provider, model_id):
         self.applied.append((provider, model_id))
@@ -536,6 +599,26 @@ class TestGpt6ModelSettings:
     def test_gpt6_price_is_used_for_cost_estimate(self):
         assert runner.estimate_cost("openai/gpt-6-luna", 1_000_000, 1_000_000) == pytest.approx(0.60)
 
+    def test_non_gpt6_settings_do_not_claim_reasoning_or_chat_fields(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        fake = FakeLlm([runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4")])
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            model="openai/gpt-4o",
+            queries=1,
+            max_tokens=400,
+            reasoning_effort="none",
+        )
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        settings = result["manifest"]["model_settings"]
+        assert settings["max_tokens_param"] == "max_tokens"
+        assert settings["max_tokens"] == 400
+        assert settings["reasoning_effort"] is None
+        assert settings["seed_applied"] == 300
+        assert settings["temperature_applied"] == 0.0
+
     def test_chat_model_validation(self):
         from esci import fixtures
 
@@ -576,6 +659,31 @@ class TestChatModelAndTokens:
         assert record["failure_reason"].startswith("model_mismatch")
         assert record["metrics"]["esci_repo_ndcg"] == 0.0
 
+    def test_chat_surface_records_product_defaults_and_writes_override(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        env = FakeEnv(tokens=(120, 30), provider_models=[("openai", "gpt-6-luna")])
+        chat = FakeChat(["ESCI-JP-p1"])
+        config = make_config(
+            tmp_path,
+            surface="chat+llm",
+            model="openai/gpt-6-luna",
+            queries=1,
+            seed_fixtures=False,
+            max_tokens=1200,
+        )
+        result = runner.run(config, context=runner.RunContext(chat_client=chat, env=env))
+        settings = result["manifest"]["model_settings"]
+        assert settings["max_tokens"] is None
+        assert settings["max_tokens_param"] is None
+        assert "4096" in settings["max_tokens_note"]
+        assert settings["seed_applied"] is None
+        assert settings["temperature_applied"] is None
+        assert settings["reasoning_effort"] is None
+        # --no-seed-fixtures でも ai_models.json の上書きは配置する
+        assert env.override_written == 1
+        assert env.applied == [("openai", "gpt-6-luna")]
+
 
 class TestConcurrencyAndBudget:
     def test_parallel_matches_sequential(self, data_dir: Path, tmp_path: Path):
@@ -614,8 +722,49 @@ class TestConcurrencyAndBudget:
         )
         result = runner.run(config, context=runner.RunContext(llm=fake))
         assert result["budget_exceeded"] is True
-        assert len(result["records"]) == 1
+        assert len(result["records"]) == 2
         assert result["manifest"]["budget_exceeded"] is True
+        failed = next(r for r in result["records"] if r["failure_reason"] == "budget_exceeded")
+        assert failed["metrics"]["esci_repo_ndcg"] == 0.0
+        row = result["summary"][0]
+        assert row["n_records"] == 2
+        assert row["n_failed"] == 1
+        assert row["failures"] == {"budget_exceeded": 1}
+
+    def test_parallel_budget_keeps_denominator(self, data_dir: Path, tmp_path: Path):
+        responses = [
+            runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4", cost_usd=1.0)
+            for _ in range(4)
+        ]
+        fake = FakeLlm(responses)
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            queries=2,
+            trials=2,
+            concurrency=2,
+            budget_usd=0.5,
+        )
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert len(result["records"]) == 4
+        assert sorted((r["query_id"], r["trial"]) for r in result["records"]) == [
+            ("q1", 0), ("q1", 1), ("q2", 0), ("q2", 1)
+        ]
+        skipped = [r for r in result["records"] if r["failure_reason"] == "budget_exceeded"]
+        assert skipped
+        assert all(r["metrics"]["esci_repo_ndcg"] == 0.0 for r in skipped)
+        assert result["budget_exceeded"] is True
+        assert result["summary"][0]["n_records"] == 4
+
+    def test_budget_with_unpriced_model_raises(self, data_dir: Path, tmp_path: Path):
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            model="openai/unknown-model",
+            budget_usd=1.0,
+        )
+        with pytest.raises(ValueError, match="MODEL_PRICES_PER_MILLION"):
+            runner.run(config, context=runner.RunContext(llm=FakeLlm([])))
 
 
 class TestConfig:
@@ -635,3 +784,173 @@ class TestConfig:
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         assert fixture["count"] == 6
         assert fixture["synthetic"]["price"] == 1000
+
+
+class TestLitellmClientKwargs:
+    def _run(self, monkeypatch, model: str, **kwargs) -> tuple[dict[str, Any], runner.LlmResponse]:
+        captured: dict[str, Any] = {}
+
+        class FakeResp:
+            def __init__(self):
+                self.choices = [
+                    types.SimpleNamespace(
+                        message=types.SimpleNamespace(content="ok", tool_calls=[])
+                    )
+                ]
+                self.usage = types.SimpleNamespace(prompt_tokens=3, completion_tokens=4)
+
+        def completion(**call_kwargs):
+            captured.update(call_kwargs)
+            return FakeResp()
+
+        fake_litellm = types.SimpleNamespace(completion=completion, drop_params=False)
+        monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
+        response = runner.LitellmClient().complete(
+            [{"role": "user", "content": "hi"}], model=model, **kwargs
+        )
+        return captured, response
+
+    def test_gpt6_uses_max_completion_tokens_and_extra_body(self, monkeypatch):
+        captured, response = self._run(
+            monkeypatch,
+            "openai/gpt-6-luna",
+            max_tokens=400,
+            seed=300,
+            reasoning_effort="none",
+        )
+        assert response.failure_reason is None
+        assert captured["max_completion_tokens"] == 400
+        assert "max_tokens" not in captured
+        assert "temperature" not in captured
+        assert captured["seed"] == 300
+        assert captured["extra_body"] == {"reasoning_effort": "none"}
+
+    def test_gpt4o_uses_max_tokens_and_does_not_send_reasoning(self, monkeypatch):
+        captured, response = self._run(
+            monkeypatch,
+            "openai/gpt-4o",
+            max_tokens=400,
+            seed=300,
+            reasoning_effort="none",
+        )
+        assert response.failure_reason is None
+        assert captured["max_tokens"] == 400
+        assert "max_completion_tokens" not in captured
+        assert captured["temperature"] == 0.0
+        assert captured["seed"] == 300
+        assert "extra_body" not in captured
+
+    def test_anthropic_sends_neither_seed_nor_reasoning(self, monkeypatch):
+        captured, response = self._run(
+            monkeypatch,
+            "anthropic/claude-sonnet-5",
+            max_tokens=400,
+            seed=300,
+            reasoning_effort="none",
+        )
+        assert response.failure_reason is None
+        assert captured["max_tokens"] == 400
+        assert "max_completion_tokens" not in captured
+        assert captured["temperature"] == 0.0
+        assert "seed" not in captured
+        assert "extra_body" not in captured
+
+
+class TestLimiterAndPacedMcpClient:
+    def test_limiter_spaces_acquires(self, monkeypatch):
+        clock = [0.0]
+        sleeps: list[float] = []
+        monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+
+        def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        monkeypatch.setattr(runner.time, "sleep", fake_sleep)
+        limiter = runner._Limiter(600)
+        assert limiter.interval == pytest.approx(0.1)
+        limiter.acquire()
+        limiter.acquire()
+        limiter.acquire()
+        assert sleeps == [pytest.approx(0.1), pytest.approx(0.1)]
+        assert clock[0] == pytest.approx(0.2)
+
+    def test_limiter_disabled_without_rate(self):
+        limiter = runner._Limiter(None)
+        assert limiter.interval == 0.0
+        limiter.acquire()
+
+    def test_paced_client_acquires_before_call_and_proxies(self):
+        order: list[Any] = []
+        limiter = runner._Limiter(0)
+        monkeypatch_acquire = lambda: order.append("acquire")
+        limiter.acquire = monkeypatch_acquire  # type: ignore[method-assign]
+
+        class Client:
+            last_error = "none"
+
+            def call_tool(self, name: str, arguments=None):
+                order.append(("call", name, arguments))
+                return {"ok": True}
+
+        paced = runner._PacedMcpClient(Client(), limiter)
+        assert paced.last_error == "none"
+        assert paced.call_tool("search_products", {"keyword": "x"}) == {"ok": True}
+        assert order == ["acquire", ("call", "search_products", {"keyword": "x"})]
+
+
+class TestMcpContext:
+    class _Probe:
+        def __init__(self, tools_sequence):
+            self.tools_sequence = list(tools_sequence)
+            self.calls = 0
+            self.last_error = None
+
+        def list_tools(self):
+            self.calls += 1
+            if len(self.tools_sequence) > 1:
+                return self.tools_sequence.pop(0)
+            return self.tools_sequence[0]
+
+    def _patch_env(self, monkeypatch):
+        class Env:
+            base_url = "http://localhost:8093"
+
+        monkeypatch.setattr(runner.esci_fixtures, "EsciEccubeEnv", Env)
+
+    def test_build_context_retries_until_tools_are_fetched(self, monkeypatch):
+        tools = [{"name": "search_products", "description": "search", "inputSchema": {}}]
+        probe = self._Probe([[], [], tools])
+        connects: list[int] = []
+        sleeps: list[float] = []
+
+        def fake_connect(base_url, customer_index=0):
+            connects.append(customer_index)
+            return probe
+
+        monkeypatch.setattr(runner, "_connect_mcp", fake_connect)
+        monkeypatch.setattr(runner.time, "sleep", lambda seconds: sleeps.append(seconds))
+        self._patch_env(monkeypatch)
+        context = runner._build_context(runner.RunConfig(surface="mcp+llm", concurrency=1), offline=False)
+        assert connects == [0, 0, 0]
+        assert probe.calls == 3
+        assert sleeps == [10, 10]
+        assert context.mcp_tools == tools
+        assert isinstance(context.mcp_client, runner._PacedMcpClient)
+
+    def test_build_context_rotates_customers_in_parallel(self, monkeypatch):
+        tools = [{"name": "search_products", "description": "search", "inputSchema": {}}]
+        indexes: list[int] = []
+
+        def fake_connect(base_url, customer_index=0):
+            indexes.append(customer_index)
+            return self._Probe([tools])
+
+        monkeypatch.setattr(runner, "_connect_mcp", fake_connect)
+        self._patch_env(monkeypatch)
+        context = runner._build_context(runner.RunConfig(surface="mcp+llm", concurrency=2), offline=False)
+        assert context.mcp_client is None
+        assert context.mcp_factory is not None
+        clients = [context.mcp_factory() for _ in range(12)]
+        assert all(isinstance(client, runner._PacedMcpClient) for client in clients)
+        assert indexes == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0]

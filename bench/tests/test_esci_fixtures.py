@@ -58,6 +58,16 @@ class TestBuildFixture:
         spec = next(s for s in fixture["products"] if s["product_code"] == "ESCI-JP-p1")
         assert spec["name"] == "p1"
 
+    def test_long_title_is_truncated_to_255_chars(self, queries):
+        # dtb_product.name は varchar(255)（PostgreSQL は長さを検査する）。
+        queries["q1"].candidates["p1"] = dataset.Candidate(
+            product_id="p1", esci_label="E", title="あ" * 300
+        )
+        fixture, _ = fixtures.build_fixture(queries, ["q1"])
+        spec = next(s for s in fixture["products"] if s["product_code"] == "ESCI-JP-p1")
+        assert spec["name"] == "あ" * 255
+        assert len(spec["name"]) == 255
+
     def test_declaration_reuses_tau_fixtures(self, queries):
         fixture, _ = fixtures.build_fixture(queries, ["q1"])
         assert fixture["customer"]["email"] == "bench-buyer@example.com"
@@ -107,7 +117,49 @@ class TestEnvDefaults:
         assert "8093" in text
         assert "esci_var" in text
         assert "postgres" in text
-        assert "eccube-bench-esci" not in text or True  # プロジェクト名は -p で渡す
+        # プロジェクト名は compose の name: に固定せず -p（既定 ESCI_BENCH_PROJECT）で渡す。
+        assert "\nname:" not in text
+        assert "name: eccube-bench-esci" not in text
+
+    def test_compose_app_env_is_configurable_from_up_sh(self):
+        # S4 の prod 切替は .env だけでなくコンテナ環境変数にも効く必要がある。
+        text = (fixtures.ESCI_DIR / "compose.yml").read_text(encoding="utf-8")
+        assert 'APP_ENV: "${ESCI_APP_ENV:-dev}"' in text
+        assert 'APP_DEBUG: "${ESCI_APP_DEBUG:-1}"' in text
+        up_sh = (fixtures.ESCI_DIR / "scripts" / "up.sh").read_text(encoding="utf-8")
+        assert 'export ESCI_APP_ENV="$APP_ENV_VALUE"' in up_sh
+        assert 'export ESCI_APP_DEBUG="$APP_DEBUG_VALUE"' in up_sh
+
+    def test_seed_template_uses_environment_app_env(self):
+        template = (fixtures.ESCI_DIR / "fixtures" / "seed_esci.php.tmpl").read_text(
+            encoding="utf-8"
+        )
+        assert "getenv('APP_ENV')" in template
+        assert "getenv('APP_DEBUG')" in template
+        assert "new \\Eccube\\Kernel('dev', true)" not in template
+
+
+class TestSeedCommand:
+    def test_fixture_path_is_shell_quoted(self, queries, tmp_path: Path, monkeypatch):
+        fixture, _ = fixtures.build_fixture(queries, ["q1"])
+        path = tmp_path / "esci_fixture.json"
+        fixtures.write_fixture(fixture, path)
+        env = fixtures.EsciEccubeEnv()
+        quoted_path = "/var/www/html/app/Plugin/AiChatAssistant42/bench/x y;rm -rf z.json"
+        monkeypatch.setattr(fixtures, "container_path", lambda _path: quoted_path)
+        monkeypatch.setattr(env, "write_ai_models_override", lambda: path)
+        captured: dict[str, str] = {}
+
+        class Proc:
+            stdout = "seed ok"
+
+        def fake_exec_shell(command, **kwargs):  # noqa: ARG001
+            captured["command"] = command
+            return Proc()
+
+        monkeypatch.setattr(env, "exec_shell", fake_exec_shell)
+        assert env.seed(path) == "seed ok"
+        assert f"'{quoted_path}'" in captured["command"]
 
 
 @pytest.mark.skipif(os.environ.get("ESCI_DOCKER_TESTS") != "1", reason="ESCI_DOCKER_TESTS=1 のときだけ実行（コンテナが必要）")

@@ -15,6 +15,11 @@
  * 自然キーは `dtb_product_class.product_code`。2 回流しても同じ状態になる。
  * 正解ラベル・query_id・採点用語は商品のどの列にも入れない（fixture.py が作る
  * JSON 側で保証し、test_esci_fixtures.py で固定する）。
+ *
+ * カーネルの APP_ENV / APP_DEBUG はコンテナの環境変数（compose が
+ * ESCI_APP_ENV / ESCI_APP_DEBUG から渡す）に従う。未設定なら dev / debug=true。
+ * LLM の API キーは `bench/.env` から読む（コンテナのシェル export だけでは
+ * DB の Config に入らない）。
  */
 
 declare(strict_types=1);
@@ -43,7 +48,17 @@ if (!is_file($fixturePath)) {
 }
 $fixture = json_decode((string) file_get_contents($fixturePath), true, 512, JSON_THROW_ON_ERROR);
 
-$kernel = new \Eccube\Kernel('dev', true);
+$appEnv = getenv('APP_ENV');
+if ($appEnv === false || $appEnv === '') {
+    $appEnv = 'dev';
+}
+$debugRaw = getenv('APP_DEBUG');
+if ($debugRaw === false || $debugRaw === '') {
+    $appDebug = true;
+} else {
+    $appDebug = !in_array(strtolower((string) $debugRaw), ['0', 'false', 'off', 'no'], true);
+}
+$kernel = new \Eccube\Kernel((string) $appEnv, $appDebug);
 $kernel->boot();
 $container = $kernel->getContainer();
 $em = $container->get('doctrine')->getManager();

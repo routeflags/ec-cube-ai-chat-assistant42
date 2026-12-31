@@ -132,10 +132,13 @@ def score_query(
     """
     if candidate_ids is None:
         candidates = set(qrels)
+        explicit_candidates = False
     elif isinstance(candidate_ids, (set, frozenset)):
         candidates = set(candidate_ids)
+        explicit_candidates = True
     else:
         candidates = set(str(cid) for cid in candidate_ids)
+        explicit_candidates = True
     relevant = set(relevant_labels)
     total_relevant = sum(1 for label in qrels.values() if label in relevant)
 
@@ -149,8 +152,14 @@ def score_query(
 
     n_ranked = len(ranked)
     unknown = [pid for pid in ranked if pid not in qrels]
-    fabricated = [pid for pid in unknown if candidates and pid not in candidates]
-    unjudged = [pid for pid in unknown if pid not in set(fabricated)]
+    # 候補集合が空（かつ明示指定）なら、qrels にも候補にも無い ID は架空 ID。
+    # candidate_ids 未指定で qrels も空のときは候補集合が不明なので未判定に残す。
+    if explicit_candidates or candidates:
+        fabricated = [pid for pid in unknown if pid not in candidates]
+    else:
+        fabricated = []
+    fabricated_set = set(fabricated)
+    unjudged = [pid for pid in unknown if pid not in fabricated_set]
 
     if n_ranked:
         fabricated_rate = len(fabricated) / n_ranked
@@ -237,12 +246,25 @@ def summarize(records: Sequence[Mapping[str, Any]], *, schemes: Mapping[str, Gai
     """records の `metrics` を平均する。失敗は 0 として全クエリ分母に含める。"""
     keys = _metric_keys(schemes)
     total = len(records)
-    completed = [r for r in records if not r.get("failure_reason")]
-    failures: dict[str, int] = {}
-    for record in records:
+
+    def failure_label(record: Mapping[str, Any]) -> str | None:
         reason = record.get("failure_reason")
         if reason:
-            failures[str(reason)] = failures.get(str(reason), 0) + 1
+            return str(reason)
+        # score_query(None, ...) のように ranked が無いが failure_reason も
+        # 付いていないレコードは失敗扱い（completed に含めない）。
+        if record.get("failed"):
+            return "failed_without_reason"
+        if "ranked_product_ids" in record and record.get("ranked_product_ids") is None:
+            return "failed_without_reason"
+        return None
+
+    completed = [r for r in records if failure_label(r) is None]
+    failures: dict[str, int] = {}
+    for record in records:
+        reason = failure_label(record)
+        if reason:
+            failures[reason] = failures.get(reason, 0) + 1
 
     def means(subset: Sequence[Mapping[str, Any]]) -> dict[str, float | None]:
         if not subset:

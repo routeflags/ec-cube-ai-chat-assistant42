@@ -172,6 +172,19 @@ class TestScoreQuery:
         assert result["unjudged_rate"] == pytest.approx(1 / 3)
         assert result["metrics"]["fabricated_id_rate"] == pytest.approx(1 / 3)
 
+    def test_empty_candidate_set_marks_unknown_as_fabricated(self):
+        # candidate_ids を空集合で明示した場合、qrels 外の ID は候補外 = 架空 ID。
+        result = scoring.score_query(["x"], {"d1": "E"}, candidate_ids=set())
+        assert result["fabricated_id_count"] == 1
+        assert result["unjudged_count"] == 0
+        assert result["metrics"]["fabricated_id_rate"] == pytest.approx(1.0)
+
+    def test_unknown_candidates_without_filter_are_unjudged(self):
+        # candidate_ids 未指定で qrels も空なら候補集合が不明なので未判定に残す。
+        result = scoring.score_query(["x"], {}, candidate_ids=None)
+        assert result["fabricated_id_count"] == 0
+        assert result["unjudged_count"] == 1
+
     def test_duplicate_rate_and_complete_ranking(self):
         result = scoring.score_query(["d1", "d1", "d2"], {"d1": "E", "d2": "S"}, candidate_ids={"d1", "d2"})
         assert result["duplicate_id_count"] == 1
@@ -217,3 +230,26 @@ class TestSummarize:
         summary = scoring.summarize([])
         assert summary["n_records"] == 0
         assert summary["all"]["esci_repo_ndcg"] is None
+
+    def test_missing_ranking_without_failure_reason_is_not_completed(self):
+        # score_query(None, ...) は failed=True だが failure_reason は None。
+        # failure_reason の有無だけで完了扱いにしてはいけない。
+        result = scoring.score_query(None, QRELS, candidate_ids=set(QRELS))
+        assert result["failure_reason"] is None
+        assert result["failed"] is True
+        summary = scoring.summarize([result])
+        assert summary["n_records"] == 1
+        assert summary["n_completed"] == 0
+        assert summary["n_failed"] == 1
+        assert summary["failures"] == {"failed_without_reason": 1}
+        assert summary["completed"]["esci_repo_ndcg"] is None
+
+    def test_ranked_none_record_without_failure_reason_is_failed(self):
+        record = {
+            "metrics": scoring.score_query("", QRELS, candidate_ids=set(QRELS))["metrics"],
+            "failure_reason": None,
+            "ranked_product_ids": None,
+        }
+        summary = scoring.summarize([record])
+        assert summary["n_completed"] == 0
+        assert summary["n_failed"] == 1
