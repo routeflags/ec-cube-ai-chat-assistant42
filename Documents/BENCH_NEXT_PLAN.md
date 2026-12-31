@@ -22,10 +22,11 @@
 | --- | --- | --- | --- | --- | --- |
 | T1 | README（英・日）の「ベンチマーク」節を ESCI の結果中心に更新し、ESCI の比較グラフを 1 枚追加。`Documents/CHANGELOG.md` に `[Unreleased]` で ESCI と gpt-6 対応を追記 | worker | — | README に ESCI S4 の数字（Track B の 3 方式、Track A 対ベースライン）と出典・注意が載る。図が 1 枚（SVG）。ja/en で内容が一致。リンク切れなし | **完了（検収済み）** |
 | T2 | `feature/esci-bench` を push して PR 作成、reviewer サブにレビューを依頼、指摘対応のうえ `main` にマージ | 親 + reviewer | T1 | PR のレビュー指摘が解消。PHPUnit / verify / pytest が緑。`main` にマージ | **レビュー依頼中（PR #44）** |
-| T3 | Track B（EC-CUBE 検索）の低さを S4 の生ログ・records から原因分解。追加 API 費用 0 | scout | — | `empty_ranking` 等の内訳、`search_products` の呼び出し語・返却件数、top_k・LIKE の影響、改善仮説と次の実験案が数値つきで出る | 依頼中 |
+| T3 | Track B（EC-CUBE 検索）の低さを S4 の生ログ・records から原因分解。追加 API 費用 0 | scout | — | `empty_ranking` 等の内訳、`search_products` の呼び出し語・返却件数、top_k・LIKE の影響、改善仮説と次の実験案が数値つきで出る | **完了（検収済み。`Documents/ESCI_TRACK_B_ANALYSIS.md`）** |
 | T4 | S3-lite（100 クエリ × 1 試行 × 3 面）の回帰ゲートを Make ターゲットと README に追加 | worker | T2 | `make bench-esci-smoke`（仮）で 100 クエリ × 1 試行が回る。目安 $0.2・10 分。実測 1 回の結果が残る | 未着手 |
 | T5 | Issue #43 の恒久対応: 3 プロバイダの同梱 `ai_models.json` 更新、gpt-6 前方一致のデータ駆動化、`AiModelSyncService` の新フィールド検証、テスト、ドキュメント | worker | T2 | PHPUnit / verify が緑。3 プロバイダの新モデルが tools 付きで応答（スモーク）。#43 にコメントしクローズ | 未着手 |
-| T6 | T3 の結果に基づく Track B の改善（候補: クエリ語分割検索、n-gram、top_k 拡大）を S3-lite で A/B | worker | T3, T4 | 改善前後の S3-lite の nDCG を比較。効果と副作用（速度・トークン）を記録 | T3 待ち |
+| T6 | T3 の結果に基づく Track B の改善（最優先: 正規化＋語分割 AND→OR、関連性順位。次: chat プロンプト、ツール説明）をオフラインで確定 → S3-lite で A/B | worker | T3, T4, T7 | 改善前後の S3-lite の nDCG・0 件率を比較。効果と副作用（速度・トークン）を記録 | 未着手 |
+| T7 | 計測ハーネスの公平化: MCP ツール結果の 4,000 文字切り詰め撤廃/拡大、`max_tool_calls` 到達後の最終回答ターン 1 回許可、chat 面のツール引数記録 | worker | T2 | MCP の切り詰め率・`empty_output` が減る。既存 S3-lite での比較結果を記録 | 未着手 |
 
 ## 2. 検収の観点（サブの結果を受けたら親が確認）
 
@@ -54,6 +55,7 @@
 
 - 2026-12-31: 計画作成。T1（README / CHANGELOG）を worker、T3（Track B 原因分解）を scout に依頼。
 - 2026-12-31: **T1 完了・検収済み**（`b1c2768`）。README のベンチ節を ESCI 中心に再構成、`Resource/images/bench-esci.svg`（2 パネル）を追加、CHANGELOG に `[Unreleased]`。図は描画して確認、数字は `ESCI_BENCH_RESULTS.md` §4.1 と一致。T2（push → PR → reviewer → マージ）へ。
+- 2026-12-31: **T3 完了・検収済み**（scout）。Track B の主因は「クエリ全体 LIKE（標準の 0 件率 72.4%）」「関連性順位なし（MCP 成功時 nDCG 0.3685）」「chat の 1 回諦め（empty_ranking の 87.7%）」。分析は `Documents/ESCI_TRACK_B_ANALYSIS.md` に記録。T6（改善 A/B）と T7（ハーネス公平化）を追加。主要数値（標準 0 件 6,759/9,335、MCP 失敗内訳、chat の試行回数分布、`runner.py` の 4,000 文字切り詰め）を親が再確認。
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → [Implement ...](delta://thread/ksQQb4hqGNnFTEKJlAk5PVF3E5LOBJbLzZIBxBClAl1ht_5HwaY1YVp1XKUd)
   - T3 → [Analyze Track B ...](delta://thread/ksQQb4hqGNnFTEKJlAk5PVF3E5LOBJbL25IBxBClAl1ht_5HwaY1YVp1XKUd)
