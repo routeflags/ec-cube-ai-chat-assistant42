@@ -21,7 +21,7 @@
 | ID | タスク | 担当 | 依存 | 完了条件 | 状態 |
 | --- | --- | --- | --- | --- | --- |
 | T1 | README（英・日）の「ベンチマーク」節を ESCI の結果中心に更新し、ESCI の比較グラフを 1 枚追加。`Documents/CHANGELOG.md` に `[Unreleased]` で ESCI と gpt-6 対応を追記 | worker | — | README に ESCI S4 の数字（Track B の 3 方式、Track A 対ベースライン）と出典・注意が載る。図が 1 枚（SVG）。ja/en で内容が一致。リンク切れなし | **完了（検収済み）** |
-| T2 | `feature/esci-bench` を push して PR 作成、reviewer サブにレビューを依頼、指摘対応のうえ `main` にマージ | 親 + reviewer | T1 | PR のレビュー指摘が解消。PHPUnit / verify / pytest が緑。`main` にマージ | **レビュー依頼中（PR #44）** |
+| T2 | `feature/esci-bench` を push して PR 作成、reviewer サブにレビューを依頼、指摘対応のうえ `main` にマージ | 親 + reviewer | T1 | PR のレビュー指摘が解消。PHPUnit / verify / pytest が緑。`main` にマージ | **指摘対応済み・再確認中（PR #44）** |
 | T3 | Track B（EC-CUBE 検索）の低さを S4 の生ログ・records から原因分解。追加 API 費用 0 | scout | — | `empty_ranking` 等の内訳、`search_products` の呼び出し語・返却件数、top_k・LIKE の影響、改善仮説と次の実験案が数値つきで出る | **完了（検収済み。`Documents/ESCI_TRACK_B_ANALYSIS.md`）** |
 | T4 | S3-lite（100 クエリ × 1 試行 × 3 面）の回帰ゲートを Make ターゲットと README に追加 | worker | T2 | `make bench-esci-smoke`（仮）で 100 クエリ × 1 試行が回る。目安 $0.2・10 分。実測 1 回の結果が残る | 未着手 |
 | T5 | Issue #43 の恒久対応: 3 プロバイダの同梱 `ai_models.json` 更新、gpt-6 前方一致のデータ駆動化、`AiModelSyncService` の新フィールド検証、テスト、ドキュメント | worker | T2 | PHPUnit / verify が緑。3 プロバイダの新モデルが tools 付きで応答（スモーク）。#43 にコメントしクローズ | 未着手 |
@@ -30,7 +30,7 @@
 
 ## 2. 検収の観点（サブの結果を受けたら親が確認）
 
-- **テスト**: `uv run --project bench pytest bench/tests`（179 passed / 10 skipped 目安、注文系は `BENCH_ALLOW_ORDER=1`）、`php vendor/bin/phpunit Tests/Unit`（881 passed 目安）、`./bin/verify-plugin.sh`。
+- **テスト**: `uv run --project bench pytest bench/tests -o addopts=""`（199 passed / 12 skipped 目安、注文系は `BENCH_ALLOW_ORDER=1`）、`php vendor/bin/phpunit Tests/Unit`（881 passed 目安）、`./bin/verify-plugin.sh`。
 - **数字**: 集計は `records.jsonl` から親が再計算して一致を確認。捏造・未実行の数値がないこと。
 - **製品コード**: 変更は最小限で、テストが同じ変更に含まれる。`Resource/config/ai_models.json` を変える場合は理由と影響を確認。
 - **ドキュメント**: 日付・条件（モデル・seed・温度・上限）・費用・制約が書かれている。リンク切れなし。
@@ -59,3 +59,4 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T2 レビュー完了・指摘対応**（scout）。必須 5 件（Make の ESCI_* 変数未伝播、非 gpt-6 への `reasoning_effort` 送信、`ESCI_APP_ENV=prod` が効かない、MCP の許可外ツール実行、チャット面の条件と manifest の不一致）と推奨項目を worker が修正（`4f1386e` `465ef80` `19261e5`）。親が再検証: pytest 199 passed / 12 skipped、PHPUnit 881、verify OK、PHPMD exit 0、`make -n` に全引数、`docker compose config` で `ESCI_APP_ENV=prod`。
