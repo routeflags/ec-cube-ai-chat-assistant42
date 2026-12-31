@@ -63,6 +63,6 @@
 <text x="319.2" y="399.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.7468</tspan><tspan font-size="10.5" fill="#57606a"> / 0.7707</tspan></text>
 <text x="32" y="448" font-size="9.5" fill="#8c959f">Bar label = esci_repo_ndcg / esci_challenge_ndcg (ESCI repo weights and KDD Cup 2022 ESCI Challenge weights).</text>
 <text x="32" y="462" font-size="9.5" fill="#8c959f">Track A re-ranks ESCI candidates; Track B searches the live catalogue. Different tasks — not comparable across panels.</text>
-<text x="32" y="476" font-size="9.5" fill="#8c959f">Track A / MCP: seed=300 · reasoning_effort=none · max_completion_tokens=1600.</text>
+<text x="32" y="476" font-size="9.5" fill="#8c959f">llm-candidates / mcp+llm: seed=300 · reasoning_effort=none · max_completion_tokens=1600.</text>
 <text x="32" y="490" font-size="9.5" fill="#8c959f">Chat: product Config::max_tokens (default 4096), no seed, no temperature. Source: Documents/ESCI_BENCH_RESULTS.md §4 · bench/esci/README.md</text>
 </svg>

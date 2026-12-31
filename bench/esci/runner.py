@@ -61,6 +61,12 @@ DEFAULT_MAX_TOKENS = 1200
 DEFAULT_MAX_TOOL_CALLS = 8
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_REASONING_EFFORT = "none"
+# MCP ツール結果の LLM への渡し方。0 は無制限（T7 で S4 の 4,000 文字切り詰めを既定から外した）。
+DEFAULT_MAX_TOOL_RESULT_CHARS = 0
+# S3 / S4 は 4,000 文字で切り詰めて実行した（再現用の値）。
+S4_LEGACY_MAX_TOOL_RESULT_CHARS = 4000
+# S4 / S3-lite が前提とするフルカタログ（test 3,123 クエリの候補和集合）。
+S4_FULL_CATALOG_COUNT = 79957
 
 # `mcp+llm` で LLM に渡す MCP ツール（catalog 参照系のみ）。実行ループでも
 # この許可リスト以外は呼ばない（製品 MCP には注文確定系のツールもある）。
@@ -79,6 +85,11 @@ MCP_ALLOWED_TOOLS: frozenset[str] = frozenset(
 
 def is_gpt6_model(model: str) -> bool:
     return model.startswith("openai/gpt-6")
+
+
+def surface_calls_llm(surface: str) -> bool:
+    """面が LLM を呼ぶか（非 LLM 面にモデル設定・予算の検証をかけない）。"""
+    return SURFACE_META.get(surface, {}).get("kind") in ("llm", "llm-tools", "chat")
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -478,6 +489,7 @@ class RunConfig:
     temperature: float = DEFAULT_TEMPERATURE
     max_tokens: int = DEFAULT_MAX_TOKENS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    max_tool_result_chars: int = DEFAULT_MAX_TOOL_RESULT_CHARS
     reasoning_effort: str | None = DEFAULT_REASONING_EFFORT
     concurrency: int = 1
     budget_usd: float | None = None
@@ -596,6 +608,7 @@ class SurfaceOutcome:
     failure_reason: str | None = None
     tool_calls: int = 0
     tool_names: list[str] = field(default_factory=list)
+    tool_result_truncations: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
@@ -648,6 +661,7 @@ def make_record(
         "parse_strategy": outcome.strategy,
         "tool_calls": outcome.tool_calls,
         "tool_call_names": list(outcome.tool_names),
+        "tool_result_truncations": outcome.tool_result_truncations,
         "tokens": {"input": outcome.input_tokens, "output": outcome.output_tokens},
         "cost_usd": round(float(outcome.cost_usd), 8),
         "duration_ms": duration_ms,
@@ -769,6 +783,80 @@ def mcp_tools_for_litellm(mcp_tools: Sequence[Mapping[str, Any]]) -> list[dict[s
     return converted
 
 
+def serialize_tool_result(result: Any, max_chars: int = 0) -> tuple[str, bool]:
+    """MCP ツール結果を LLM に渡す JSON 文字列にする。
+
+    max_chars <= 0 は無制限。正の値で切り詰める場合も壊れた JSON を返さない:
+    商品リスト（Mapping の products / items など、または先頭の list 値）の末尾を
+    落とし、`_truncated` などのマーカーを足した有効な JSON にする。
+    戻り値は (content, truncated)。
+    """
+    full = json.dumps(result, ensure_ascii=False)
+    if max_chars <= 0 or len(full) <= max_chars:
+        return full, False
+    return _truncated_tool_result(result, max_chars, len(full)), True
+
+
+def _truncated_tool_result(result: Any, max_chars: int, original_chars: int) -> str:
+    """max_chars 以内に収まるよう商品リストの先頭だけを残した JSON を返す。
+
+    リストが無い・マーカーすら収まらないほど上限が小さい場合も、有効な JSON の
+    切り詰めマーカーを返す（極端に小さい上限では上限を超えうる）。
+    """
+    marker = {"_truncated": True, "_original_chars": original_chars}
+    container_key: str | None = None
+    items: list[Any] | None = None
+    if isinstance(result, list):
+        container_key = "products"
+        items = result
+    elif isinstance(result, Mapping):
+        for key in ("products", "items"):
+            value = result.get(key)
+            if isinstance(value, list):
+                container_key = key
+                items = value
+                break
+        if items is None:
+            for key, value in result.items():
+                if isinstance(value, list):
+                    container_key = key
+                    items = value
+                    break
+    if items is None or container_key is None:
+        return json.dumps(marker, ensure_ascii=False)
+
+    def render(kept: int) -> str:
+        payload: dict[str, Any]
+        if isinstance(result, Mapping):
+            payload = {key: value for key, value in result.items() if key != container_key}
+        else:
+            payload = {}
+        payload[container_key] = list(items[:kept])
+        payload.update(
+            {
+                "_truncated": True,
+                "_original_chars": original_chars,
+                "_original_items": len(items),
+                "_kept_items": kept,
+            }
+        )
+        return json.dumps(payload, ensure_ascii=False)
+
+    low, high = 0, len(items)
+    best: str | None = None
+    while low <= high:
+        mid = (low + high) // 2
+        text = render(mid)
+        if len(text) <= max_chars:
+            best = text
+            low = mid + 1
+        else:
+            high = mid - 1
+    if best is not None:
+        return best
+    return json.dumps(marker, ensure_ascii=False)
+
+
 def _rows_to_product_ids(
     rows: Any,
     ec_id_to_product: Mapping[int, str],
@@ -834,14 +922,16 @@ def _mcp_llm_surface(
     outcome = SurfaceOutcome()
     text = ""
     fail: str | None = None
-    for _step in range(max(1, config.max_tool_calls) + 1):
+    max_calls = max(1, config.max_tool_calls)
+
+    def ask(send_tools: list[dict[str, Any]] | None) -> LlmResponse:
         response = context.llm.complete(
             messages,
             model=config.model,
             temperature=config.temperature,
             max_tokens=config.max_tokens,
             seed=config.seed,
-            tools=tools,
+            tools=send_tools,
             reasoning_effort=config.reasoning_effort,
         )
         outcome.input_tokens += response.input_tokens
@@ -856,6 +946,10 @@ def _mcp_llm_surface(
                 "failure_reason": response.failure_reason,
             }
         )
+        return response
+
+    while True:
+        response = ask(tools)
         if response.failure_reason:
             fail = response.failure_reason
             break
@@ -884,6 +978,19 @@ def _mcp_llm_surface(
                 }
             )
             for call_id, name, arguments in normalized_calls:
+                if outcome.tool_calls >= max_calls:
+                    # 上限後に同じ応答へ含まれていた未実行の呼び出し。最終回答ターンの
+                    # メッセージ列を壊さないようエラー応答だけ返す（MCP は呼ばない）。
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(
+                                {"error": "tool_call_limit_reached"}, ensure_ascii=False
+                            ),
+                        }
+                    )
+                    continue
                 outcome.tool_calls += 1
                 outcome.tool_names.append(name)
                 if name not in MCP_ALLOWED_TOOLS:
@@ -898,18 +1005,28 @@ def _mcp_llm_surface(
                     )
                     break
                 result = mcp_client.call_tool(name, arguments)
+                content, truncated = serialize_tool_result(
+                    result, config.max_tool_result_chars
+                )
+                if truncated:
+                    outcome.tool_result_truncations += 1
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": json.dumps(result, ensure_ascii=False)[:4000],
+                        "content": content,
                     }
                 )
-                if outcome.tool_calls >= config.max_tool_calls:
-                    break
             if fail is not None:
                 break
-            if outcome.tool_calls >= config.max_tool_calls:
+            if outcome.tool_calls >= max_calls:
+                # 上限に達したらツールを渡さずに最終回答を 1 回だけ要求する（T7）。
+                # それでもテキストが空なら empty_output。
+                final = ask(None)
+                if final.failure_reason:
+                    fail = final.failure_reason
+                else:
+                    text = final.text or ""
                 break
             continue
         text = response.text or ""
@@ -1150,8 +1267,13 @@ def run(
     """設定に従って 1 surface を実行し、run ディレクトリと集計を返す。"""
     if config.surface not in SURFACE_META:
         raise ValueError(f"unknown surface: {config.surface} (known: {sorted(SURFACE_META)})")
-    if config.budget_usd is not None and config.model not in MODEL_PRICES_PER_MILLION:
+    if (
+        config.budget_usd is not None
+        and surface_calls_llm(config.surface)
+        and config.model not in MODEL_PRICES_PER_MILLION
+    ):
         # 未登録モデルは estimate_cost が 0 を返し、上限が効かずに走り続ける。
+        # 非 LLM 面（random / bm25-* / ec-cube-standard）はモデルを使わないので検査しない。
         raise ValueError(
             f"budget_usd requires a priced model in MODEL_PRICES_PER_MILLION: {config.model!r}"
         )
@@ -1170,6 +1292,8 @@ def run(
 
     # Track B は固定カタログを投入してから測る。
     catalog_ids: list[str] = []
+    catalog_ec_products: int | None = None
+    catalog_warnings: list[str] = []
     if track == "B":
         fixture, _product_map = esci_fixtures.build_fixture(queries, query_ids, locale=config.locale)
         fixture_path = run_dir / "esci_fixture.json"
@@ -1185,7 +1309,19 @@ def run(
                 ec_id: dataset.product_id_from_code(code, config.locale)
                 for code, ec_id in ec_map.items()
             }
-            context.fixture_meta["ec_products"] = len(ec_map)
+            catalog_ec_products = len(ec_map)
+            context.fixture_meta["ec_products"] = catalog_ec_products
+        if catalog_ec_products is None and context.ec_id_map:
+            catalog_ec_products = len(context.ec_id_map)
+        if catalog_ec_products is None:
+            catalog_warnings.append(
+                f"catalog_count_unknown: EC-CUBE の投入商品数を取得できなかった（前提: {S4_FULL_CATALOG_COUNT} 件）"
+            )
+        elif catalog_ec_products != S4_FULL_CATALOG_COUNT:
+            catalog_warnings.append(
+                f"catalog_count_mismatch: EC-CUBE の投入商品数 {catalog_ec_products} が "
+                f"S4 / S3-lite の前提（{S4_FULL_CATALOG_COUNT} 件）と異なる。S4 と同じ条件で比較できない"
+            )
         if context.catalog_names is None:
             names: dict[str, str] = {}
             for qid in query_ids:
@@ -1222,8 +1358,15 @@ def run(
     else:
         # Track B の候補はカタログ全体（S4 では約 80,000 件）。クエリごとに複製すると
         # メモリを食うので、1 つの frozenset を全レコードで共有する。
+        # --no-seed-fixtures で既存のフルカタログを使う場合（S3-lite）は、処理対象の
+        # 100 クエリの候補和集合（約 2,949）より EC-CUBE に存在する商品全体を採点候補に
+        # する。そうしないとカタログ内だが候補外の商品が「架空 ID」に数えられ、S4 と
+        # unjudged_rate / fabricated_id_rate を比較できない。
         candidate_sets = {}
-        catalog_for_scoring = frozenset(catalog_ids)
+        scoring_ids = set(catalog_ids)
+        if context.ec_id_map:
+            scoring_ids.update(context.ec_id_map.values())
+        catalog_for_scoring = frozenset(scoring_ids)
     manifest = dataset.build_manifest(
         config.split,
         query_ids=query_ids,
@@ -1238,6 +1381,12 @@ def run(
     manifest["track"] = track
     manifest["run"] = config.to_dict()
     manifest["model_settings"] = _model_settings(config, context)
+    manifest["tool_result"] = {
+        "max_chars": config.max_tool_result_chars,
+        "truncation": (
+            "unlimited" if config.max_tool_result_chars <= 0 else "structured_json"
+        ),
+    }
     manifest["product_map"] = {
         pid: dataset.product_code(pid, config.locale)
         for qid in query_ids
@@ -1245,9 +1394,18 @@ def run(
     }
     manifest["catalog"] = {
         "count": len(catalog_ids) if track == "B" else None,
+        "ec_products": catalog_ec_products if track == "B" else None,
+        "scoring_candidates": (
+            len(catalog_for_scoring) if catalog_for_scoring is not None else None
+        ),
+        "seeded": bool(config.seed_fixtures) if track == "B" else None,
+        "expected_full_catalog": S4_FULL_CATALOG_COUNT if track == "B" else None,
+        "warnings": list(catalog_warnings),
         "synthetic": {"price": esci_fixtures.SYNTHETIC_PRICE, "stock": esci_fixtures.SYNTHETIC_STOCK},
         "fixture": context.fixture_meta,
     }
+    for warning in catalog_warnings:
+        print(f"[esci-runner] warning: {warning}", file=sys.stderr)
     manifest["scoring"] = {
         "k": scoring.DEFAULT_K,
         "relevant_labels": list(scoring.DEFAULT_RELEVANT_LABELS),
@@ -1368,7 +1526,7 @@ def run(
             file=sys.stderr,
         )
 
-    summary = write_summary(run_dir, records_out)
+    summary = write_summary(run_dir, records_out, manifest=manifest)
     spent = sum(float(r.get("cost_usd") or 0.0) for r in records_out)
     print(
         f"[esci-runner] {config.surface}: {len(records_out)} records, cost=${spent:.6f}"
@@ -1398,8 +1556,10 @@ def _progress(done: int, total: int, budget: _Budget, surface: str) -> None:
 def _model_settings(config: RunConfig, context: RunContext) -> dict[str, Any]:
     """実行時のモデル設定を manifest に残す（送った値と送らなかった値を区別）。"""
     gpt6 = is_gpt6_model(config.model)
+    llm_surface = surface_calls_llm(config.surface)
     settings: dict[str, Any] = {
-        "model": config.model,
+        "model": config.model if llm_surface else None,
+        "surface_calls_llm": llm_surface,
         "temperature_requested": config.temperature,
         "seed_requested": config.seed,
         "reasoning_effort_requested": config.reasoning_effort,
@@ -1409,6 +1569,22 @@ def _model_settings(config: RunConfig, context: RunContext) -> dict[str, Any]:
         else None,
         "concurrency": config.concurrency,
     }
+    if not llm_surface:
+        note = f"not_applicable: surface {config.surface!r} does not call an LLM"
+        settings.update(
+            {
+                "temperature_applied": None,
+                "temperature_note": note,
+                "seed_applied": None,
+                "seed_note": note,
+                "reasoning_effort": None,
+                "reasoning_effort_note": note,
+                "max_tokens_param": None,
+                "max_tokens": None,
+                "max_tokens_note": note,
+            }
+        )
+        return settings
     if config.surface == "chat+llm":
         # チャット面は製品（PHP）が送る。ランナーの --max-tokens / --seed /
         # --reasoning-effort / 温度は使われないので「送っていない」と記録する。
@@ -1506,8 +1682,26 @@ def summarize_records(records: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return rows
 
 
-def write_summary(run_dir: Path, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _read_manifest(run_dir: Path) -> dict[str, Any] | None:
+    path = Path(run_dir) / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_summary(
+    run_dir: Path,
+    records: Sequence[Mapping[str, Any]],
+    *,
+    manifest: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     rows = summarize_records(records)
+    if manifest is None:
+        manifest = _read_manifest(run_dir)
     columns = [
         "track",
         "surface",
@@ -1543,7 +1737,9 @@ def write_summary(run_dir: Path, records: Sequence[Mapping[str, Any]]) -> list[d
                 values.append(str(value).replace(",", ";"))
         csv_lines.append(",".join(values))
     (run_dir / "summary.csv").write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
-    (run_dir / "summary.md").write_text(render_summary_markdown(rows), encoding="utf-8")
+    (run_dir / "summary.md").write_text(
+        render_summary_markdown(rows, manifest=manifest), encoding="utf-8"
+    )
     (run_dir / "summary.json").write_text(
         json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -1558,7 +1754,10 @@ def _fmt(value: Any, digits: int = 4) -> str:
     return str(value)
 
 
-def render_summary_markdown(rows: Sequence[Mapping[str, Any]]) -> str:
+def render_summary_markdown(
+    rows: Sequence[Mapping[str, Any]],
+    manifest: Mapping[str, Any] | None = None,
+) -> str:
     lines = [
         "| track | surface | model | condition | n | 失敗 | ESCI repo nDCG | ESCI challenge nDCG | nDCG@10 (repo) | P@10 | R@10 | Exact@1 | 完全順位 | 未判定率 | 架空ID率 |",
         "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -1595,6 +1794,17 @@ def render_summary_markdown(rows: Sequence[Mapping[str, Any]]) -> str:
     )
     lines.append("- `esci_repo_ndcg` は固定 commit のコード準拠（E=1,C=0.1,S=0.01,I=0）、`esci_challenge_ndcg` は KDD Cup 方式（E=1,S=0.1,C=0.01,I=0）。")
     lines.append("- `completed.*` は失敗を除いた平均（`summary.json` にあり）。")
+    catalog = manifest.get("catalog") if isinstance(manifest, Mapping) else None
+    if isinstance(catalog, Mapping) and catalog.get("count") is not None:
+        lines.append(
+            "- カタログ: EC-CUBE 投入商品数 "
+            f"{_fmt(catalog.get('ec_products'), digits=0)} / クエリ候補 "
+            f"{_fmt(catalog.get('count'), digits=0)} / 採点候補 "
+            f"{_fmt(catalog.get('scoring_candidates'), digits=0)}"
+            f"（S4 / S3-lite の前提: {S4_FULL_CATALOG_COUNT} 件）"
+        )
+        for warning in catalog.get("warnings") or []:
+            lines.append(f"- **カタログ警告**: {warning}")
     return "\n".join(lines) + "\n"
 
 
@@ -1632,6 +1842,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run_p.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     run_p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     run_p.add_argument("--max-tool-calls", type=int, default=DEFAULT_MAX_TOOL_CALLS)
+    run_p.add_argument(
+        "--max-tool-result-chars",
+        type=int,
+        default=DEFAULT_MAX_TOOL_RESULT_CHARS,
+        help="MCP ツール結果を LLM に渡す上限文字数（0=無制限、既定）。正なら有効な JSON のまま切り詰める",
+    )
     run_p.add_argument("--reasoning-effort", default=DEFAULT_REASONING_EFFORT)
     run_p.add_argument("--concurrency", type=int, default=1)
     run_p.add_argument("--budget-usd", type=float, default=None)
@@ -1751,6 +1967,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         temperature=args.temperature,
         max_tokens=args.max_tokens,
         max_tool_calls=args.max_tool_calls,
+        max_tool_result_chars=args.max_tool_result_chars,
         reasoning_effort=args.reasoning_effort or None,
         concurrency=args.concurrency,
         budget_usd=args.budget_usd,
