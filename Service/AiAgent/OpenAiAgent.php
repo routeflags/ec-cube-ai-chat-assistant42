@@ -323,6 +323,8 @@ class OpenAiAgent implements AiAgentInterface
      *
      * Capability Matrix を参照し、ツール併用時に reasoning が非対応のモデルでは
      * reasoning_effort / reasoningEffort を付与しない（400 エラー回避）。
+     * モデル定義（ai_models.json）の `reasoning_effort_with_tools` がある場合は、
+     * その値を `reasoning_effort` として上書きする（例: gpt-6 系の "none"）。
      *
      * @param array<int, array{role: string, content?: string, tool_calls?: array, tool_call_id?: string}> $messages
      * @param array<int, array{type: string, function: array}> $tools
@@ -397,11 +399,9 @@ class OpenAiAgent implements AiAgentInterface
             return $this->cachedReasoningEffortWithTools;
         }
 
-        if ($this->modelRegistry !== null) {
-            $value = $this->modelRegistry->getReasoningEffortWithTools('openai', $this->model);
-        } else {
-            $value = $this->resolveReasoningWithToolsFromJson();
-        }
+        $value = $this->modelRegistry !== null
+            ? $this->modelRegistry->getReasoningEffortWithTools('openai', $this->model)
+            : $this->resolveReasoningWithToolsFromJson();
 
         $this->cachedReasoningEffortWithTools = $value;
         $this->reasoningWithToolsResolved = true;
