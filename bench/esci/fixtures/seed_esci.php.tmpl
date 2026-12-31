@@ -60,14 +60,39 @@ foreach ($products as $spec) {
     $expectedCodes[$spec['product_code']] = true;
 }
 
+// 大量投入（S4: 約 80,000 商品）に備え、SQL ログを切り 200 件ごとに flush/clear する。
+$conn = $em->getConnection();
+if (method_exists($conn->getConfiguration(), 'setSQLLogger')) {
+    $conn->getConfiguration()->setSQLLogger(null);
+}
+
 $pruned = pruneEsciProducts($em, array_keys($expectedCodes), (string) ($fixture['code_prefix'] ?? 'ESCI-'));
 
+$index = 0;
 foreach ($products as $spec) {
     ensureProduct($em, $spec);
+    $index++;
+    if ($index % 200 === 0) {
+        $em->flush();
+        $em->clear();
+        // dev では SQL デバッグホルダがクエリを蓄積し、8 万件で 2GB を超える（実測）。
+        if (is_object($container) && method_exists($container, 'has')
+            && $container->has('doctrine.debug_data_holder')) {
+            $container->get('doctrine.debug_data_holder')->reset();
+        }
+        gc_collect_cycles();
+    }
 }
 
 if (isset($fixture['customer']) && is_array($fixture['customer'])) {
     ensureCustomer($em, $container, $fixture['customer']);
+}
+if (isset($fixture['customers']) && is_array($fixture['customers'])) {
+    foreach ($fixture['customers'] as $customerSpec) {
+        if (is_array($customerSpec)) {
+            ensureCustomer($em, $container, $customerSpec);
+        }
+    }
 }
 if (isset($fixture['config']) && is_array($fixture['config'])) {
     $apiKeys = readBenchApiKeys((string) ($fixture['bench_env_path'] ?? '/var/www/html/app/Plugin/AiChatAssistant42/bench/.env'));

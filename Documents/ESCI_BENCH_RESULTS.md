@@ -171,7 +171,160 @@ ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fi
 
 ---
 
-## 3. 未解決事項・上流の不明点
+## 3. S3 パイロット（test 100 クエリ × 3 試行、`seed=300`、GPT-6 Luna）
+
+### 3.1 実行条件
+
+| 項目 | 値 |
+| --- | --- |
+| クエリ | `split=test` の 3,123 から `select_queries(..., 100, seed=300)` で固定（manifest に `query_ids` を保存） |
+| 試行 | 3（= 300 エピソード / 面 / 条件 / モデル） |
+| モデル | `openai/gpt-6-luna`（AI モデル 1 本のみ。他モデルは使わない） |
+| 温度 / seed / reasoning | 温度 0.0 を**要求**（gpt-6 は 0.0 を拒否するため送信せず既定 1。manifest に記録）、`seed=300`（openai/* のみ）、`reasoning_effort="none"` |
+| 出力上限 | `max_completion_tokens=1600`（title-only/title+full/mcp+llm 共通。400 では候補 40 件のコード列が切れた） |
+| 並列 | 8（面ごとに逐次、面内は並列） |
+| 実行日 | 2026-12-31（UTC 07:34〜08:0x / ローカル 16:34〜17:1x） |
+| データセット | `product_locale=jp`, `small_version=1`、test 3,123 クエリ / 88,789 判定 |
+| 環境 | ESCI 専用 EC-CUBE 4.2 / **PostgreSQL 17**（§5.1 参照。SQLite では並列時に `database is locked`） |
+
+### 3.2 結果（全クエリ分母、失敗は 0 点）
+
+| track | 面 | 条件 | n | 失敗 | ESCI repo nDCG | ESCI challenge nDCG | nDCG@10 (repo) | P@10 | R@10 | Exact@1 | 完全順位 | 未判定率 | 架空 ID 率 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | random | — | 300 | 0 | 0.7670 | 0.7890 | 0.5517 | 0.5130 | 0.4015 | 0.4700 | 1.0000 | 0.0000 | 0.0000 |
+| A | bm25-title | — | 300 | 0 | 0.8547 | 0.8681 | 0.7078 | 0.6090 | 0.5107 | 0.6900 | 1.0000 | 0.0000 | 0.0000 |
+| A | bm25-full | — | 300 | 0 | 0.8457 | 0.8591 | 0.6983 | 0.6060 | 0.5165 | 0.6900 | 1.0000 | 0.0000 | 0.0000 |
+| A | `llm-candidates` | title-only | 300 | 0 | **0.9028** | **0.9131** | 0.8149 | 0.6853 | 0.5806 | 0.8800 | 0.7300 | 0.0000 | 0.0020 |
+| A | `llm-candidates` | title+full | 300 | 0 | 0.8857 | 0.8969 | 0.7886 | 0.6693 | 0.5661 | 0.8333 | 0.5933 | 0.0000 | 0.0016 |
+| B | `ec-cube-standard` | — | 300 | 0 | 0.1334 | 0.1302 | 0.1552 | 0.1110 | 0.1165 | 0.2400 | 0.0000 | 0.0030 | 0.0000 |
+| B | `mcp+llm` | title-only | 300 | 26 | 0.4408 | 0.4302 | 0.5286 | 0.3903 | 0.3529 | 0.7533 | 0.0000 | 0.0166 | 0.0000 |
+| B | `chat+llm` | title-only | 300 | 60 | 0.2854 | 0.2779 | 0.3577 | 0.2217 | 0.2020 | 0.6600 | 0.0000 | 0.0074 | 0.0000 |
+
+- 失敗の内訳: `mcp+llm` 26（empty_ranking 25・empty_output 1）、`chat+llm` 60（すべて
+  `empty_ranking` = モデルが「該当商品なし」と回答）。API 障害・タイムアウト・パース
+  失敗は 0。
+- 完全順位（`complete_ranking`）は Track B では常に false（返す ID が候補注釈済みで
+  ないため仕様上そうなる。Track A の指標）。
+- Track A は `title-only` が `title+full` を上回った（S2 の 5 件では逆だった）。
+  100 クエリでは改善幅は小さく、入力トークンは title+full が約 4 倍（下記）。
+- Track B は `mcp+llm` が `ec-cube-standard` を大きく上回る（ツールで検索し直せるため）。
+  `chat+llm` はモデルが「見つからない」と返す率が高い（60/300）。
+  EC-CUBE 標準検索はクエリ全体 LIKE のため大半が 0 件（Track B のカタログは
+  100 クエリ分 = 2,949 商品）。
+
+### 3.3 費用・所要時間（実測）
+
+| 面 | 条件 | エピソード | 入力/出力トークン | 実測費用 | 平均所要 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A `llm-candidates` | title-only | 300 | 553,362 / 102,779 | $0.1067 | 2.5 s |
+| A `llm-candidates` | title+full | 300 | 2,137,548 / 104,519 | $0.2660 | 3.2 s |
+| B `mcp+llm` | — | 300 | 1,505,062 / 41,212 | $0.1711 | 5.1 s |
+| B `chat+llm` | — | 300 | 1,771,012 / 57,808 | $0.2060 | 4.4 s |
+| 基線・`ec-cube-standard` | — | 1,200 | 0 / 0 | $0 | 0〜1 s |
+| **合計** | | 2,400 | | **$0.7499**（上限 $5 の 15%） | |
+
+- 単価（1 エピソード）: title-only $0.00036 / title+full $0.00089 / mcp+llm $0.00057 /
+  chat+llm $0.00069。
+- 実行時間: 準備（シード・スナップショット）を除き、面の実行は合計約 16 分（並列 8）。
+  再実行（MCP のレート制限対応後）を含めても約 40 分。
+
+### 3.4 S3 で直した実装上の問題（S4 前に必要だったもの）
+
+1. **GPT-6 Luna の API 制約**（製品側の最小修正 + bench 設定）
+   - `max_tokens` は 400（`max_completion_tokens` が必要）→ `OpenAiAgent` で gpt-6 系も
+     `max_completion_tokens` を使う。
+   - tools 併用時は `reasoning_effort="none"` が必須（未指定は 400）→
+     `ai_models.json` のモデル定義に `reasoning_effort_with_tools` を追加し、
+     `OpenAiAgent` が tools 併用時にその値を送る。`AiAgentFactory` が
+     `AiModelRegistry` を `OpenAiAgent` に渡す（PluginData を最優先で読む）。
+   - 製品の `Resource/config/ai_models.json` は変えず、bench のシードが
+     `bench/esci/fixtures/ai_models.esci.json` をコンテナの
+     `app/PluginData/AiChatAssistant42/ai_models.json` に置く。
+   - `temperature: 0.0` は gpt-6 では 400（既定 1 のみ）→ 送らない。`seed: 300` は通る。
+2. **チャット面の並列化**: `db_query` をコンテナ内 PHP（`query.php.tmpl`）に置き換え、
+   `set_chat_model` で `plg_ai_chat_assistant_config` を書き換え、トークンは
+   `plg_ai_chat_assistant_log` から取得（`MAX(CAST(tools_used AS TEXT))`）。
+3. **EC-CUBE の DB を PostgreSQL に**（§5.1）。SQLite では 4 並列でも
+   `database is locked`（TransactionListener が 1 リクエスト = 1 トランザクションを
+   張り、LLM 呼び出し中も保持するため WAL の BUSY_SNAPSHOT になる）。
+4. **MCP の製品側レート制限**: `mcp_request=600/分/IP`、ツール既定 `120/分/会員`。
+   - ベンチ専用の会員 12 名をシードで作り、スレッドごとに別会員で OAuth ログイン。
+   - ツール呼び出しは 540/分にクライアント側で間隔を空ける（`--mcp-rate-per-minute`）。
+   - `tools/list` が空のまま進むと「ツールなしの LLM」を測ってしまうので、
+     取得できるまで待ち、空なら失敗として終了する（`no_mcp_tools`）。
+5. **壊れたコード出力**: モデルが `ESCI-JP-ESCI-JP-...` を返すと 2,460 文字のコードに
+   なって records 生成で run 全体が落ちた。コードの接尾辞を 63 文字に制限し、記録
+   生成の失敗でも記録を残す（`record_error`）。
+6. **シードのメモリ**: 8 万商品の投入で dev の SQL デバッグホルダが 2GB を超える
+   （`doctrine.debug_data_holder->reset()` を 200 件ごとに呼ぶ）。`dtb_product.name` は
+   varchar(255) なので長いタイトルは切り詰める。
+7. **ベンチの EC-CUBE 環境**: 1 リクエストの PHP 起動が dev で約 0.8 秒、prod で
+   0.02〜0.1 秒。S4 は `ESCI_APP_ENV=prod` で実行（`make bench-esci-up ESCI_APP_ENV=prod`）。
+
+---
+
+## 4. S4（test 全 3,123 クエリ × 3 試行 = 9,369 エピソード / 面）
+
+- 実行: `bench/.esci-data/runs/s4-luna-*`（Track A / Track B MCP / Track B chat を
+  3 プロセス並列で実行し、最後に統合して `runs/s4-luna/` を作る）。
+- 予算: 全体 $75（Track A title-only $10、title+full $18、mcp+llm $28、chat+llm $16）。
+- モデル・条件は S3 と同じ（`openai/gpt-6-luna`、`reasoning_effort=none`、`seed=300`、
+  `max_completion_tokens=1600`、温度は送信せず）。
+- **結果は本節に追記**（実行完了後に更新）。
+
+---
+
+## 5. 環境と再現手順（S3 以降）
+
+### 5.1 ESCI 専用 EC-CUBE（PostgreSQL）
+
+| 項目 | 値 |
+| --- | --- |
+| compose | `bench/esci/compose.yml`（`eccube` + `postgres`） |
+| DB | PostgreSQL 17（`esci_pgdata` ボリューム）。SQLite は並列で書けないため |
+| ポート | 8093（`ESCI_PORT`） |
+| 起動 | `ESCI_APP_ENV=prod make bench-esci-up`（既定は dev） |
+| シード | `make bench-esci-seed ESCI_SPLIT=test ESCI_QUERIES=3123 ESCI_SEED=300` |
+| シード差し替え | `python -m esci.fixtures --split test --queries 100 --seed 300 --no-snapshot` |
+| スナップショット | `bench/.esci-data/snapshots/esci-baseline.sql`（pg_dump） |
+| スキーマ互換 | `name` 255 文字切り詰め、`secret_key` 一意、並列用の追加会員 12 名 |
+
+### 5.2 実行コマンド（S3/S4 の実際の設定）
+
+```bash
+# Track A（基線 + LLM 候補ランキング）
+for s in random bm25-title bm25-full; do
+  PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface $s \
+    --split test --queries 3123 --seed 300 --trials 3 --run-dir runs/s4-luna-a --append
+done
+for cond in title-only title+full; do
+  PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface llm-candidates \
+    --condition $cond --model openai/gpt-6-luna --max-tokens 1600 --reasoning-effort none \
+    --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 --budget-usd 18 \
+    --run-dir runs/s4-luna-a --append
+done
+
+# Track B（MCP 検索 + 標準検索。EC-CUBE は prod で起動済み、カタログはシード済み）
+PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface ec-cube-standard \
+  --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 \
+  --concurrency 12 --mcp-rate-per-minute 540 --run-dir runs/s4-luna-b-mcp --append
+PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface mcp+llm \
+  --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 --concurrency 12 \
+  --mcp-rate-per-minute 540 --model openai/gpt-6-luna --max-tokens 1600 --max-tool-calls 8 \
+  --reasoning-effort none --budget-usd 28 --run-dir runs/s4-luna-b-mcp --append
+
+# Track B（チャット面）
+PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat+llm \
+  --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 \
+  --model openai/gpt-6-luna --budget-usd 16 --run-dir runs/s4-luna-b-chat --append
+```
+
+- 設定（温度 0.0 要求・実際に送った値・seed・reasoning_effort・並列数・予算）は
+  run ごとに `manifest.json` と `manifests/<surface>-<model>-<condition>.json` に残る。
+
+---
+
+## 6. 未解決事項・上流の不明点
 
 1. **nDCG 重みの不一致**: 上流に決着がない。両方式を別列で出し、外部値と比べるときは
    同じ方式で揃える。公開 README の nDCG 0.83 とは直接比較しない。
@@ -181,61 +334,21 @@ ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fi
 3. **Precision/Recall の関連定義**: Exact のみを既定にした（S/C を含める設定は可能）。
 4. **日本語 BM25 のトークン化**: 文字 unigram+bigram（NFKC・小文字化）。形態素解析や
    Lucene とは一致しない。
-5. **Track B のカタログ**: ESCI クエリに LIKE で当たらない商品名が多いため、
-   標準検索はほぼ 0 件になる（実測）。S3 ではカタログを 100 クエリ分（数千商品）に
-   広げても、クエリ全体 LIKE の性質は変わらない見込み。必要なら「クエリを語に分割して
-   検索する」条件を別途定義するかは要相談（製品コードは変更しない前提）。
-6. **チャット面のモデル切替**: ESCI ランナーはまだチャット面の `provider`/`model` を
-   試行ごとに書き換えていない（S3 で複数モデルを測る前に `bench/eccube_tau2/chat_config.py`
-   と同じ手順をランナーに組み込む必要がある）。
+5. **Track B のカタログと標準検索**: ESCI クエリに LIKE で当たらない商品名が多いため、
+   標準検索はほぼ 0 件になる。クエリ全体 LIKE のため、語分割して検索する条件を
+   別途定義するかは要相談（製品コードは変更しない前提）。
+6. **温度**: 依頼は 0.0 だったが gpt-6-luna は 0.0 を拒否する（既定 1 のみ）。
+   全サーフェスで温度は送っていない（chat 面の製品コードも温度を送らない）。
+   manifest に `temperature_requested: 0.0` / `temperature_applied: null` を記録。
 7. **API キー**: `bench/.env`（gitignore）は分離 worktree に無いため、`bench/scripts/env.sh`
-   または環境変数で渡す。キーが無い面は未計測とする。
+   または環境変数で渡す。
+8. **MCP のレート制限**: 製品の定数（`mcp_request=600/分/IP`、既定 120/分/会員）。
+   S4 では会員 12 名 + 540/分のペーシングで回避した。この定数は変えていない。
 
 ---
 
-## 4. S3 パイロットの費用上限（承認依頼）と S4
+## 7. 残作業
 
-### 4.1 S2 実測に基づく単価
-
-| 面 | モデル | 1 クエリあたり実測 |
-| --- | --- | ---: |
-| A `llm-candidates` title-only | `openai/gpt-4o` | $0.0064 |
-| A `llm-candidates` title-only | `anthropic/claude-sonnet-5` | $0.0176 |
-| A `llm-candidates` title-only | `gemini/gemini-3.6-flash` | $0.0090 |
-| A `llm-candidates` title+full | `openai/gpt-4o` | $0.0138 |
-| B `mcp+llm` | `openai/gpt-4o` | $0.0040（ツール 1 呼び出し。ツールを増やすと上振れ） |
-| B `chat+llm` | `openai/gpt-4o` | $0.0080 |
-| B `ec-cube-standard` / 基線 | — | $0 |
-
-### 4.2 S3（test 100 クエリ × 3 試行 = 300 エピソード / 面 / モデル）の見積り
-
-| 面 | モデル数 | エピソード | 概算 |
-| --- | ---: | ---: | ---: |
-| A `llm-candidates` title-only | 3 | 900 | 約 $10（実測単価） |
-| A `llm-candidates` title+full | 1（参考） | 300 | 約 $4 |
-| A 基線（random / bm25-title / bm25-full） | — | 900 | $0 |
-| B `ec-cube-standard` | — | 300 | $0 |
-| B `mcp+llm` | 3 | 900 | 約 $6〜$20（ツール呼び出し回数で上振れ） |
-| B `chat+llm` | 3 | 900 | 約 $7〜$15 |
-| **合計（推奨構成）** | | 4,200 | **約 $27〜$50 → 上限 $75 を申請** |
-
-- **推奨構成**: 上の表のとおり（A title-only 3 モデル、A title+full は gpt-4o のみ、
-  B 3 方式 3 モデル、基線）。上限は **$75**。
-- **所要時間**: 平均 3〜15 秒/エピソード、逐次実行で 3〜6 時間。並列 4 にすれば 1〜1.5 時間
-  （現状のランナーは逐次。並列化は S3 前に対応可能）。
-- **前提**: チャット面のモデル切替（§3-6）を S3 前に対応する。
-
-### 4.3 S4（test 全 3,123 クエリ × 3 試行）の見積り（別途承認）
-
-S3 の 31.23 倍。実測単価ベースで **約 $850〜$1,550**、計画時の保守見積りは **$1,420**。
-上限は **$2,000** を目安に、S3 の実測を見て確定する。
-
----
-
-## 5. 残作業（S3 以降）
-
-- チャット面のモデル切替をランナーに組み込む（`chat_config.py` と同等の手順）。
-- チャット面のトークン・費用を `plg_ai_chat_assistant_log` から records に取り込む。
-- ランナーに並列実行（面・モデル・試行の独立実行）を入れる。
-- S3 承認後: test 100 クエリ（`seed=300`）× 3 試行 × 承認された面・モデルで実行し、
-  `summary.md` と本ファイルを更新。
+- S4 の結果を §4 に埋め、面・条件ごとの nDCG・失敗率・未判定率・費用・所要を確定する。
+- 必要なら Track B の検索条件（語分割）を別途定義（要相談）。
+- 結果を Issue #42 に進捗コメントとして投稿し、`make bench-esci-*` の手順を最終確認する。

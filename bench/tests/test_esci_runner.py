@@ -365,16 +365,42 @@ class TestTrackBSurfaces:
         sent_tools = fake.calls[0]["tools"]
         assert [t["function"]["name"] for t in sent_tools] == ["search_products"]
 
-    def test_mcp_llm_without_tools_call(self, data_dir: Path, tmp_path: Path):
+    def test_mcp_llm_without_mcp_tools_is_a_failure(self, data_dir: Path, tmp_path: Path):
+        # tools/list が空のまま進むと「ツールなしの LLM」を測ってしまう（実測の事故）。
+        # 黙って測らず、失敗として記録する。
+        fake = FakeLlm([])
+        context = self._context(llm=fake, mcp_client=FakeMcp([]), mcp_tools=[])
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        assert all(r["failure_reason"] == "no_mcp_tools" for r in result["records"])
+        assert all(r["tool_calls"] == 0 for r in result["records"])
+        assert fake.calls == []
+
+    def test_mcp_llm_without_tool_call_returns_text_ranking(self, data_dir: Path, tmp_path: Path):
         fake = FakeLlm([
             runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4"),
             runner.LlmResponse(text="ESCI-JP-p5 ESCI-JP-p6"),
         ])
-        context = self._context(llm=fake, mcp_client=FakeMcp([]), mcp_tools=[])
+        tools = [{"name": "search_products", "description": "search", "inputSchema": {"type": "object"}}]
+        context = self._context(llm=fake, mcp_client=FakeMcp([]), mcp_tools=tools)
         config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
         result = runner.run(config, context=context)
         assert all(r["failure_reason"] is None for r in result["records"])
         assert all(r["tool_calls"] == 0 for r in result["records"])
+
+    def test_malformed_repeated_code_does_not_crash_run(self, data_dir: Path, tmp_path: Path):
+        # 実測: モデルが "ESCI-JP-ESCI-JP-..." を出力し、2460 文字のコードとして
+        # records 生成で ValueError → run 全体が落ちた（S4）。抽出側で長さを制限し、
+        # 記録生成の失敗でも記録を残す。
+        fake = FakeLlm([
+            runner.LlmResponse(text="ESCI-JP-" * 300),
+            runner.LlmResponse(text="ESCI-JP-p1"),
+        ])
+        config = make_config(tmp_path, surface="llm-candidates", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert len(result["records"]) == 2
+        assert all(len(c) <= 80 for r in result["records"] for c in r["ranked_product_codes"])
+        assert all("record_error" not in (r["failure_reason"] or "") for r in result["records"])
 
     def test_chat_llm_parses_codes_then_names(self, data_dir: Path, tmp_path: Path):
         chat = FakeChat(
@@ -449,6 +475,147 @@ class TestAppend:
         runner.run(make_config(tmp_path, surface="random", append=True))
         records = runner.load_records(Path(first["run_dir"]))
         assert len(records) == 4
+
+
+class FakeEnv:
+    """EC-CUBE 環境のうち runner が使う部分だけの偽物。"""
+
+    def __init__(self, *, tokens=(120, 30), provider_models=None, id_map=None):
+        self.applied: list[tuple[str, str]] = []
+        self.tokens = tokens
+        self.provider_models = provider_models
+        self.id_map = id_map or {"ESCI-JP-p1": 101, "ESCI-JP-p2": 102, "ESCI-JP-p3": 103,
+                                  "ESCI-JP-p4": 104, "ESCI-JP-p5": 105, "ESCI-JP-p6": 106}
+
+    def set_chat_model(self, provider, model_id):
+        self.applied.append((provider, model_id))
+        return {"provider": provider, "model": model_id}
+
+    def seed(self, path):  # noqa: ARG002
+        return "seed ok"
+
+    def snapshot(self):
+        return "snap"
+
+    def product_id_map(self):
+        return dict(self.id_map)
+
+    def chat_log_for_session(self, session_id):
+        if self.provider_models is None:
+            return {"calls": 0, "token_input": 0, "token_output": 0, "provider_models": []}
+        return {
+            "calls": 1,
+            "token_input": self.tokens[0],
+            "token_output": self.tokens[1],
+            "provider_models": self.provider_models,
+        }
+
+
+class TestGpt6ModelSettings:
+    def test_manifest_records_gpt6_settings(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm([runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4")])
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            model="openai/gpt-6-luna",
+            queries=1,
+            max_tokens=400,
+            reasoning_effort="none",
+            budget_usd=5.0,
+        )
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        settings = result["manifest"]["model_settings"]
+        assert settings["max_tokens_param"] == "max_completion_tokens"
+        assert settings["temperature_applied"] is None
+        assert settings["temperature_requested"] == 0.0
+        assert settings["seed_applied"] == 300
+        assert settings["reasoning_effort"] == "none"
+        assert settings["max_tokens"] == 400
+        assert settings["concurrency"] == 1
+
+    def test_gpt6_price_is_used_for_cost_estimate(self):
+        assert runner.estimate_cost("openai/gpt-6-luna", 1_000_000, 1_000_000) == pytest.approx(0.60)
+
+    def test_chat_model_validation(self):
+        from esci import fixtures
+
+        assert fixtures.parse_chat_model("openai/gpt-6-luna") == ("openai", "gpt-6-luna")
+        with pytest.raises(ValueError):
+            fixtures.parse_chat_model("openai/not-a-model")
+        with pytest.raises(ValueError):
+            fixtures.parse_chat_model("gpt-6-luna")
+
+
+class TestChatModelAndTokens:
+    def test_chat_model_applied_and_tokens_collected(self, data_dir: Path, tmp_path: Path):
+        env = FakeEnv(tokens=(120, 30), provider_models=[("openai", "gpt-6-luna")])
+        chat = FakeChat(["おすすめ: ESCI-JP-p2\nESCI-JP-p1"])
+        config = make_config(
+            tmp_path,
+            surface="chat+llm",
+            model="openai/gpt-6-luna",
+            queries=1,
+            seed_fixtures=False,
+        )
+        context = runner.RunContext(chat_client=chat, env=env)
+        result = runner.run(config, context=context)
+        assert env.applied == [("openai", "gpt-6-luna")]
+        record = result["records"][0]
+        assert record["tokens"] == {"input": 120, "output": 30}
+        assert record["cost_usd"] == pytest.approx((120 * 0.10 + 30 * 0.50) / 1_000_000, abs=1e-9)
+        assert record["tokens"] != {"input": 0, "output": 0}
+
+    def test_chat_model_mismatch_in_log_is_a_failure(self, data_dir: Path, tmp_path: Path):
+        env = FakeEnv(provider_models=[("openai", "gpt-4o")])
+        chat = FakeChat(["ESCI-JP-p1"])
+        config = make_config(
+            tmp_path, surface="chat+llm", model="openai/gpt-6-luna", queries=1, seed_fixtures=False
+        )
+        result = runner.run(config, context=runner.RunContext(chat_client=chat, env=env))
+        record = result["records"][0]
+        assert record["failure_reason"].startswith("model_mismatch")
+        assert record["metrics"]["esci_repo_ndcg"] == 0.0
+
+
+class TestConcurrencyAndBudget:
+    def test_parallel_matches_sequential(self, data_dir: Path, tmp_path: Path):
+        config = make_config(tmp_path, surface="random", queries=2, trials=2, concurrency=4)
+        result = runner.run(config)
+        assert len(result["records"]) == 4
+        assert sorted((r["query_id"], r["trial"]) for r in result["records"]) == [
+            ("q1", 0), ("q1", 1), ("q2", 0), ("q2", 1)
+        ]
+        assert all(r["failure_reason"] is None for r in result["records"])
+
+    def test_parallel_llm_surface_with_fake_client(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4")] * 2
+        )
+        config = make_config(
+            tmp_path, surface="llm-candidates", queries=2, trials=1, concurrency=2
+        )
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert len(result["records"]) == 2
+        assert all(r["failure_reason"] is None for r in result["records"])
+
+    def test_budget_stops_further_episodes(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [
+                runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4", cost_usd=1.0),
+                runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2 ESCI-JP-p3 ESCI-JP-p4", cost_usd=1.0),
+            ]
+        )
+        config = make_config(
+            tmp_path,
+            surface="llm-candidates",
+            queries=2,
+            trials=1,
+            budget_usd=0.5,
+        )
+        result = runner.run(config, context=runner.RunContext(llm=fake))
+        assert result["budget_exceeded"] is True
+        assert len(result["records"]) == 1
+        assert result["manifest"]["budget_exceeded"] is True
 
 
 class TestConfig:

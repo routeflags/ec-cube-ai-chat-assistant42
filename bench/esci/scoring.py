@@ -130,7 +130,12 @@ def score_query(
     `failure_reason` が非 None のときは失敗として扱い、スコアはすべて 0。
     失敗でも `metrics` のキーは揃える（集計側で欠落しないように）。
     """
-    candidates = set(str(cid) for cid in candidate_ids) if candidate_ids is not None else set(qrels)
+    if candidate_ids is None:
+        candidates = set(qrels)
+    elif isinstance(candidate_ids, (set, frozenset)):
+        candidates = set(candidate_ids)
+    else:
+        candidates = set(str(cid) for cid in candidate_ids)
     relevant = set(relevant_labels)
     total_relevant = sum(1 for label in qrels.values() if label in relevant)
 

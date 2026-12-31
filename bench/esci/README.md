@@ -39,10 +39,37 @@ media URL から `bench/.esci-data/raw/` へ取得し、サイズと SHA-256 を
 | ホストポート | 8091 | **8093**（`ESCI_BENCH_PORT`） |
 | EC-CUBE 実体 | `bench/.ec-cube` | `bench/.ec-cube-esci` |
 | ボリューム | `bench_*` | `esci_*` |
-| スナップショット | `/var/www/html/var/bench-baseline.db` | `/var/www/html/var/esci-baseline.db` |
+| DB | SQLite（`/var/www/html/var/eccube.db`） | **PostgreSQL 17**（compose の `postgres` サービス） |
+| スナップショット | `/var/www/html/var/bench-baseline.db` | `bench/.esci-data/snapshots/esci-baseline.sql`（`pg_dump`） |
 | 商品コード | `BENCH-*` | `ESCI-JP-<product_id>` |
 
 `Tests/Docker/dbs`（`eccube-verify-dbs` / 8088–8090）にも相乗りしない。
+
+### なぜ ESCI だけ PostgreSQL か（実測 2026-12-31）
+
+EC-CUBE の TransactionListener は 1 リクエストを 1 トランザクションで包む。SQLite では
+LLM 呼び出し（数秒）を含む並列リクエストが `database is locked`（WAL の
+`SQLITE_BUSY_SNAPSHOT`）で衝突し、Track B（`mcp+llm` / `chat+llm`）を並列化できない。
+4 並列で試すと 5 件中 3 件が 500 になった。PostgreSQL は行ロックなので並列できる
+（4 並列で 4/4 成功を確認）。S4 は約 28,000 エピソードを 8〜16 並列で回すため必須。
+
+### モデル（GPT-6 Luna）の API 制約と設定
+
+実測（2026-12-31、Chat Completions）:
+
+| 項目 | 実測 | ESCI での扱い |
+| --- | --- | --- |
+| `max_tokens` | 400（`Use 'max_completion_tokens' instead`） | `max_completion_tokens` を送る |
+| tools 併用時の `reasoning_effort` | 未指定は 400（`none` を要求） | `reasoning_effort: "none"` を送る |
+| `temperature: 0.0` | 400（既定の 1 のみ対応） | 送らない（要求 0.0 は manifest に記録） |
+| `seed: 300` | 受け付ける | 送る（openai/* のみ） |
+
+- 製品側: `OpenAiAgent` に `gpt-6` 系の `max_completion_tokens` と、`ai_models.json` の
+  モデル定義 `reasoning_effort_with_tools`（例: `"none"`）を読む分岐を追加。
+  `AiAgentFactory` が `AiModelRegistry` を OpenAiAgent へ渡す。
+- bench 側: `bench/esci/fixtures/ai_models.esci.json`（gpt-6-luna 定義入り）を
+  コンテナの `app/PluginData/AiChatAssistant42/ai_models.json` に置く（製品の
+  `Resource/config/ai_models.json` は変えない）。シード時に自動で配置。
 
 ## 2. コマンド
 

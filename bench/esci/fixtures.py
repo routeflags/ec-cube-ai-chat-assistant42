@@ -2,8 +2,8 @@
 
 - 環境: `bench/esci/compose.yml`（プロジェクト `eccube-bench-esci`、ポート 8093、
   ボリューム `esci_*`、EC-CUBE 実体 `bench/.ec-cube-esci`）
-- スナップショット: コンテナ内 `/var/www/html/var/esci-baseline.db`
-  （τ-bench の `bench-baseline.db` とは別ファイル）
+- スナップショット: `bench/.esci-data/snapshots/esci-baseline.sql`（pg_dump の SQL。
+  τ-bench の `bench-baseline.db` とは別）
 - 投入は自然キー `dtb_product_class.product_code`（`ESCI-JP-<product_id>`）で upsert。
   2 回流しても同じ投影（ハッシュ）になる。fixture に無い `ESCI-` 商品は削除する。
 - 価格・在庫は ESCI に無いので**固定の架空値**（`SYNTHETIC_PRICE` / `SYNTHETIC_STOCK`）。
@@ -27,15 +27,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_DIR = REPO_ROOT / "bench"
 ESCI_DIR = Path(__file__).resolve().parent
 TEMPLATE_FILE = ESCI_DIR / "fixtures" / "seed_esci.php.tmpl"
+AI_MODELS_TEMPLATE = ESCI_DIR / "fixtures" / "ai_models.esci.json"
 COMPOSE_FILE = ESCI_DIR / "compose.yml"
 TAU_FIXTURES_FILE = BENCH_DIR / "eccube" / "fixtures" / "fixtures.json"
+
+# ESCI の大量クエリ（S4: 3,123 × 3 試行）をチャット面で回すため、bench 専用の
+# fixture ではレート制限を実質無効にする（製品コードは変えない。Config の値だけ）。
+ESCI_RATE_LIMIT_PER_MINUTE = 100000
+
+# MCP の製品側レート制限は「会員またはトークン単位」でツール既定 120/分。
+# 並列実行で 1 会員のままだと 120/分で頭打ちになるため、ベンチ専用の会員を
+# 複数用意して OAuth ログインを分ける（IP 単位の mcp_request=600/分 が上限）。
+ESCI_MCP_CUSTOMERS = 12
 
 DEFAULT_PROJECT = "eccube-bench-esci"
 DEFAULT_PORT = "8093"
 SERVICE = "eccube"
-DB_PATH = "/var/www/html/var/eccube.db"
-BASELINE_PATH = "/var/www/html/var/esci-baseline.db"
+# SQL の実行はコンテナ内の PHP（DB は PostgreSQL、接続情報は .env の DATABASE_URL）。
+QUERY_PHP = "/var/www/html/app/Plugin/AiChatAssistant42/bench/esci/fixtures/query.php.tmpl"
 CONTAINER_REPO = "/var/www/html/app/Plugin/AiChatAssistant42"
+# 基準スナップショット（ホスト側に pg_dump の SQL を置く）。
+BASELINE_PATH = str(esci_download.data_dir() / "snapshots" / "esci-baseline.sql")
 
 # ESCI に無い属性。採点・推薦条件から除外する（文書と manifest に明記）。
 SYNTHETIC_PRICE = 1000
@@ -60,6 +72,23 @@ def _tau_fixture_declarations() -> dict[str, Any]:
         "oauth_client": data.get("oauth_client"),
         "config": data.get("config"),
     }
+
+
+def _build_customers(base: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """並列実行用に複数会員を作る（0 番目は τ-bench と同じ既存会員）。"""
+    if not base:
+        return []
+    customers: list[dict[str, Any]] = [dict(base)]
+    for index in range(1, ESCI_MCP_CUSTOMERS):
+        customers.append(
+            {
+                **base,
+                "email": f"bench-buyer{index}@example.com",
+                "salt": f"{index:010d}",
+                "secret_key": f"esci-bench-cust-{index:017d}",
+            }
+        )
+    return customers
 
 
 def build_fixture(
@@ -99,7 +128,9 @@ def build_fixture(
             {
                 "product_code": code,
                 "external_product_id": product_id,
-                "name": title,
+                # dtb_product.name は varchar(255)。上流の日本語タイトルに 255 文字超がある
+                # （PostgreSQL は SQLite と違い長さを検査する）。
+                "name": title[:255],
                 "description_list": (candidate.description or "")[:120],
                 "description_detail": description_detail,
                 "search_word": "",
@@ -113,6 +144,8 @@ def build_fixture(
         )
 
     declarations = _tau_fixture_declarations()
+    config = dict(declarations.get("config") or {})
+    config["rate_limit_per_minute"] = ESCI_RATE_LIMIT_PER_MINUTE
     fixture: dict[str, Any] = {
         "schema_version": 1,
         "locale": locale,
@@ -127,8 +160,9 @@ def build_fixture(
         "count": len(specs),
         "products": specs,
         "customer": declarations["customer"],
+        "customers": _build_customers(declarations.get("customer") or {}),
         "oauth_client": declarations["oauth_client"],
-        "config": declarations["config"],
+        "config": config,
         "bench_env_path": f"{CONTAINER_REPO}/bench/.env",
     }
     return fixture, product_map
@@ -166,6 +200,72 @@ class EsciEccubeEnv:
     def base_url(self) -> str:
         return f"http://localhost:{self.port}"
 
+    @property
+    def eccube_dir(self) -> Path:
+        """EC-CUBE 本体の bind 元（compose の `../.ec-cube-esci`）。"""
+        override = os.environ.get("BENCH_ECCUBE_DIR")
+        return Path(override) if override else BENCH_DIR / ".ec-cube-esci"
+
+    def write_ai_models_override(self) -> Path:
+        """bench 用の `ai_models.json` を PluginData に置く。
+
+        製品の `Resource/config/ai_models.json` は変えない。レジストリは
+        `app/PluginData/AiChatAssistant42/ai_models.json` を最優先で読む。
+        """
+        dest = self.eccube_dir / "app" / "PluginData" / "AiChatAssistant42" / "ai_models.json"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(AI_MODELS_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+        return dest
+
+    def read_chat_config(self) -> dict[str, str]:
+        """`plg_ai_chat_assistant_config` の最初の 1 行（製品が読む行）。"""
+        rows = self.sql_json(
+            "SELECT provider, model FROM plg_ai_chat_assistant_config ORDER BY id ASC LIMIT 1"
+        )
+        if not rows:
+            return {"provider": "", "model": ""}
+        return {
+            "provider": str(rows[0].get("provider") or ""),
+            "model": str(rows[0].get("model") or ""),
+        }
+
+    def set_chat_model(self, provider: str, model_id: str, *, verify: bool = True) -> dict[str, str]:
+        """チャット面の provider/model を書き換え、読み戻して確認する。"""
+        provider_sql = provider.replace("'", "''")
+        model_sql = model_id.replace("'", "''")
+        self.run_sql(
+            "UPDATE plg_ai_chat_assistant_config "
+            f"SET provider = '{provider_sql}', model = '{model_sql}' "
+            "WHERE id = (SELECT id FROM plg_ai_chat_assistant_config ORDER BY id ASC LIMIT 1)"
+        )
+        actual = self.read_chat_config()
+        if verify and actual != {"provider": provider, "model": model_id}:
+            raise RuntimeError(
+                f"failed to apply chat model config: expected {provider}/{model_id}, got {actual}"
+            )
+        return actual
+
+    def chat_log_for_session(self, session_id: str) -> dict[str, Any]:
+        """セッションのチャットログを集計（トークンと使用ツール）。"""
+        sid = session_id.replace("'", "''")
+        rows = self.sql_json(
+            "SELECT provider, model, COALESCE(SUM(token_input), 0) AS token_input, "
+            "COALESCE(SUM(token_output), 0) AS token_output, COUNT(*) AS calls, "
+            # tools_used は JSON 列（PostgreSQL の MAX(json) は無い）のでテキストにキャスト
+            "MAX(CAST(tools_used AS TEXT)) AS tools_used, MAX(error_message) AS error_message "
+            f"FROM plg_ai_chat_assistant_log WHERE session_id = '{sid}' GROUP BY provider, model"
+        )
+        if not rows:
+            return {"calls": 0, "token_input": 0, "token_output": 0, "provider_models": []}
+        return {
+            "calls": sum(int(r.get("calls") or 0) for r in rows),
+            "token_input": sum(int(r.get("token_input") or 0) for r in rows),
+            "token_output": sum(int(r.get("token_output") or 0) for r in rows),
+            "provider_models": [(str(r.get("provider")), str(r.get("model"))) for r in rows],
+            "tools_used": rows[0].get("tools_used"),
+            "error_message": rows[0].get("error_message"),
+        }
+
     def compose(self, args: Sequence[str], *, check: bool = True, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["ESCI_PORT"] = self.port
@@ -192,6 +292,8 @@ class EsciEccubeEnv:
         リポジトリ外のファイルは、コンテナから見える `bench/.esci-data/fixtures/`
         にコピーしてから渡す。
         """
+        # 製品の選択モデル一覧は変えず、PluginData に bench 用の上書きを置く。
+        self.write_ai_models_override()
         script = template.read_text(encoding="utf-8")
         fixture_path = Path(fixture_path)
         try:
@@ -203,23 +305,28 @@ class EsciEccubeEnv:
             in_container_fixture = container_path(copy_to)
         command = (
             "cat > /tmp/esci-seed.php && "
-            f"php -d memory_limit=512M /tmp/esci-seed.php {in_container_fixture}"
+            f"php -d memory_limit=2048M /tmp/esci-seed.php {in_container_fixture}"
         )
         proc = self.exec_shell(command, input_text=script)
         return (proc.stdout or "").strip()
 
-    def run_sql(self, sql: str) -> str:
-        proc = self.exec_shell(f"sqlite3 {DB_PATH} {json.dumps(sql)}")
+    def db_query(self, sql: str, *, check: bool = True) -> str:
+        """コンテナ内 PHP で SQL を実行し、JSON 行（または rowCount）を文字列で返す。"""
+        proc = self.exec_shell(f"php {QUERY_PHP}", check=check, input_text=sql)
         return (proc.stdout or "").strip()
 
+    def run_sql(self, sql: str) -> str:
+        return self.db_query(sql)
+
     def sql_json(self, sql: str) -> list[dict[str, Any]]:
-        proc = self.exec_shell(f"sqlite3 -json {DB_PATH} {json.dumps(sql)}")
-        out = (proc.stdout or "").strip()
+        out = self.db_query(sql)
         if not out:
             return []
         data = json.loads(out)
+        if isinstance(data, dict):
+            return [data]
         if not isinstance(data, list):
-            raise ValueError(f"sqlite3 -json produced non-list JSON: {type(data)!r}")
+            raise ValueError(f"query.php produced non-list JSON: {type(data)!r}")
         return data
 
     def product_projection(self) -> dict[str, Any]:
@@ -257,26 +364,71 @@ class EsciEccubeEnv:
         )
         return {str(row["product_code"]): int(row["id"]) for row in rows}
 
-    def snapshot(self, baseline_path: str = BASELINE_PATH) -> str:
-        self.exec_shell(f"rm -f {baseline_path}")
-        self.exec_shell(f"sqlite3 {DB_PATH} \".backup '{baseline_path}'\"")
-        verify = self.exec_shell(f"sqlite3 {baseline_path} 'PRAGMA integrity_check;'")
-        if "ok" not in (verify.stdout or ""):
-            raise RuntimeError(f"baseline integrity_check failed: {verify.stdout}")
-        return baseline_path
+    def snapshot(self, baseline_path: str | None = None) -> str:
+        """PostgreSQL の基準ダンプをホスト側ファイルに保存する。"""
+        dest = Path(baseline_path) if baseline_path else Path(BASELINE_PATH)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        proc = self.compose(
+            ["exec", "-T", "postgres", "pg_dump", "-U", "eccube", "-d", "eccube", "--no-owner"],
+            check=True,
+        )
+        dest.write_text(proc.stdout or "", encoding="utf-8")
+        if "CREATE TABLE" not in dest.read_text(encoding="utf-8"):
+            raise RuntimeError(f"baseline dump looks empty: {dest}")
+        return str(dest)
 
-    def restore(self, baseline_path: str = BASELINE_PATH) -> None:
-        exists = self.exec_shell(f"test -f {baseline_path}", check=False)
-        if exists.returncode != 0:
-            raise FileNotFoundError(f"baseline not found: {baseline_path}")
-        self.exec_shell(f"sqlite3 {DB_PATH} \".restore '{baseline_path}'\"")
-        self.exec_shell(
-            "rm -rf /var/www/html/var/cache/*/pools/app/* /var/www/html/var/sessions/*/sess_*"
+    def restore(self, baseline_path: str | None = None) -> None:
+        src = Path(baseline_path) if baseline_path else Path(BASELINE_PATH)
+        if not src.is_file():
+            raise FileNotFoundError(f"baseline not found: {src}")
+        self.compose(
+            [
+                "exec", "-T", "postgres", "psql", "-U", "eccube", "-d", "eccube",
+                "-v", "ON_ERROR_STOP=1", "-q",
+                "-c", "DROP SCHEMA public CASCADE; CREATE SCHEMA public;",
+            ],
+            check=True,
+        )
+        self.compose(
+            ["exec", "-T", "postgres", "psql", "-U", "eccube", "-d", "eccube",
+             "-v", "ON_ERROR_STOP=1", "-q"],
+            check=True,
+            input_text=src.read_text(encoding="utf-8"),
         )
 
 
 def default_fixture_dir() -> Path:
     return esci_download.data_dir() / "fixtures"
+
+
+def load_ai_models(path: Path | None = None) -> dict[str, Any]:
+    """bench 用 ai_models.json（PluginData に置く上書き版）を読む。"""
+    source = Path(path) if path is not None else AI_MODELS_TEMPLATE
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def parse_chat_model(model: str, *, path: Path | None = None) -> tuple[str, str]:
+    """`provider/model-id` をチャット面の (provider, model) にする。
+
+    bench 用 ai_models.json（`bench/esci/fixtures/ai_models.esci.json`）に
+    無いモデルは拒否する（製品の `AiModelRegistry::isValidModel` と同じ条件）。
+    """
+    if not isinstance(model, str) or "/" not in model:
+        raise ValueError(f"chat surface requires provider/model-id form, got {model!r}")
+    provider, model_id = (part.strip() for part in model.split("/", 1))
+    data = load_ai_models(path)
+    providers = data.get("providers") or {}
+    models = [
+        str(entry.get("id"))
+        for entry in ((providers.get(provider) or {}).get("models") or [])
+        if isinstance(entry, dict)
+    ]
+    if model_id not in models:
+        raise ValueError(
+            f"model {model_id!r} is not defined for provider {provider!r} in "
+            f"{AI_MODELS_TEMPLATE.name}; available: {models}"
+        )
+    return provider, model_id
 
 
 def seed_queries(
