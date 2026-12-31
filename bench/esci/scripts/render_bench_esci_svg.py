@@ -125,8 +125,9 @@ def render() -> str:
     foot = [
         "Bar label = esci_repo_ndcg / esci_challenge_ndcg (ESCI repo weights and KDD Cup 2022 ESCI Challenge weights).",
         "Track A re-ranks ESCI candidates; Track B searches the live catalogue. Different tasks \u2014 not comparable across panels.",
-        "seed=300 \u00b7 reasoning_effort=none \u00b7 max_completion_tokens=1600 \u00b7 temperature not sent (gpt-6-luna rejects 0.0).",
-        "Source: Documents/ESCI_BENCH_RESULTS.md \u00a74 (S4) \u00b7 bench/esci/README.md \u00b7 Issue #42",
+        "Track A / MCP: seed=300 \u00b7 reasoning_effort=none \u00b7 max_completion_tokens=1600.",
+        "Chat: product Config::max_tokens (default 4096), no seed, no temperature. "
+        "Source: Documents/ESCI_BENCH_RESULTS.md \u00a74 \u00b7 bench/esci/README.md",
     ]
     for i, line in enumerate(foot):
         out.append(

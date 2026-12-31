@@ -17,7 +17,9 @@
 - 日本語・small_version=1 のサブセット化、gain 重みの再マップ（esci_repo_ndcg /
   esci_challenge_ndcg）、EC-CUBE 用の管理商品コード付与、価格・在庫の固定架空値の
   付与（synthetic）は本評価プログラム側の改変である。
-- 派生データ（fixture JSON・集計結果・ログ）も Git に含めない
-  （bench/.esci-data/ は gitignore）。
+- ESCI 由来の派生データ（フィルタ済み fixture JSON・集計結果・ログ）も Git に含めない
+  （bench/.esci-data/ は gitignore）。一方、本評価プログラムの fixture テンプレート
+  （`bench/esci/fixtures/ai_models.esci.json`、`seed_esci.php.tmpl` 等）は上流データを
+  含まない自前のコード・設定なので Git で追跡する。
 
 本ディレクトリのコードは本リポジトリのライセンスに従う。上流コードの再配布は行わない。

@@ -57,5 +57,5 @@
 - 2026-12-31: **T1 完了・検収済み**（`b1c2768`）。README のベンチ節を ESCI 中心に再構成、`Resource/images/bench-esci.svg`（2 パネル）を追加、CHANGELOG に `[Unreleased]`。図は描画して確認、数字は `ESCI_BENCH_RESULTS.md` §4.1 と一致。T2（push → PR → reviewer → マージ）へ。
 - 2026-12-31: **T3 完了・検収済み**（scout）。Track B の主因は「クエリ全体 LIKE（標準の 0 件率 72.4%）」「関連性順位なし（MCP 成功時 nDCG 0.3685）」「chat の 1 回諦め（empty_ranking の 87.7%）」。分析は `Documents/ESCI_TRACK_B_ANALYSIS.md` に記録。T6（改善 A/B）と T7（ハーネス公平化）を追加。主要数値（標準 0 件 6,759/9,335、MCP 失敗内訳、chat の試行回数分布、`runner.py` の 4,000 文字切り詰め）を親が再確認。
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
-  - T1 → [Implement ...](delta://thread/ksQQb4hqGNnFTEKJlAk5PVF3E5LOBJbLzZIBxBClAl1ht_5HwaY1YVp1XKUd)
-  - T3 → [Analyze Track B ...](delta://thread/ksQQb4hqGNnFTEKJlAk5PVF3E5LOBJbL25IBxBClAl1ht_5HwaY1YVp1XKUd)
+  - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
+  - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`

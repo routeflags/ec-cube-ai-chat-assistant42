@@ -371,7 +371,7 @@ Browser AI / AI Agent
 
 ### 条件と注意
 
-- モデル `openai/gpt-6-luna`、test 3,123 クエリ / 88,789 判定、各面 3 試行（1 面 9,369 エピソード）、`seed=300`、`reasoning_effort=none`、`max_completion_tokens=1600`。失敗（回答なし・API エラー）は 0 点として全クエリ分母に含めます。
+- モデル `openai/gpt-6-luna`、test 3,123 クエリ / 88,789 判定、各面 3 試行（1 面 9,369 エピソード）。`llm-candidates` と `mcp+llm` は `seed=300`・`reasoning_effort=none`・`max_completion_tokens=1600`、`chat+llm` は製品経由で `Config::max_tokens`（既定 4096）を使い、`seed` も `temperature` も送りません。失敗（回答なし・API エラー）は 0 点として全クエリ分母に含めます。
 - 温度は 0.0 を要求しましたが gpt-6-luna が 0.0 を拒否するため送っていません（モデル既定）。
 - 上流の重みが一致していないため nDCG は 2 方式を並記します: `esci_repo_ndcg`（E=1, S=0.01, C=0.1, I=0）と `esci_challenge_ndcg`（E=1, S=0.1, C=0.01, I=0）。外部の数字と比べるときは必ずどちらかを明示してください。
 - 公開 README の nDCG 0.83 は別条件・別重みの全体ベースラインで、この数値とは直接比較できません。

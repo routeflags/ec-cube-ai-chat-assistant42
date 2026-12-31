@@ -393,8 +393,10 @@ catalogue). Read them separately; do not compare numbers across tracks.
 ### Conditions and notes
 
 - Model `openai/gpt-6-luna`; test split 3,123 queries / 88,789 judgements; 3 trials per surface
-  (9,369 episodes per surface); `seed=300`; `reasoning_effort=none`;
-  `max_completion_tokens=1600`. Failures (empty answer, API error) score 0 and stay in the
+  (9,369 episodes per surface). `llm-candidates` and `mcp+llm` use `seed=300`,
+  `reasoning_effort=none` and `max_completion_tokens=1600`; `chat+llm` goes through the
+  product and uses `Config::max_tokens` (default 4096), sending neither `seed` nor
+  `temperature`. Failures (empty answer, API error) score 0 and stay in the
   full-query denominator.
 - `temperature` was requested as 0.0, but gpt-6-luna rejects 0.0, so it is not sent (model default).
 - Two nDCG weightings are reported side by side because the upstream repository is inconsistent:

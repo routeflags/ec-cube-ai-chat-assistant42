@@ -16,7 +16,7 @@
 | S4 | 拡張実験（test 全 3,123 件 × 3 試行、GPT-6 Luna） | **完了**（§4） |
 | S5 | Task 2/3 | 未着手（別計画） |
 
-**S4 の実費は $25.57（上限 $75）。すべて実測。未実行の測定点は「未計測」と明記。**
+**S4 の実費は $25.57（ランナー上限合計 $72、承認上限 $75）。すべて実測。未実行の測定点は「未計測」と明記。**
 
 ---
 
@@ -68,26 +68,30 @@
 
 - 専用 compose: `bench/esci/compose.yml`（プロジェクト `eccube-bench-esci`、ポート 8093、
   ボリューム `esci_*`、EC-CUBE 実体 `bench/.ec-cube-esci`、スナップショット
-  `/var/www/html/var/esci-baseline.db`）。
+  `bench/.esci-data/snapshots/esci-baseline.sql`（pg_dump））。
 - train 5 クエリ（`seed=300` で抽定: `121731, 122193, 123254, 129327, 61768`）の候補和集合
   **126 商品**を投入。`search_products`（MCP）と Web チャットから参照できることを実測確認。
 - **冪等性**: 同条件で再シードして投影ハッシュが一致した
   （`count=126`, `sha256=d70b3295faad8cce6a6716f7a7f2e94a5bfb546bf7849f4740a01268bd46548c`）。
   別の合成 fixture（6 商品）をシードすると `pruned=6` で削除され、再シードで元に戻ることも確認。
-  コンテナを使う冪等性テストは `ESCI_DOCKER_TESTS=1` で有効化（ローカルで 11/11 緑）。
+  コンテナを使う幂等性テストは `ESCI_DOCKER_TESTS=1` で有効化（`test_esci_fixtures.py`
+  全体 16 件。Docker 必須は `TestSeedIdempotency` の 1 件）。
 - 価格・在庫は固定の架空値（`price=1000`, `stock=100`, `stock_unlimited=true`）。
   fixture JSON の `synthetic` と manifest の `catalog.synthetic` に区別を残す。
 - 商品フィールドに正解ラベル・query_id・採点用語を入れないことをテストで固定。
 
 ### 1.4 テスト
 
+PR #44 レビュー対応後の現状（S1 時点の記録は全体 168 passed / 10 skipped、ESCI 111
+passed / 1 skipped だった）:
+
 | コマンド | 結果 |
 | --- | --- |
-| `uv run --project bench pytest bench/tests -o addopts="" -q` | **168 passed, 10 skipped**（既存 τ-bench テストの退行なし） |
-| `uv run --project bench pytest bench/tests/test_esci_*.py -o addopts="" -q` | **111 passed, 1 skipped**（skip は Docker 必須の冪等性テスト） |
-| `ESCI_DOCKER_TESTS=1 uv run --project bench pytest bench/tests/test_esci_fixtures.py -o addopts="" -q` | **11 passed**（コンテナ使用） |
+| `uv run --project bench pytest bench/tests -o addopts="" -q` | **199 passed, 12 skipped**（skip は生データ未取得 2・`ESCI_DOCKER_TESTS` 1・`BENCH_ALLOW_ORDER` 9） |
+| `uv run --project bench pytest bench/tests/test_esci_*.py -o addopts="" -q` | **142 passed, 3 skipped**（skip は生データ未取得 2・Docker 1） |
+| `ESCI_DOCKER_TESTS=1 uv run --project bench pytest bench/tests/test_esci_fixtures.py -o addopts="" -q` | `test_esci_fixtures.py` 全 16 件（コンテナ起動環境で実行。Docker 必須は 1 件） |
 
-ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fixtures 11。
+ESCI テストの内訳: scoring 29 / dataset 27 / runner 62 / baselines 11 / fixtures 16。
 既存 τ-bench のテスト（bench/eccube_tau2, bench/eccube, bench/tests/test_*.py の既存分）は
 そのまま緑。`bench/eccube_tau2/` の仕様・結果は変更していない。
 
@@ -266,10 +270,14 @@ ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fi
 ## 4. S4（test 全 3,123 クエリ × 3 試行 = 9,369 エピソード / 面）
 
 - 実行: `bench/.esci-data/runs/s4-luna-*`（Track A / Track B MCP / Track B chat を
-  3 プロセス並列で実行し、最後に統合して `runs/s4-luna/` を作る）。
-- 予算: 全体 $75（Track A title-only $10、title+full $18、mcp+llm $28、chat+llm $16）。
+  3 プロセス並列で実行し、最後に統合して `bench/.esci-data/runs/s4-luna/` を作る）。
+- 予算: ランナー上限の合計 $72（Track A title-only $10、title+full $18、mcp+llm $28、
+  chat+llm $16）。計画上の承認上限は $75。
 - モデル・条件は S3 と同じ（`openai/gpt-6-luna`、`reasoning_effort=none`、`seed=300`、
-  `max_completion_tokens=1600`、温度は送信せず）。
+  `max_completion_tokens=1600`、温度は送信せず）。ただし `max_completion_tokens=1600` と
+  `seed=300` は Track A / `mcp+llm` のランナー発行リクエストにだけ効く。`chat+llm` は
+  製品（`OpenAiAgent`）が送るため製品 `Config::max_tokens`（既定 4096）を使い、`seed`
+  も温度も送らない。
 - 実行: 2026-12-31 17:35〜19:09（UTC 09:35〜11:09）。構成: Track A（16 並列）／
   Track B MCP（12 並列・540/分ペーシング）／Track B chat（16 並列）の 3 プロセス並列。
 - 環境: ESCI 専用 EC-CUBE `ESCI_APP_ENV=prod`（1 リクエスト 0.8 秒 → 0.02〜0.1 秒）、
@@ -314,7 +322,7 @@ ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fi
 | B `mcp+llm` | — | 9,369 | 64,312,713 / 1,306,849 | $7.0847 | 5.5 s（ツール 2.96 回/エピソード） |
 | B `chat+llm` | — | 9,369 | 67,097,945 / 1,758,136 | $7.5889 | 4.5 s（ツール 1.89 回/エピソード） |
 | 基線・`ec-cube-standard` | — | 37,476 | 0 / 0 | $0 | 0〜1.3 s |
-| **合計** | | 74,952 | | **$25.5661**（上限 $75 の 34%） | |
+| **合計** | | 74,952 | | **$25.5661**（ランナー上限合計 $72 の 35%） | |
 
 - 見積り（S2 実測単価からの外挿）との比較:
 
@@ -369,36 +377,50 @@ ESCI テストの内訳: scoring 25 / dataset 27 / runner 38 / baselines 11 / fi
 
 ### 5.2 実行コマンド（S3/S4 の実際の設定）
 
+S4 は `bench/.esci-data/runs/s4-luna-a`・`bench/.esci-data/runs/s4-luna-b-mcp`・
+`bench/.esci-data/runs/s4-luna-b-chat` の 3 プロセス並列で実行し、最後に統合して
+`bench/.esci-data/runs/s4-luna/` を作る（`--run-dir` はリポジトリ直下ではなく
+`bench/.esci-data/runs/...` に統一する）。
+
 ```bash
 # Track A（基線 + LLM 候補ランキング）
 for s in random bm25-title bm25-full; do
   PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface $s \
-    --split test --queries 3123 --seed 300 --trials 3 --run-dir runs/s4-luna-a --append
+    --split test --queries 3123 --seed 300 --trials 3 \
+    --run-dir bench/.esci-data/runs/s4-luna-a --append
 done
-for cond in title-only title+full; do
-  PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface llm-candidates \
-    --condition $cond --model openai/gpt-6-luna --max-tokens 1600 --reasoning-effort none \
-    --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 --budget-usd 18 \
-    --run-dir runs/s4-luna-a --append
-done
+PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface llm-candidates \
+  --condition title-only --model openai/gpt-6-luna --max-tokens 1600 --reasoning-effort none \
+  --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 --budget-usd 10 \
+  --run-dir bench/.esci-data/runs/s4-luna-a --append
+PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface llm-candidates \
+  --condition title+full --model openai/gpt-6-luna --max-tokens 1600 --reasoning-effort none \
+  --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 --budget-usd 18 \
+  --run-dir bench/.esci-data/runs/s4-luna-a --append
 
 # Track B（MCP 検索 + 標準検索。EC-CUBE は prod で起動済み、カタログはシード済み）
 PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface ec-cube-standard \
   --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 \
-  --concurrency 12 --mcp-rate-per-minute 540 --run-dir runs/s4-luna-b-mcp --append
+  --concurrency 12 --mcp-rate-per-minute 540 \
+  --run-dir bench/.esci-data/runs/s4-luna-b-mcp --append
 PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface mcp+llm \
   --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 --concurrency 12 \
   --mcp-rate-per-minute 540 --model openai/gpt-6-luna --max-tokens 1600 --max-tool-calls 8 \
-  --reasoning-effort none --budget-usd 28 --run-dir runs/s4-luna-b-mcp --append
+  --reasoning-effort none --budget-usd 28 \
+  --run-dir bench/.esci-data/runs/s4-luna-b-mcp --append
 
 # Track B（チャット面）
 PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat+llm \
   --no-seed-fixtures --split test --queries 3123 --seed 300 --trials 3 --concurrency 16 \
-  --model openai/gpt-6-luna --budget-usd 16 --run-dir runs/s4-luna-b-chat --append
+  --model openai/gpt-6-luna --budget-usd 16 \
+  --run-dir bench/.esci-data/runs/s4-luna-b-chat --append
 ```
 
 - 設定（温度 0.0 要求・実際に送った値・seed・reasoning_effort・並列数・予算）は
   run ごとに `manifest.json` と `manifests/<surface>-<model>-<condition>.json` に残る。
+  チャット面の `model_settings` は、製品が使う `Config::max_tokens` に従うため
+  `max_tokens: null`・`seed_applied: null`・`temperature_applied: null`・
+  `reasoning_effort: null` と記録する（実際に送っていない値を記録しない）。
 
 ---
 
@@ -419,7 +441,8 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat
    全サーフェスで温度は送っていない（chat 面の製品コードも温度を送らない）。
    manifest に `temperature_requested: 0.0` / `temperature_applied: null` を記録。
 7. **API キー**: `bench/.env`（gitignore）は分離 worktree に無いため、`bench/scripts/env.sh`
-   または環境変数で渡す。
+   または環境変数で渡す。チャット面用のキーはシード時に `bench/.env` から DB へ入るので、
+   シェルの export だけでは足りない。
 8. **MCP のレート制限**: 製品の定数（`mcp_request=600/分/IP`、既定 120/分/会員）。
    S4 では会員 12 名 + 540/分のペーシングで回避した。この定数は変えていない。
 

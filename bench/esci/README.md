@@ -69,7 +69,8 @@ LLM 呼び出し（数秒）を含む並列リクエストが `database is locke
   `AiAgentFactory` が `AiModelRegistry` を OpenAiAgent へ渡す。
 - bench 側: `bench/esci/fixtures/ai_models.esci.json`（gpt-6-luna 定義入り）を
   コンテナの `app/PluginData/AiChatAssistant42/ai_models.json` に置く（製品の
-  `Resource/config/ai_models.json` は変えない）。シード時に自動で配置。
+  `Resource/config/ai_models.json` は変えない）。シード時に自動で配置し、チャット実行
+  時は `--no-seed-fixtures` でもランナーが配置する。
 
 ## 2. コマンド
 
@@ -194,11 +195,20 @@ uv run --project bench pytest bench/tests
 | `--trials` | `1` | 試行回数 |
 | `--seed` | `300` | 抽出と候補順、乱数ベースライン |
 | `--queries` | 全件 | `select_queries` の件数（`--query-ids` で明示可） |
-| `--temperature` | `0.0` | 推論温度 |
-| `--max-tokens` | `1200` | 1 応答の上限 |
+| `--query-ids` | — | 明示する `query_id` 列（`--queries` より優先。未知 ID はエラー） |
+| `--temperature` | `0.0` | 推論温度（gpt-6 系には送らない） |
+| `--max-tokens` | `1200` | 1 応答の上限（チャット面には効かない。製品 `Config::max_tokens` を使う） |
 | `--max-tool-calls` | `8` | MCP ツールループの上限 |
+| `--reasoning-effort` | `none` | `openai/gpt-6*` のときだけ送る（`extra_body`） |
+| `--concurrency` | `1` | 並列ワーカー数 |
+| `--budget-usd` | なし | 累計費用上限。超過分は `budget_exceeded` の失敗レコードとして分母に残す |
+| `--mcp-rate-per-minute` | `540` | MCP `call_tool` をクライアント側でペーシングする間隔 |
 | `--top-k` | `10` | `search_products` の limit |
-| `--no-seed-fixtures` | — | Track B でコンテナへシードしない（既存カタログを使う） |
+| `--run-dir` | 自動 | 出力先（既定 `bench/.esci-data/runs/<stamp>-<surface>-<model>`） |
+| `--data-dir` | `bench/.esci-data` | 生データ・キャッシュのルート |
+| `--no-seed-fixtures` | — | Track B でコンテナへシードしない（既存カタログを使う。chat のモデル上書きは配置する） |
+| `--no-names` | — | 応答の商品名一致による補完を無効化 |
+| `--append` | — | 既存 `records.jsonl` に追記（同じキーは上書き） |
 | `--offline` | — | LLM/MCP クライアントを作らない |
 
 ## 8. API キー
@@ -207,6 +217,12 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 `bench/.env` は gitignore 済みで、分離 worktree には入っていない。`./bench/scripts/env.sh`
 で作成するか、シェルで export してから実行する。**キーが無い面は実行せず「未計測」と記録する**
 （結果を推測しない）。
+
+チャット面（`chat+llm`）は製品が DB の Config に暗号化保存した API キーを使うため、
+キーはシード時に `bench/.env` から読む（`seed_esci.php.tmpl`）。**シェルで export した
+だけでは seed に入らない**ので、`bench/.env` に書くこと。`--no-seed-fixtures` のチャット
+実行でも、製品のモデル検証に必要な `app/PluginData/AiChatAssistant42/ai_models.json`
+（`bench/esci/fixtures/ai_models.esci.json` の上書き）はランナーが配置する。
 
 ## 8.1 S2 実測で分かったモデル別の挙動
 
@@ -225,10 +241,12 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 
 ## 9. 既知の制約
 
-- `chat+llm` 面の推論は PHP 側なので、このランナーの `tokens` / `cost_usd` には入らない
-  （`plg_ai_chat_assistant_log` のトークンを見る必要がある）。
+- `chat+llm` 面の推論は PHP 側だが、トークンと費用は実行後に
+  `plg_ai_chat_assistant_log` を `chat_log_for_session` で集計して `records.jsonl` の
+  `tokens` / `cost_usd` に回収する（ログのモデルが設定と違えば `model_mismatch` で失敗）。
 - チャット応答が商品コードを出さない場合は、候補商品名の部分一致で順位を取り出す
-  （`parse_strategy=names`）。どちらも取れなければ `parse_error`（0 点）。
+  （`parse_strategy=names`）。応答が空なら `empty_output`、コードも名前も取れなければ
+  `empty_ranking`（0 点）。
 - BM25 の日本語トークン化は文字 unigram+bigram（NFKC・小文字化）。形態素解析や
   Lucene など外部実装の値とは一致しない。
 - 上流の `sources.csv` は取得・ハッシュ記録のみで、採点には使わない。
@@ -238,6 +256,8 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 ### 大規模実行（S4: test 3,123 クエリ × 3 試行）の実際の設定
 
 - モデル: `openai/gpt-6-luna` のみ。`--max-tokens 1600 --reasoning-effort none`。
+  `--max-tokens` は Track A / MCP の LLM 呼び出しに効き、チャット面（`chat+llm`）には
+  効かない（製品の `Config::max_tokens` 既定 4096 で送られ、`seed` も送らない）。
 - EC-CUBE は **`ESCI_APP_ENV=prod make bench-esci-up`** で起動（dev は 1 リクエスト約 0.8 秒、
   prod は 0.02〜0.1 秒。Track B は約 52,000 リクエスト）。
 - カタログ: `python -m esci.fixtures --split test --queries 3123 --seed 300 --no-snapshot`
@@ -247,7 +267,9 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
   Track B chat 16。Track A / Track B MCP / Track B chat は別々の `--run-dir` に
   **同時実行**し、最後に records を統合して `report`（`--append` は同じ run-dir を
   同時に書けないため）。
-- 費用上限: `--budget-usd`（超過したら残りを実行せず `budget_exceeded` を manifest に記録）。
+- 費用上限: `--budget-usd`（超過したら以降のタスクは LLM を呼ばず
+  `failure_reason="budget_exceeded"` の失敗レコードとして記録し、全クエリ分母を保つ。
+  `manifest.json` にも `budget_exceeded` を記録）。未登録モデルと併用するとエラー。
 - 結果は [../../Documents/ESCI_BENCH_RESULTS.md](../../Documents/ESCI_BENCH_RESULTS.md) §3（S3）・§4（S4）。
 
 ### 実測メモ（2026-12-31）
