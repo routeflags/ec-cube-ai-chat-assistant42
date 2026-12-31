@@ -234,3 +234,30 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 - 上流の `sources.csv` は取得・ハッシュ記録のみで、採点には使わない。
 - `esci_repo_ndcg` と `esci_challenge_ndcg` は C と S の重みが入替わっている。
   どちらを報告するかは常に明示する。
+
+### 大規模実行（S4: test 3,123 クエリ × 3 試行）の実際の設定
+
+- モデル: `openai/gpt-6-luna` のみ。`--max-tokens 1600 --reasoning-effort none`。
+- EC-CUBE は **`ESCI_APP_ENV=prod make bench-esci-up`** で起動（dev は 1 リクエスト約 0.8 秒、
+  prod は 0.02〜0.1 秒。Track B は約 52,000 リクエスト）。
+- カタログ: `python -m esci.fixtures --split test --queries 3123 --seed 300 --no-snapshot`
+  で 79,957 商品を投入（`--no-snapshot` は pg_dump を省く。シードは 200 件ごとに
+  flush/clear し、dev の SQL デバッグホルダを reset する）。
+- 並列: Track A 16、Track B MCP 12（`--mcp-rate-per-minute 540`、会員 12 名で OAuth 分散）、
+  Track B chat 16。Track A / Track B MCP / Track B chat は別々の `--run-dir` に
+  **同時実行**し、最後に records を統合して `report`（`--append` は同じ run-dir を
+  同時に書けないため）。
+- 費用上限: `--budget-usd`（超過したら残りを実行せず `budget_exceeded` を manifest に記録）。
+- 結果は [../../Documents/ESCI_BENCH_RESULTS.md](../../Documents/ESCI_BENCH_RESULTS.md) §3（S3）・§4（S4）。
+
+### 実測メモ（2026-12-31）
+
+| 事象 | 対応 |
+| --- | --- |
+| SQLite は並列 Track B で `database is locked`（WAL でも BUSY_SNAPSHOT） | ESCI は PostgreSQL 17 |
+| MCP `tools/list` がレート制限で空になり「ツールなし LLM」を測ってしまう | 空なら 10 秒待って再取得。空のままなら `no_mcp_tools` で失敗 |
+| MCP 600/分/IP・120/分/会員 | 会員 12 名 + 540/分ペーシング |
+| `ESCI-JP-` の繰り返し出力で 2,460 文字コード → run 全体が例外で停止 | コード接尾辞を 63 文字に制限、記録失敗は `record_error` |
+| Track B で名前・ID 抽出がカタログ全件走査（CPU 98%） | 名前は小文字化済みペアを事前計算、bare ID は候補のみ |
+| gpt-6 は `max_tokens` 拒否・tools 併用時 `reasoning_effort=none` 必須・`temperature: 0.0` 拒否 | ランナーと製品（`OpenAiAgent`）で対応。温度は送らない |
+| dev の Symfony が 1 リクエスト 0.8 秒 | S4 は `ESCI_APP_ENV=prod` |
