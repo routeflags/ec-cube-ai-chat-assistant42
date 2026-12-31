@@ -113,19 +113,19 @@ The plugin supports three major AI providers.
 
 ### OpenAI
 
-Use supported OpenAI models.
+Use supported OpenAI models — GPT-6 (`gpt-6-sol`, `gpt-6.1-terra`, `gpt-6-luna`), GPT-5.4 (`gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`), and GPT-4o (`gpt-4o`, `gpt-4o-mini`).
 
 ### Anthropic
 
-Use supported Anthropic Claude models.
+Use supported Anthropic Claude models — Claude 5.6 / 5.5 (Sonnet, Opus, Haiku), plus `claude-sonnet-5` and `claude-haiku-4-5-20251001`.
 
 ### Google Gemini
 
-Use supported Google Gemini models.
+Use supported Google Gemini models — Gemini 4 (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-helium`), Gemini 3.8 / 3.7 Flash, and the older Flash models.
 
 The provider and model can be selected from the EC-CUBE administration panel.
 
-Model definitions can also be updated through an external JSON file, allowing new AI models to be added without requiring a plugin release.
+Model definitions live in `Resource/config/ai_models.json` and can also be updated through an external JSON file, so new models can be added without a plugin release. Provider- and generation-specific API differences (such as `max_tokens_param` and `reasoning_effort_with_tools`) are data fields in the same file — adding a model does not require code changes. Retired models that return 404 (for example `gemini-4-argon`) are not listed.
 
 ---
 

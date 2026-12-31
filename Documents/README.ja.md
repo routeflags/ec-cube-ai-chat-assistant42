@@ -115,19 +115,19 @@ EC-CUBEの商品データを利用して、購入者の商品選びを支援し�
 
 ### OpenAI
 
-OpenAIの各種対応モデルを利用できます。
+OpenAIの対応モデル（GPT-6 系 `gpt-6-sol` / `gpt-6.1-terra` / `gpt-6-luna`、GPT-5.4 系、GPT-4o 系）を利用できます。
 
 ### Anthropic
 
-Anthropic Claudeの対応モデルを利用できます。
+Anthropic Claude の対応モデル（Claude 5.6 / 5.5 系の Sonnet・Opus・Haiku、`claude-sonnet-5`、`claude-haiku-4-5-20251001`）を利用できます。
 
 ### Google Gemini
 
-Google Geminiの対応モデルを利用できます。
+Google Gemini の対応モデル（Gemini 4 系 `gemini-4-carbon` / `gemini-4-neon` / `gemini-4-helium`、Gemini 3.8 / 3.7 Flash など）を利用できます。
 
 利用するプロバイダ・モデルはEC-CUBE管理画面から変更できます。
 
-モデル一覧は外部JSONから更新できるため、新しいAIモデルが登場した場合でも、プラグイン本体を更新せずモデル定義を追加できます。
+モデル定義は `Resource/config/ai_models.json` にあり、外部JSONからも更新できるため、新しいAIモデルが登場した場合でも、プラグイン本体を更新せずモデル定義を追加できます。`max_tokens_param`・`reasoning_effort_with_tools` のようなプロバイダ・世代ごとのAPI差分も同じJSONのフィールドで表すため、モデル追加でコードを書き換える必要はありません。廃止されて404になるモデル（`gemini-4-argon` 等）は同梱一覧に載せていません。
 
 ---
 

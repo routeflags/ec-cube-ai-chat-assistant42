@@ -1,34 +1,70 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "providers": {
     "openai": {
       "name": "OpenAI",
       "api_base": "https://api.openai.com/v1",
       "models": [
         {
-          "id": "gpt-5",
-          "name": "GPT-5",
-          "description": "最新のフラッグシップモデル。複雑な問い合わせや高度なツール利用に最適",
+          "id": "gpt-6-sol",
+          "name": "GPT-6 Sol",
+          "description": "GPT-6 世代の上位モデル。高度な問い合わせを安定して処理する",
           "supports_tools": true,
           "supports_reasoning_with_tools": false,
+          "reasoning_effort_with_tools": "none",
+          "max_tokens_param": "max_completion_tokens",
           "cost_tier": "high",
           "is_default": false
         },
         {
-          "id": "gpt-5-mini",
-          "name": "GPT-5 mini",
-          "description": "性能とコストのバランスに優れたモデル",
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "description": "性能とコストのバランスに優れた GPT-6 世代モデル",
           "supports_tools": true,
           "supports_reasoning_with_tools": false,
+          "reasoning_effort_with_tools": "none",
+          "max_tokens_param": "max_completion_tokens",
           "cost_tier": "medium",
           "is_default": false
         },
         {
-          "id": "gpt-5-nano",
-          "name": "GPT-5 nano",
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "description": "GPT-6 世代の軽量モデル。高速・低コストで大量の商品問い合わせ処理に最適",
+          "supports_tools": true,
+          "supports_reasoning_with_tools": false,
+          "reasoning_effort_with_tools": "none",
+          "max_tokens_param": "max_completion_tokens",
+          "cost_tier": "low",
+          "is_default": false
+        },
+        {
+          "id": "gpt-5.4",
+          "name": "GPT-5.4",
+          "description": "GPT-5 世代の上位モデル。複雑な問い合わせや高度なツール利用に最適",
+          "supports_tools": true,
+          "supports_reasoning_with_tools": false,
+          "max_tokens_param": "max_completion_tokens",
+          "cost_tier": "high",
+          "is_default": false
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "name": "GPT-5.4 mini",
+          "description": "性能とコストのバランスに優れた GPT-5 世代モデル",
+          "supports_tools": true,
+          "supports_reasoning_with_tools": false,
+          "max_tokens_param": "max_completion_tokens",
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "gpt-5.4-nano",
+          "name": "GPT-5.4 nano",
           "description": "高速・低コスト。大量の商品問い合わせ処理に適したモデル",
           "supports_tools": true,
           "supports_reasoning_with_tools": false,
+          "max_tokens_param": "max_completion_tokens",
           "cost_tier": "low",
           "is_default": false
         },
@@ -38,6 +74,7 @@
           "description": "最も賢いモデル。複雑な質問に最適",
           "supports_tools": true,
           "supports_reasoning_with_tools": true,
+          "max_tokens_param": "max_tokens",
           "cost_tier": "high",
           "is_default": true
         },
@@ -47,6 +84,7 @@
           "description": "高速・低コスト。簡単な質問に最適",
           "supports_tools": true,
           "supports_reasoning_with_tools": true,
+          "max_tokens_param": "max_tokens",
           "cost_tier": "low",
           "is_default": false
         }
@@ -56,6 +94,46 @@
       "name": "Anthropic",
       "api_base": "https://api.anthropic.com/v1",
       "models": [
+        {
+          "id": "claude-sonnet-5-6",
+          "name": "Claude Sonnet 5.6",
+          "description": "Claude 5.6 世代の Sonnet。速度と知能のバランスに優れ、通常の問い合わせに最適",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "claude-opus-5-6",
+          "name": "Claude Opus 5.6",
+          "description": "Claude 5.6 世代の Opus。複雑な問い合わせや高度な判断に最適",
+          "supports_tools": true,
+          "cost_tier": "high",
+          "is_default": false
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "description": "Claude 5.5 世代の Sonnet。速度と知能のバランスに優れたモデル",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "description": "Claude 5.5 世代の Opus。複雑な問い合わせに最適",
+          "supports_tools": true,
+          "cost_tier": "high",
+          "is_default": false
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "description": "Claude 5.5 世代の Haiku。高速・低コストで大量の問い合わせ処理向け",
+          "supports_tools": true,
+          "cost_tier": "low",
+          "is_default": false
+        },
         {
           "id": "claude-sonnet-5",
           "name": "Claude Sonnet 5",
@@ -78,6 +156,46 @@
       "name": "Google Gemini",
       "api_base": "https://generativelanguage.googleapis.com/v1beta",
       "models": [
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "description": "Gemini 4 世代 Carbon。現行の Gemini 4 系モデル",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "description": "Gemini 4 世代 Neon。現行の Gemini 4 系モデル",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "gemini-4-helium",
+          "name": "Gemini 4 Helium",
+          "description": "Gemini 4 世代 Helium。現行の Gemini 4 系モデル",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "description": "現行の安定版 Flash。ツール利用に最適",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
+        {
+          "id": "gemini-3.7-flash",
+          "name": "Gemini 3.7 Flash",
+          "description": "安定版 Flash の現行世代。ツール利用に対応",
+          "supports_tools": true,
+          "cost_tier": "medium",
+          "is_default": false
+        },
         {
           "id": "gemini-3.6-flash",
           "name": "Gemini 3.6 Flash",

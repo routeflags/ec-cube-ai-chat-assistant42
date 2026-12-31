@@ -148,7 +148,7 @@ AI チャットの基本設定を行います。
 | 用途 | 通信先 | プロトコル | 備考 |
 |------|--------|-----------|------|
 | AI応答生成 | `api.openai.com` / `api.anthropic.com` / `generativelanguage.googleapis.com` | HTTPS (TLS 1.2+) | 選択したプロバイダのみ。ペイロードは `messages` + `tools` の最小限 |
-| モデル定義同期 | `routeflags.com/dist/ec_chat/ai_models.json` | HTTPS | 1日1回、ETag/Last-Modified による条件付き取得。失敗時は同梱 `Resource/config/ai_models.json` にフォールバック |
+| モデル定義同期 | `routeflags.com/dist/ec_chat/ai_models.json` | HTTPS | 1日1回、ETag/Last-Modified による条件付き取得。失敗時は同梱 `Resource/config/ai_models.json` にフォールバック（同期先が JSON を返さない場合は同梱一覧のままになる） |
 | デザイン同期 | `routeflags.com/dist/ec_chat/design_settings.json` | HTTPS | 同上。`license_*` のみリモート正本、`widget_*` はローカル保持 |
 | チャットログ同期（任意） | `AI_CHAT_SYNC_ENDPOINT` で指定した先 | **HTTPS のみ** | 未設定なら送信しません（`app:ai-chat-assistant:sync-logs`）。平文の http やリダイレクトは使いません（警告を残して無効化）。 |
 
@@ -164,6 +164,101 @@ AI チャットの基本設定を行います。
 商品の成分・効果・使い方について専門的な知識で回答してください。
 回答は簡潔かつ丁寧に。在庫状況や価格については正確に伝えてください。
 ```
+
+### 対応モデルとモデル定義（`ai_models.json`）
+
+管理画面の「デフォルトモデル」の選択肢は、同梱の
+`Resource/config/ai_models.json` と、リモート同期で取得したモデル定義
+（`app/PluginData/AiChatAssistant42/ai_models.json`）から作られます。
+プラグインに同梱している現行モデルは次のとおりです（既定モデルは 1 プロバイダに
+1 件）。
+
+| プロバイダ | 同梱モデル | 既定 |
+|-----------|-----------|------|
+| OpenAI | `gpt-6-sol` / `gpt-6.1-terra` / `gpt-6-luna` / `gpt-5.4` / `gpt-5.4-mini` / `gpt-5.4-nano` / `gpt-4o` / `gpt-4o-mini` | `gpt-4o` |
+| Anthropic | `claude-sonnet-5-6` / `claude-opus-5-6` / `claude-sonnet-5-5` / `claude-opus-5-5` / `claude-haiku-5-5` / `claude-sonnet-5` / `claude-haiku-4-5-20251001` | `claude-sonnet-5` |
+| Google Gemini | `gemini-4-carbon` / `gemini-4-neon` / `gemini-4-helium` / `gemini-3.8-flash` / `gemini-3.7-flash` / `gemini-3.6-flash` / `gemini-3-flash-preview` / `gemini-3.5-flash-lite` | `gemini-3.6-flash` |
+
+廃止・新規利用不可のモデル（例: `gemini-4-argon`、廃止された `gpt-5` / `gpt-5-mini` / `gpt-5-nano`）は載せていません。また GPT-6 Astra 系（`gpt-6-astra` / `gpt-6.2-astra` / `gpt-6.3-astra`）と GPT-6.1 / 6.2 Sol は Chat Completions で function tools と併用すると 400 になる（Responses API が必要）ため同梱一覧に載せていません。一覧に無いモデルを設定するとチャット API は 400（「指定されたモデルは…利用できません」）を返します。
+
+#### モデル定義のフィールド
+
+| フィールド | 必須 | 説明 |
+|-----------|------|------|
+| `id` | ○ | プロバイダのモデル ID（128 文字以内・プロバイダ内で重複不可） |
+| `name` | | 管理画面に表示する名前 |
+| `description` | | 管理画面に表示する説明 |
+| `supports_tools` | | Function Calling / Tool Use の対応（真偽値） |
+| `supports_reasoning_with_tools` | | tools 併用時に reasoning 指定を送ってよいか（真偽値、未設定は `true`）。`false` のモデルでは OpenAI の `reasoning_effort` を除去します |
+| `reasoning_effort_with_tools` | | tools 併用時に送る `reasoning_effort`（`none` / `minimal` / `low` / `medium` / `high`）。未設定なら送りません。例: GPT-6 Sol / Luna は Chat Completions で tools を使うとき `"none"` が必須（未設定の GPT-5.4 系は tools 併用時に `reasoning_effort` を送らない） |
+| `max_tokens_param` | | 出力トークン上限のパラメータ名。`max_tokens`（既定）または `max_completion_tokens`。GPT-5 / GPT-6 系は `max_completion_tokens`（`max_tokens` は 400） |
+| `cost_tier` | | コストの目安（`low` / `medium` / `high`）。管理画面の表示用 |
+| `is_default` | | そのプロバイダの既定モデルにするか（真偽値、各プロバイダ 1 件） |
+
+`max_tokens_param` と `reasoning_effort_with_tools` は、プロバイダ・世代ごとの
+API パラメータの違いをデータで表すためのフィールドです。新しいモデルを追加する
+ときに、プラグインのコード（モデル名の前方一致リストなど）を書き換える必要はあ
+りません。
+
+#### カスタムモデル定義の書き方
+
+新しいモデルを自店だけで使う場合は
+`app/PluginData/AiChatAssistant42/ai_models.json`（無ければ
+`Resource/config/ai_models.json`）に、既存モデルと同じ形のオブジェクトを追加
+して保存します。
+
+```json
+{
+  "id": "gpt-6.1-terra",
+  "name": "GPT-6.1 Terra",
+  "description": "性能とコストのバランスに優れたモデル",
+  "supports_tools": true,
+  "supports_reasoning_with_tools": false,
+  "reasoning_effort_with_tools": "none",
+  "max_tokens_param": "max_completion_tokens",
+  "cost_tier": "medium",
+  "is_default": false
+}
+```
+
+- 保存すると即座に反映されます（キャッシュはありません）。
+- リモート同期に成功すると `app/PluginData/AiChatAssistant42/ai_models.json`
+  は取得した内容で丸ごと置き換わります。そのため自店の定義は
+  `app/PluginData/AiChatAssistant42/ai_models.json` ではなく、上書きされない
+  場所（自前の同期 URL など）で管理してください。
+- 同期データは厳格に検証されます（プロバイダは `openai` / `anthropic` /
+  `gemini`、モデルは 20 件以内、`cost_tier` や `max_tokens_param` は許可値の
+  み、`reasoning_effort_with_tools` は `none` / `minimal` / `low` / `medium` /
+  `high` のみ）。不正なデータは同期ごと失敗し、既存の定義が使われ続けます。
+
+> **注意（モデル定義同期のフォールバック）**
+> 同期先 URL `https://routeflags.com/dist/ec_chat/ai_models.json` は、2026-12-31
+> 時点の確認では JSON ではなく HTML を返していたため、同期が失敗して同梱の
+> `Resource/config/ai_models.json` にフォールバックします。同期失敗時は同梱一覧
+> が使われるため、同期できていないと新しいモデルは選択肢に出ません。
+> なお同期は Content-Type や JSON の検証に失敗すると既存のファイルを書き換えず
+> に終了します（既存の定義がそのまま使われます）。
+>
+> **古い PluginData 定義に注意:** `app/PluginData/AiChatAssistant42/ai_models.json`
+> に `max_tokens_param` を持たない古い定義（2.0.0 形式）が残っていると、
+> `max_tokens_param` 未設定として `max_tokens` が送られ、GPT-5 / GPT-6 系で 400
+> になります。同期先が古い形式の一覧を返す間は自動で直らないため、その場合は
+> PluginData のモデル定義に `"max_tokens_param": "max_completion_tokens"` を
+> 追記するか、PluginData ファイルを削除して同梱一覧にフォールバックさせてくだ
+> さい。
+
+#### プロバイダごとの API 仕様メモ
+
+- **OpenAI**: GPT-5 / GPT-6 系は `max_tokens` を拒否するため
+  `max_tokens_param: "max_completion_tokens"` を指定します（同梱一覧は設定済み）。
+  tools 併用時は `reasoning_effort_with_tools`
+  （GPT-6 系は `"none"`）を送ります。`temperature` は送りません。
+- **Anthropic**: リクエストヘッダの `anthropic-version` は `2023-06-01`
+  固定です（Claude 5.5/5.6 系で動作確認済み）。新しい API 機能を使うときだけ
+  上げます。`temperature` は送りません（新しめのモデルは拒否します）。
+- **Google Gemini**: `v1beta` の `:generateContent` に
+  `generationConfig.maxOutputTokens` と `systemInstruction`、`tools.functionDeclarations`
+  を送ります。`temperature` と `seed` は送りません。
 
 ---
 
@@ -427,6 +522,14 @@ A: 以下の点を確認してください。
 **Q: デザイン設定がフロントに反映されない**
 
 A: ブラウザのキャッシュをクリアしてから、フロントページを再読み込みしてください。
+
+**Q: 使いたい新しいモデルが「デフォルトモデル」の選択肢に出ない**
+
+A: モデルの選択肢は同梱の `Resource/config/ai_models.json` とリモート同期した定義
+から作ります。同期できていない環境では同梱一覧が使われるため、一覧に無いモデル
+は表示されません。自店で使う場合は「対応モデルとモデル定義」の手順で
+`ai_models.json` に追加してください。モデル ID の綴り・廃止（404 になるモデル）
+にもご注意ください。
 
 ---
 

@@ -174,13 +174,14 @@ class ChatApiControllerTest extends TestCase
     private function createController(
         ?LoggerInterface $logger = null,
         ?RateLimitService $rateLimitService = null,
+        ?AiModelRegistry $aiModelRegistry = null
     ): ChatApiController {
         return new ChatApiController(
             $this->aiAgentFactory,
             $this->productRepository,
             $this->configRepository,
             $this->chatLogger,
-            $this->aiModelRegistry,
+            $aiModelRegistry ?? $this->aiModelRegistry,
             $this->createMock(EntityManagerInterface::class),
             $this->chatFlowService,
             $this->emailReplyService,
@@ -351,6 +352,72 @@ class ChatApiControllerTest extends TestCase
         $this->aiAgentFactory->expects(self::never())->method('create');
 
         $response = $this->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertStringContainsString('利用できません', $this->decode($response)['error']);
+    }
+
+    /**
+     * 同梱の ai_models.json を読む実レジストリを返す。
+     */
+    private function bundledRegistry(): AiModelRegistry
+    {
+        $candidates = [
+            dirname(__DIR__, 6) . '/app/Plugin/AiChatAssistant42/Resource/config/ai_models.json',
+            dirname(__DIR__, 4) . '/Resource/config/ai_models.json',
+            dirname(__DIR__, 3) . '/Resource/config/ai_models.json',
+        ];
+        foreach ($candidates as $candidate) {
+            if (is_file($candidate)) {
+                return new AiModelRegistry($candidate);
+            }
+        }
+
+        self::fail('ai_models.json が見つからない');
+    }
+
+    public function testNewGenerationModelsPassRealRegistryValidation(): void
+    {
+        $registry = $this->bundledRegistry();
+        $this->stubAgentReply(['reply' => 'ok', 'tools_used' => []]);
+        $this->config->setApiKeyOpenai('sk-test-openai');
+        $this->config->setApiKeyAnthropic('sk-test-anthropic');
+        $this->config->setApiKeyGemini('sk-test-gemini');
+
+        $cases = [
+            'openai' => 'gpt-6-luna',
+            'anthropic' => 'claude-sonnet-5-6',
+            'gemini' => 'gemini-4-neon',
+        ];
+
+        try {
+            foreach ($cases as $provider => $model) {
+                $this->config->setProvider($provider);
+                $this->config->setModel($model);
+
+                $response = $this->createController(null, null, $registry)
+                    ->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
+
+                self::assertSame(200, $response->getStatusCode(), "{$provider}/{$model} は 200 であるべき");
+                self::assertTrue($this->decode($response)['success']);
+            }
+        } finally {
+            $this->config->setProvider('openai');
+            $this->config->setModel('gpt-4o');
+        }
+    }
+
+    public function testRemovedModelIsRejectedByRealRegistry(): void
+    {
+        // 廃止（404）の gemini-4-argon は同梱一覧に無いため 400 になる
+        $registry = $this->bundledRegistry();
+        $this->config->setProvider('gemini');
+        $this->config->setModel('gemini-4-argon');
+        $this->config->setApiKeyGemini('sk-test-gemini');
+        $this->aiAgentFactory->expects(self::never())->method('create');
+
+        $response = $this->createController(null, null, $registry)
+            ->chat($this->jsonRequest('/ai-chat-assistant/chat', ['message' => 'こんにちは']));
 
         self::assertSame(400, $response->getStatusCode());
         self::assertStringContainsString('利用できません', $this->decode($response)['error']);

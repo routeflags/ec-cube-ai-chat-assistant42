@@ -30,6 +30,16 @@ use InvalidArgumentException;
  */
 class AiModelRegistry
 {
+    /** max_tokens_param 未設定時の既定値（従来の max_tokens 挙動を維持する） */
+    public const DEFAULT_MAX_TOKENS_PARAM = 'max_tokens';
+    /** 出力トークン上限に max_completion_tokens を使うモデル用の値 */
+    public const MAX_TOKENS_PARAM_MAX_COMPLETION = 'max_completion_tokens';
+    /** max_tokens_param に指定できる値 */
+    public const ALLOWED_MAX_TOKENS_PARAMS = [
+        self::DEFAULT_MAX_TOKENS_PARAM,
+        self::MAX_TOKENS_PARAM_MAX_COMPLETION,
+    ];
+
     /** @var array 設定データ全体（JSON パース済み） */
     private array $config;
 
@@ -157,7 +167,8 @@ class AiModelRegistry
      * @param string $provider プロバイダキー（openai / anthropic / gemini）
      *
      * @return array<int, array{id: string, name: string, description: string, supports_tools: bool,
-     *               supports_reasoning_with_tools?: bool, cost_tier: string, is_default: bool}>
+     *               supports_reasoning_with_tools?: bool, reasoning_effort_with_tools?: string,
+     *               max_tokens_param?: string, cost_tier: string, is_default: bool}>
      */
     public function getModels(string $provider): array
     {
@@ -170,7 +181,8 @@ class AiModelRegistry
      * 見つからない場合は null を返す。
      *
      * @return array{id: string, name: string, description: string, supports_tools: bool,
-     *               supports_reasoning_with_tools?: bool, cost_tier: string, is_default: bool}|null
+     *               supports_reasoning_with_tools?: bool, reasoning_effort_with_tools?: string,
+     *               max_tokens_param?: string, cost_tier: string, is_default: bool}|null
      */
     public function getModel(string $provider, string $modelId): ?array
     {
@@ -221,6 +233,28 @@ class AiModelRegistry
         $value = $model['reasoning_effort_with_tools'] ?? null;
 
         return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * 出力トークン上限を渡すパラメータ名を返す。
+     *
+     * ai_models.json の `max_tokens_param`（"max_tokens" / "max_completion_tokens"）を参照する。
+     * 未設定・未知モデル・許可外の値は DEFAULT_MAX_TOKENS_PARAM（"max_tokens"）に倒し、
+     * 従来の挙動（max_tokens）を維持する。
+     */
+    public function getMaxTokensParam(string $provider, string $modelId): string
+    {
+        $model = $this->getModel($provider, $modelId);
+        if ($model === null) {
+            return self::DEFAULT_MAX_TOKENS_PARAM;
+        }
+
+        $value = $model['max_tokens_param'] ?? null;
+        if (!is_string($value) || !in_array($value, self::ALLOWED_MAX_TOKENS_PARAMS, true)) {
+            return self::DEFAULT_MAX_TOKENS_PARAM;
+        }
+
+        return $value;
     }
 
     /**

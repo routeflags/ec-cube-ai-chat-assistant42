@@ -32,6 +32,15 @@ class AnthropicAgent implements AiAgentInterface
 {
     private const MAX_TOOL_ITERATIONS = 10;
 
+    /**
+     * Anthropic API のバージョンヘッダ。
+     *
+     * 現行のモデル（Claude 5.5/5.6 系）はこの固定値で 200 を返す（Issue #43 で実測）。
+     * 上げるのは、新しい API 機能（ヘッダのバージョンで切り替わるもの）を使うときに限る。
+     * 変更時は実 API でのスモーク（tools 付きの応答）を必ず取ること。
+     */
+    private const ANTHROPIC_VERSION = '2023-06-01';
+
     private Client $httpClient;
     private string $apiKey;
     private string $model;
@@ -42,7 +51,7 @@ class AnthropicAgent implements AiAgentInterface
 
     public function __construct(
         string $apiKey,
-        string $model = 'claude-sonnet-4-20250514',
+        string $model = 'claude-sonnet-5-6',
         int $maxTokens = 4096,
         string $systemPrompt = '',
         string $apiBase = 'https://api.anthropic.com/v1',
@@ -258,7 +267,10 @@ class AnthropicAgent implements AiAgentInterface
     }
 
     /**
-     * Anthropic API リクエストペイロードを構築する。
+     * リクエストペイロードを構築する。
+     *
+     * temperature は送らない。新しい Claude モデルは temperature を受け付けない
+     * （bench で claude-sonnet-5 が "temperature is deprecated for this model" を返した）。
      *
      * @param array<int, array{role: string, content: string|array}> $messages
      * @param array<int, array{name: string, description: string, input_schema: array}> $tools
@@ -312,7 +324,7 @@ class AnthropicAgent implements AiAgentInterface
             $response = $this->httpClient->post($this->apiBase . '/messages', [
                 'headers' => [
                     'x-api-key' => $this->apiKey,
-                    'anthropic-version' => '2023-06-01',
+                    'anthropic-version' => self::ANTHROPIC_VERSION,
                     'Content-Type' => 'application/json',
                 ],
                 'json' => $payload,

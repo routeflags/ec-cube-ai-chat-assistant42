@@ -96,10 +96,11 @@ class AiModelRegistryTest extends TestCase
 
         $this->assertIsArray($models);
         $this->assertNotEmpty($models);
-        // 5 models: gpt-5.6, terra, luna, gpt-4o, gpt-4o-mini — gpt-4o must exist but not necessarily first
+        // 8 models: GPT-6 系 3 (sol / 6.1-terra / luna) + GPT-5 系 3 (5.4) + GPT-4o 系 2 — gpt-4o must exist but not necessarily first
         $ids = array_column($models, 'id');
         $this->assertContains('gpt-4o', $ids);
-        $this->assertCount(5, $models);
+        $this->assertContains('gpt-6-luna', $ids);
+        $this->assertCount(8, $models);
     }
 
     public function testGetModelsReturnsModelsForAnthropic(): void
@@ -268,8 +269,8 @@ class AiModelRegistryTest extends TestCase
         $allModels = $this->registry->getAllModels();
 
         $this->assertIsArray($allModels);
-        // openai 5 + anthropic 2 + gemini 3 = 10 (gemini 2.0/2.5, claude-opus 削除)
-        $this->assertCount(10, $allModels);
+        // openai 8 + anthropic 7 + gemini 8 = 23
+        $this->assertCount(23, $allModels);
     }
 
     public function testGetAllModelsIncludesProviderKeyForEachModel(): void
@@ -368,7 +369,7 @@ class AiModelRegistryTest extends TestCase
         try {
             // primary が PluginData の場合、Resource より優先されること
             $registry = new AiModelRegistry($pluginDataPath, $tmpBase);
-            $this->assertCount(11, $registry->getAllModels(), 'PluginData 11 models should be preferred');
+            $this->assertCount(24, $registry->getAllModels(), 'PluginData 24 models should be preferred');
             $this->assertNotNull($registry->getModel('openai', 'gpt-test-extra'));
         } finally {
             $this->removeDir($tmpBase);
@@ -392,11 +393,136 @@ class AiModelRegistryTest extends TestCase
             // 一時ディレクトリの ai_models.json（PluginData想定パス）が存在しない場合でも
             // projectDir 配下の Resource にフォールバックすることを検証（MJ03 の汎用ガード）
             $registry = new AiModelRegistry($pluginDataPath, $tmpBase);
-            $this->assertCount(10, $registry->getAllModels(), 'Should fallback to Resource 10 models');
+            $this->assertCount(23, $registry->getAllModels(), 'Should fallback to Resource 23 models');
             $this->assertNull($registry->getModel('openai', 'gpt-test-extra'));
         } finally {
             $this->removeDir($tmpBase);
         }
+    }
+
+    // ================================================================
+    //  max_tokens_param / reasoning_effort_with_tools
+    // ================================================================
+
+    public function testGetMaxTokensParamReturnsCatalogValue(): void
+    {
+        $this->assertSame('max_completion_tokens', $this->registry->getMaxTokensParam('openai', 'gpt-6-luna'));
+        $this->assertSame('max_completion_tokens', $this->registry->getMaxTokensParam('openai', 'gpt-5.4'));
+        $this->assertSame('max_tokens', $this->registry->getMaxTokensParam('openai', 'gpt-4o'));
+        $this->assertSame('max_tokens', $this->registry->getMaxTokensParam('openai', 'gpt-4o-mini'));
+    }
+
+    public function testGetMaxTokensParamDefaultsToMaxTokensWhenUnsetOrUnknown(): void
+    {
+        // 未知モデル・未知プロバイダ・未設定は既定の max_tokens
+        $this->assertSame('max_tokens', $this->registry->getMaxTokensParam('openai', 'unknown-model'));
+        $this->assertSame('max_tokens', $this->registry->getMaxTokensParam('unknown_provider', 'gpt-6-luna'));
+        $this->assertSame('max_tokens', $this->registry->getMaxTokensParam('anthropic', 'claude-sonnet-5-6'));
+
+        $tmp = tempnam(sys_get_temp_dir(), 'ai_test_');
+        file_put_contents($tmp, json_encode([
+            'version' => '2.1.0',
+            'providers' => [
+                'openai' => [
+                    'name' => 'OpenAI',
+                    'api_base' => 'https://api.openai.com/v1',
+                    'models' => [
+                        [
+                            'id' => 'gpt-test',
+                            'name' => 'Test',
+                            'description' => 'test',
+                            'supports_tools' => true,
+                            'cost_tier' => 'low',
+                            'is_default' => true,
+                        ],
+                    ],
+                ],
+            ],
+        ]));
+
+        try {
+            $registry = new AiModelRegistry($tmp);
+            $this->assertSame('max_tokens', $registry->getMaxTokensParam('openai', 'gpt-test'));
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testGetReasoningEffortWithToolsReturnsCatalogValue(): void
+    {
+        $this->assertSame('none', $this->registry->getReasoningEffortWithTools('openai', 'gpt-6-luna'));
+        $this->assertNull($this->registry->getReasoningEffortWithTools('openai', 'gpt-4o-mini'));
+        $this->assertNull($this->registry->getReasoningEffortWithTools('openai', 'gpt-4o'));
+        $this->assertNull($this->registry->getReasoningEffortWithTools('openai', 'unknown-model'));
+    }
+
+    /**
+     * 同梱一覧の全エントリがスキーマ上正しいこと。
+     *
+     * 同期検証（AiModelSyncService::validate）と同じ基準を先に固定し、
+     * 追加漏れ・値の誤りを単体テストで落とす。
+     */
+    public function testBundledCatalogEntriesAreWellFormed(): void
+    {
+        $all = $this->registry->getAllModels();
+        $idsByProvider = [];
+        $defaultCounts = [];
+
+        foreach ($all as $model) {
+            $label = $model['provider'] . '/' . $model['id'];
+            $this->assertIsString($model['id']);
+            $this->assertNotSame('', $model['id'], $label);
+            $this->assertIsString($model['name'] ?? null, $label);
+            $this->assertIsString($model['description'] ?? null, $label);
+            $this->assertIsBool($model['supports_tools'] ?? null, $label);
+            $this->assertIsBool($model['is_default'] ?? null, $label);
+            $this->assertContains($model['cost_tier'] ?? null, ['low', 'medium', 'high'], $label);
+
+            if (array_key_exists('supports_reasoning_with_tools', $model)) {
+                $this->assertIsBool($model['supports_reasoning_with_tools'], $label);
+            }
+            if (array_key_exists('max_tokens_param', $model)) {
+                $this->assertContains($model['max_tokens_param'], ['max_tokens', 'max_completion_tokens'], $label);
+            }
+            if (array_key_exists('reasoning_effort_with_tools', $model)) {
+                $this->assertContains($model['reasoning_effort_with_tools'], ['none', 'low', 'medium', 'high'], $label);
+            }
+
+            $idsByProvider[$model['provider']][] = $model['id'];
+            if (!empty($model['is_default'])) {
+                $defaultCounts[$model['provider']] = ($defaultCounts[$model['provider']] ?? 0) + 1;
+            }
+        }
+
+        foreach ($idsByProvider as $provider => $ids) {
+            $this->assertSame(array_unique($ids), $ids, "{$provider} に id の重複がある");
+            // 同期検証の上限（20 件/プロバイダ）以下
+            $this->assertLessThanOrEqual(20, count($ids), $provider);
+            $this->assertSame(1, $defaultCounts[$provider] ?? 0, "{$provider} の is_default は 1 件であるべき");
+        }
+        $this->assertCount(23, $all);
+    }
+
+    public function testBundledCatalogContainsCurrentGenerationModels(): void
+    {
+        $this->assertTrue($this->registry->isValidModel('openai', 'gpt-6-luna'));
+        $this->assertTrue($this->registry->isValidModel('openai', 'gpt-6-sol'));
+        $this->assertTrue($this->registry->isValidModel('openai', 'gpt-6.1-terra'));
+        $this->assertTrue($this->registry->isValidModel('openai', 'gpt-5.4'));
+        $this->assertFalse($this->registry->isValidModel('openai', 'gpt-6-astra'), 'GPT-6 Astra は Chat Completions + tools で使えないため同梱一覧に載せない');
+        $this->assertFalse($this->registry->isValidModel('openai', 'gpt-5'), '廃止モデル（404）は同梱一覧に載せない');
+        $this->assertTrue($this->registry->isValidModel('anthropic', 'claude-sonnet-5-6'));
+        $this->assertTrue($this->registry->isValidModel('anthropic', 'claude-opus-5-6'));
+        $this->assertTrue($this->registry->isValidModel('anthropic', 'claude-haiku-5-5'));
+        $this->assertTrue($this->registry->isValidModel('gemini', 'gemini-3.8-flash'));
+        $this->assertTrue($this->registry->isValidModel('gemini', 'gemini-4-carbon'));
+        $this->assertTrue($this->registry->isValidModel('gemini', 'gemini-4-neon'));
+        // 廃止（404）の gemini-4-argon は載せない
+        $this->assertFalse($this->registry->isValidModel('gemini', 'gemini-4-argon'));
+        // 既存モデルも残す（既存設定が壊れないため）
+        $this->assertTrue($this->registry->isValidModel('openai', 'gpt-4o'));
+        $this->assertTrue($this->registry->isValidModel('anthropic', 'claude-sonnet-5'));
+        $this->assertTrue($this->registry->isValidModel('gemini', 'gemini-3.6-flash'));
     }
 
     private function removeDir(string $dir): void
