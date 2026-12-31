@@ -334,6 +334,121 @@ By supporting both, EC-CUBE can evolve from an **e-commerce platform with an AI 
 
 ---
 
+# Benchmark
+
+We measure two independent things and publish them separately — never summed into one score:
+
+- **Amazon ESCI** — the quality of the assistant's product search and ranking.
+- **τ²-bench** — whether the assistant completes orders correctly in a customer conversation
+  (database state, answer, tool use).
+
+## Amazon ESCI — product search and ranking quality
+
+[Amazon ESCI](https://github.com/amazon-science/esci-data) is the public shopping-query relevance
+dataset behind the KDD Cup 2022 ESCI challenge. We run its official Task 1 (Japanese queries,
+`product_locale=jp`, `small_version=1`) against EC-CUBE on two tracks that answer different
+questions:
+
+- **Track B — search the live catalogue.** The assistant answers from EC-CUBE's own catalogue
+  (79,957 products) through the stock EC-CUBE search, through MCP tools with an LLM, or through
+  the web chat API.
+- **Track A — re-rank ESCI candidates.** An LLM reorders the candidate list ESCI supplies, in the
+  official Task 1 format, next to baselines run on the same candidates.
+
+**Track A and Track B are different tasks** (ordering a known candidate set vs. searching the whole
+catalogue). Read them separately; do not compare numbers across tracks.
+
+![Amazon ESCI nDCG: Track B catalogue search and Track A candidate re-ranking](Resource/images/bench-esci.svg)
+
+### Track B — EC-CUBE catalogue search
+
+| Surface | `esci_repo_ndcg` | `esci_challenge_ndcg` |
+| --- | ---: | ---: |
+| `ec-cube-standard` — stock EC-CUBE search, no LLM | 0.0963 | 0.0926 |
+| `chat+llm` — web chat API | 0.2066 | 0.2002 |
+| `mcp+llm` — LLM with MCP tools | **0.3208** | **0.3098** |
+
+### Track A — ESCI candidate re-ranking (official Task 1 format)
+
+| Ranker | `esci_repo_ndcg` | `esci_challenge_ndcg` |
+| --- | ---: | ---: |
+| `random` — deterministic shuffle | 0.7468 | 0.7707 |
+| `bm25-full` — title + description + attributes | 0.8420 | 0.8549 |
+| `bm25-title` — title only | 0.8441 | 0.8574 |
+| `llm-candidates` — title + full product text | 0.8884 | 0.8986 |
+| `llm-candidates` — title only | **0.8949** | **0.9053** |
+
+### What this shows
+
+- **MCP tools make the store searchable by an LLM.** `mcp+llm` reaches 0.3208 — more than three
+  times the stock EC-CUBE search (0.0963) — and beats the web chat surface (0.2066). Stock search
+  matches the whole query with `LIKE`, so most natural-language queries return nothing.
+- **The LLM re-ranker is ahead of the classic baselines on the official task.** Title-only
+  `llm-candidates` scores 0.8949 against 0.8441 for BM25 on titles and 0.7468 for a random shuffle,
+  with about a quarter of the input tokens that title + full text needs (0.8884).
+- **Externally comparable.** ESCI provides the task, the labels and the baseline idea (random,
+  BM25); random and BM25 are implemented and measured here on the same candidates under the same
+  conditions, so the numbers can be read against a task the research community also uses.
+
+### Conditions and notes
+
+- Model `openai/gpt-6-luna`; test split 3,123 queries / 88,789 judgements; 3 trials per surface
+  (9,369 episodes per surface). `llm-candidates` and `mcp+llm` use `seed=300`,
+  `reasoning_effort=none` and `max_completion_tokens=1600`; `chat+llm` goes through the
+  product and uses `Config::max_tokens` (default 4096), sending neither `seed` nor
+  `temperature`. Failures (empty answer, API error) score 0 and stay in the
+  full-query denominator.
+- `temperature` was requested as 0.0, but gpt-6-luna rejects 0.0, so it is not sent (model default).
+- Two nDCG weightings are reported side by side because the upstream repository is inconsistent:
+  `esci_repo_ndcg` (E=1, S=0.01, C=0.1, I=0) and `esci_challenge_ndcg` (E=1, S=0.1, C=0.01, I=0).
+  Always name which one is used when comparing with outside numbers.
+- The published ESCI README's nDCG 0.83 is an overall baseline on a different setup and weighting;
+  it is not directly comparable to these values.
+- Results: [Documents/ESCI_BENCH_RESULTS.md](Documents/ESCI_BENCH_RESULTS.md) (S3 pilot §3, S4 full
+  run §4, caveats §6). Method, scoring and constraints:
+  [bench/esci/README.md](bench/esci/README.md). Issue: #42.
+
+## τ²-bench — orders, conversation and policy compliance
+
+We also measure the assistant with [τ²-bench](https://github.com/sierra-research/tau2-bench)-style
+tasks: a simulated customer (the same model, `gpt-4.1-2025-04-14`, for every run) talks to the
+assistant, the assistant has to reach the right outcome using the store's own data, and each
+episode is scored against the **EC-CUBE database state**, the **answer it gave**, and **whether it
+actually used the store's tools**. Every episode starts from a restored database. The harness,
+tasks and scoring code are in [`bench/`](bench/README.md); the full report is in
+[Documents/TAU_BENCH_RESULTS.md](Documents/TAU_BENCH_RESULTS.md).
+
+| Surface | `openai/gpt-4o` | `anthropic/claude-sonnet-5` | `gemini/gemini-3.6-flash` |
+| --- | ---: | ---: | ---: |
+| MCP server — pass^1 (19 tasks × 3 trials) | 0.719 | **0.877** | **0.877** |
+| MCP server — pass^3 | 0.632 | 0.842 | 0.842 |
+| Web chat — pass^1 (7 tasks × 3 trials) | 0.857 | 0.857 | 0.857 |
+| Web chat — pass^3 | 0.857 | 0.857 | 0.857 |
+
+*pass^1 = share of episodes scored 1.0 (state + answer + tool use); pass^3 = share of tasks solved
+in all three attempts. Measured 2026-12-30/31 against a throw-away EC-CUBE 4.2 store with the plugin
+enabled. The per-model chart is in
+[Documents/TAU_BENCH_RESULTS.md](Documents/TAU_BENCH_RESULTS.md).*
+
+### What this shows
+
+- **Answers checked against your store, not recalled by the model.** The tasks where refusing is the right
+  answer (stock of 1, a sale limit of 2, another customer's order, a suspended product) only score when the
+  assistant calls the store's tools first; a confident answer written from general knowledge scores 0. Across
+  both surfaces, 35 of the 39 failed episodes were exactly that.
+- **No accidental orders.** In 168 of 171 MCP episodes the store ended in exactly the state the task asks for —
+  one order when ordering is the job, none when it is not. 3 episodes left an unexpected order or draft.
+- **A grounded choice of model.** On the MCP surface Claude Sonnet 5 and Gemini 3.6 Flash reach the same
+  pass^1 (0.877), while Gemini costs about a third per episode ($0.020 vs $0.066). GPT-4o is 0.16 behind at
+  $0.029.
+- **Reproducible.** Tasks, expectations, scoring and the Docker harness ship in [`bench/`](bench/README.md);
+  `make bench-run` reproduces these numbers on your own store.
+
+Where it is still weak: when a refusal is the right answer the assistant often skips the lookup, and on the
+7 read-only Web chat tasks all three models tie at 0.857 — too few tasks there to separate models.
+
+---
+
 # Hybrid AI + Predefined Responses
 
 Not every customer question needs to be sent to an AI model.

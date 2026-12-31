@@ -50,6 +50,14 @@ class OpenAiAgent implements AiAgentInterface
      * @SuppressWarnings(PHPMD.LongVariable)
      */
     private ?bool $cachedSupportsReasoningWithTools = null;
+    /**
+     * @var bool reasoning_effort_with_tools のキャッシュ済みフラグ
+     *
+     * @SuppressWarnings(PHPMD.LongVariable)
+     */
+    private bool $reasoningWithToolsResolved = false;
+    /** @var string|null tools 併用時に必須の reasoning_effort（例: "none"） */
+    private ?string $cachedReasoningEffortWithTools = null;
     private ?LoggerInterface $logger;
 
     public function __construct(
@@ -92,6 +100,8 @@ class OpenAiAgent implements AiAgentInterface
     {
         $this->modelRegistry = $registry;
         $this->cachedSupportsReasoningWithTools = null;
+        $this->reasoningWithToolsResolved = false;
+        $this->cachedReasoningEffortWithTools = null;
     }
 
     /**
@@ -313,6 +323,8 @@ class OpenAiAgent implements AiAgentInterface
      *
      * Capability Matrix を参照し、ツール併用時に reasoning が非対応のモデルでは
      * reasoning_effort / reasoningEffort を付与しない（400 エラー回避）。
+     * モデル定義（ai_models.json）の `reasoning_effort_with_tools` がある場合は、
+     * その値を `reasoning_effort` として上書きする（例: gpt-6 系の "none"）。
      *
      * @param array<int, array{role: string, content?: string, tool_calls?: array, tool_call_id?: string}> $messages
      * @param array<int, array{type: string, function: array}> $tools
@@ -326,14 +338,15 @@ class OpenAiAgent implements AiAgentInterface
             'messages' => $messages,
         ];
 
-        // gpt-5 / o1 / o3 系は max_tokens ではなく max_completion_tokens を使用（API の破壊的変更）
+        // gpt-5 / gpt-6 / o1 / o3 系は max_tokens ではなく max_completion_tokens を使用
+        // （API の破壊的変更。gpt-6 は max_tokens を 400 で拒否する）
         $payload['max_tokens'] = $this->maxTokens;
-        if (str_starts_with($this->model, 'gpt-5') || str_starts_with($this->model, 'o1') || str_starts_with($this->model, 'o3')) {
+        if ($this->usesMaxCompletionTokens()) {
             $payload['max_completion_tokens'] = $this->maxTokens;
             unset($payload['max_tokens']);
         }
 
-        // reasoning effort が設定されていれば付与（後段の capability チェックで必要に応じ除去）
+        // reasoning effort が設定されていれば付与（後段の capability チェックで必要に応じて除去）
         if ($this->reasoningEffort !== null && $this->reasoningEffort !== '') {
             $payload['reasoning_effort'] = $this->reasoningEffort;
         }
@@ -343,12 +356,57 @@ class OpenAiAgent implements AiAgentInterface
             $payload['tool_choice'] = 'auto';
         }
 
-        // Capability Matrix: tools 非空かつ reasoning 非対応モデルでは reasoning 系キーを除去
-        if (!empty($tools) && !$this->supportsReasoningWithTools()) {
-            unset($payload['reasoning_effort'], $payload['reasoningEffort']);
+        // Capability Matrix（tools 併用時）:
+        // 1. モデルが tools 併用時の reasoning_effort を必須としている場合はその値を送る
+        //    （例: gpt-6 系は tools 併用で reasoning_effort="none" が必須。未指定は 400）
+        // 2. それ以外で reasoning 非対応モデル（supports_reasoning_with_tools=false）は
+        //    reasoning 系キーを除去する（従来の gpt-5 系の振る舞い）
+        if (!empty($tools)) {
+            $requiredReasoning = $this->reasoningEffortWithTools();
+            if ($requiredReasoning !== null) {
+                $payload['reasoning_effort'] = $requiredReasoning;
+            } elseif (!$this->supportsReasoningWithTools()) {
+                unset($payload['reasoning_effort'], $payload['reasoningEffort']);
+            }
         }
 
         return $payload;
+    }
+
+    /**
+     * max_tokens ではなく max_completion_tokens を使うモデルか。
+     */
+    private function usesMaxCompletionTokens(): bool
+    {
+        foreach (['gpt-5', 'gpt-6', 'o1', 'o3'] as $prefix) {
+            if (str_starts_with($this->model, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * tools 併用時に必須の reasoning_effort（例: "none"）。無ければ null。
+     *
+     * ai_models.json の `reasoning_effort_with_tools` を参照する。
+     * Registry が注入されていればそれを優先し、未注入なら JSON を直接探す。
+     */
+    private function reasoningEffortWithTools(): ?string
+    {
+        if ($this->reasoningWithToolsResolved) {
+            return $this->cachedReasoningEffortWithTools;
+        }
+
+        $value = $this->modelRegistry !== null
+            ? $this->modelRegistry->getReasoningEffortWithTools('openai', $this->model)
+            : $this->resolveReasoningWithToolsFromJson();
+
+        $this->cachedReasoningEffortWithTools = $value;
+        $this->reasoningWithToolsResolved = true;
+
+        return $value;
     }
 
     /**
@@ -390,11 +448,41 @@ class OpenAiAgent implements AiAgentInterface
      */
     private function resolveCapabilityFromJson(): bool
     {
-        // 将来は AiModelRegistry 必須化し本探索を削除する方針（@todo）。
-        // 現状は PluginData（リモート同期の正本）を最優先で探索する。
-        // 12候補の膨張を整理し、代表6候補に集約（MN04）
+        $model = $this->findModelDefinitionFromJson();
+        if ($model === null || !array_key_exists('supports_reasoning_with_tools', $model)) {
+            return true;
+        }
+
+        return (bool) $model['supports_reasoning_with_tools'];
+    }
+
+    /**
+     * ai_models.json の `reasoning_effort_with_tools` を解決するフォールバック。
+     */
+    private function resolveReasoningWithToolsFromJson(): ?string
+    {
+        $model = $this->findModelDefinitionFromJson();
+        $value = $model['reasoning_effort_with_tools'] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * ai_models.json から当該モデルの定義を探すフォールバック。
+     *
+     * 将来は AiModelRegistry 必須化し本探索を削除する方針（@todo）。
+     * 現状は PluginData（リモート同期の正本）を最優先で探索する。
+     * 12候補の膨張を整理し、代表6候補に集約（MN04）
+     *
+     * @return array<string, mixed>|null
+     */
+    private function findModelDefinitionFromJson(): ?array
+    {
         $candidates = array_unique([
-            // PluginData 同期ファイル（最優先）— プロジェクトルートからの相対で探索
+            // PluginData 同期ファイル（最優先） — EC-CUBE 配置: app/Plugin/AiChatAssistant42/Service/AiAgent
+            dirname(__DIR__, 4) . '/PluginData/AiChatAssistant42/ai_models.json',
+            dirname(__DIR__, 5) . '/app/PluginData/AiChatAssistant42/ai_models.json',
+            // PluginData 同期ファイル（プロジェクトルートからの相対で探索）
             dirname(__DIR__, 2) . '/app/PluginData/AiChatAssistant42/ai_models.json',
             dirname(__DIR__, 3) . '/app/PluginData/AiChatAssistant42/ai_models.json',
             dirname(__DIR__, 4) . '/app/PluginData/AiChatAssistant42/ai_models.json',
@@ -413,33 +501,27 @@ class OpenAiAgent implements AiAgentInterface
         }
 
         if ($configPath === null) {
-            return true;
+            return null;
         }
 
-        if (!is_file($configPath)) {
-            return true;
-        }
         $raw = file_get_contents($configPath);
         if ($raw === false) {
-            return true;
+            return null;
         }
 
         $decoded = json_decode($raw, true);
         if (!is_array($decoded) || !isset($decoded['providers']['openai']['models'])) {
-            return true;
+            return null;
         }
 
         foreach ($decoded['providers']['openai']['models'] as $model) {
-            if (($model['id'] ?? null) === $this->model) {
-                if (!array_key_exists('supports_reasoning_with_tools', $model)) {
-                    return true;
-                }
-                return (bool) $model['supports_reasoning_with_tools'];
+            if (is_array($model) && ($model['id'] ?? null) === $this->model) {
+                return $model;
             }
         }
 
         // 未知モデルは制限なし
-        return true;
+        return null;
     }
 
     /**

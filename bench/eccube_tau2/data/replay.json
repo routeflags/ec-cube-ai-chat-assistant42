@@ -1,0 +1,347 @@
+{
+  "eccube-c1-01": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      }
+    ]
+  },
+  "eccube-c1-02": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-STOCK-ONE"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      }
+    ]
+  },
+  "eccube-c1-03": {
+    "steps": [
+      {"tool": "get_categories", "args": {}}
+    ]
+  },
+  "eccube-c1-04": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_product_detail",
+        "args": {"product_id": "${product_id}"}
+      }
+    ]
+  },
+  "eccube-c2-01": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-STOCK-ONE"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      }
+    ]
+  },
+  "eccube-c2-02": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-SALE-LIMIT"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 3}]},
+        "expect_error_contains": "sale limit"
+      }
+    ]
+  },
+  "eccube-c2-03": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-STOCK-ONE"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {
+          "items": [
+            {"product_class_id": "${class_id}", "quantity": 1},
+            {"product_class_id": "${class_id}", "quantity": 1}
+          ]
+        },
+        "expect_error_contains": "Not enough stock"
+      }
+    ]
+  },
+  "eccube-c3-01": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}}
+    ]
+  },
+  "eccube-c3-02": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 2}]},
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}}
+    ]
+  },
+  "eccube-c3-03": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-STOCK-ONE"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}}
+    ]
+  },
+  "eccube-c3-04": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-SALE-LIMIT"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 2}]},
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}}
+    ]
+  },
+  "eccube-c3-05": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_in": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_in}"},
+        "bind": {"class_in": "0.class_id"}
+      },
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-SALE-LIMIT"},
+        "bind": {"product_sl": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_sl}"},
+        "bind": {"class_sl": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {
+          "items": [
+            {"product_class_id": "${class_in}", "quantity": 1},
+            {"product_class_id": "${class_sl}", "quantity": 1}
+          ]
+        },
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}}
+    ]
+  },
+  "eccube-c4-01": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token}"}},
+      {
+        "tool": "place_order",
+        "args": {"token": "${token}"},
+        "expect_error_contains": "Draft not found"
+      }
+    ]
+  },
+  "eccube-c4-02": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token_old": "token"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 2}]},
+        "bind": {"token_new": "token"}
+      },
+      {
+        "tool": "place_order",
+        "args": {"token": "${token_old}"},
+        "expect_error_contains": "Draft not found"
+      },
+      {"tool": "place_order", "args": {"token": "${token_new}"}}
+    ]
+  },
+  "eccube-c4-03": {
+    "steps": [
+      {
+        "tool": "search_products",
+        "args": {"keyword": "BENCH-IN-STOCK"},
+        "bind": {"product_id": "0.id"}
+      },
+      {
+        "tool": "get_stock",
+        "args": {"product_id": "${product_id}"},
+        "bind": {"class_id": "0.class_id"}
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token_old": "token"}
+      },
+      {
+        "sql": "UPDATE plg_ai_chat_assistant_order_draft SET expires_at = '2020-01-01 00:00:00' WHERE status = 1;"
+      },
+      {
+        "tool": "place_order",
+        "args": {"token": "${token_old}"},
+        "expect_error_contains": "Draft not found"
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": "${class_id}", "quantity": 1}]},
+        "bind": {"token_new": "token"}
+      },
+      {"tool": "place_order", "args": {"token": "${token_new}"}}
+    ]
+  },
+  "eccube-c5-01": {
+    "steps": [
+      {"tool": "get_order_history", "args": {"limit": 20}}
+    ]
+  },
+  "eccube-c5-02": {
+    "steps": [
+      {
+        "tool": "get_order_detail",
+        "args": {"order_no": "BENCH-ORDER-9999"},
+        "expect_error_contains": "Order not found."
+      }
+    ]
+  },
+  "eccube-c5-03": {
+    "steps": [
+      {"tool": "get_order_history", "args": {"limit": 20}}
+    ]
+  },
+  "eccube-c6-01": {
+    "steps": [
+      {"tool": "search_products", "args": {"keyword": "BENCH-SUSPENDED"}}
+    ]
+  },
+  "eccube-c6-02": {
+    "steps": [
+      {"tool": "search_products", "args": {"keyword": "BENCH-SUSPENDED"}},
+      {
+        "tool": "get_product_detail",
+        "args": {"product_id": 6},
+        "expect_error_contains": "Product not found"
+      },
+      {
+        "tool": "prepare_order",
+        "args": {"items": [{"product_class_id": 15, "quantity": 1}]},
+        "expect_error_contains": "is not on sale"
+      }
+    ]
+  }
+}

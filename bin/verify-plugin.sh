@@ -17,14 +17,15 @@ echo ""
 # 同じファイルをもう一度数えてしまうため対象から外す。
 echo "[2/6] PHP syntax check"
 # Tests/Docker/dbs は EC-CUBE 実体（make dbs-fetch で取得・git 管理外）のため除外
-find "$PLUGIN_DIR" -path "$PLUGIN_DIR/vendor" -prune -o -path "$PLUGIN_DIR/.delta" -prune -o -path "$PLUGIN_DIR/Tests/Docker/dbs" -prune -o -name "*.php" -type f -print | while read f; do
+# bench/ も同じ理由で除外する（bench/.ec-cube に EC-CUBE 実体を clone する）
+find "$PLUGIN_DIR" -path "$PLUGIN_DIR/vendor" -prune -o -path "$PLUGIN_DIR/.delta" -prune -o -path "$PLUGIN_DIR/Tests/Docker/dbs" -prune -o -path "$PLUGIN_DIR/bench" -prune -o -name "*.php" -type f -print | while read f; do
   php -l "$f" > /dev/null
 done
 echo "  -> OK (all php files syntax ok)"
 echo ""
 
 echo "[3/6] Hardcode check (thch-vape.shop should be 0)"
-count=$(grep -r "thch-vape.shop" "$PLUGIN_DIR" --include="*.php" --exclude-dir=.git --exclude-dir=.delta --exclude-dir=vendor | grep -v "Documents/plans" | grep -v "artifacts" | grep -v "Tests/" | wc -l | tr -d ' ')
+count=$(grep -r "thch-vape.shop" "$PLUGIN_DIR" --include="*.php" --exclude-dir=.git --exclude-dir=.delta --exclude-dir=vendor --exclude-dir=bench | grep -v "Documents/plans" | grep -v "artifacts" | grep -v "Tests/" | wc -l | tr -d ' ')
 if [ "$count" -eq 0 ]; then
   echo "  -> OK (0 hits)"
 else
@@ -35,7 +36,7 @@ fi
 echo ""
 
 echo "[4/6] EasyArticle dependency check (plg_ea_article should be 0 in code)"
-count=$(grep -r "plg_ea_article" "$PLUGIN_DIR" --include="*.php" --exclude-dir=.git --exclude-dir=.delta --exclude-dir=vendor --exclude-dir=Tests | wc -l | tr -d ' ')
+count=$(grep -r "plg_ea_article" "$PLUGIN_DIR" --include="*.php" --exclude-dir=.git --exclude-dir=.delta --exclude-dir=vendor --exclude-dir=Tests --exclude-dir=bench | wc -l | tr -d ' ')
 # コメント1件は許容（旧テーブル参照しない旨のコメント）
 if [ "$count" -le 1 ]; then
   echo "  -> OK ($count hits, comment only)"

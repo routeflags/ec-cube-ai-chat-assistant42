@@ -23,3 +23,16 @@
 /Tests/Docker/dbs/sqlite/
 /Tests/Docker/dbs/mysql/
 /Tests/Docker/dbs/pg/
+
+# bench/: τ-bench 計測用の使い捨て環境（EC-CUBE 実体・venv・秘密情報はコミットしない）
+/bench/.ec-cube/
+/bench/.env
+/bench/.venv/
+# tau2-bench v1.0.1 の data/ 一式（scripts/tau2-data.sh で再取得可、数百 MB）
+/bench/.tau2-data/
+# ESCI: 上流 Parquet・変換キャッシュ・fixture JSON・実行結果・生ログはコミットしない
+/bench/.esci-data/
+# ESCI 専用 EC-CUBE 本体（clone して使う）
+/bench/.ec-cube-esci/
+/bench/**/__pycache__/
+/bench/**/.pytest_cache/

@@ -30,8 +30,10 @@ use InvalidArgumentException;
  */
 class AiAgentFactory
 {
-    public function __construct(private ?LoggerInterface $logger = null)
-    {
+    public function __construct(
+        private ?LoggerInterface $logger = null,
+        private ?AiModelRegistry $modelRegistry = null
+    ) {
     }
 
     /**
@@ -59,7 +61,7 @@ class AiAgentFactory
                 $systemPrompt,
                 'https://api.openai.com/v1',
                 null,
-                null,
+                $this->modelRegistry,
                 $this->logger
             ),
             'anthropic' => new AnthropicAgent(

@@ -30,13 +30,29 @@ PG_SVC ?= postgresql@18
 PHPUNIT ?= php vendor/bin/phpunit
 PACKAGE_OUT ?= AiChatAssistant42-verify.tar.gz
 
+# τ-bench ランナー（make bench-run）の既定値。注文を作るタスクは
+# BENCH_ALLOW_ORDER=1 のときだけ実行される。
+SURFACE ?= mcp
+MODEL ?= openai/gpt-4o
+USER_MODEL ?= gpt-4.1-2025-04-14
+TRIALS ?= 1
+AGENT ?= llm
+SPLIT ?=
+TASK_IDS ?=
+SAVE_TO ?=
+EXTRA_RUN_ARGS ?=
+# LLM 引数の上書き（JSON）。例: LLM_ARGS='{}' で temperature を送らない
+# （anthropic/claude-sonnet-5 は temperature を拒否するため）。空なら tau2 既定。
+LLM_ARGS ?=
+USER_LLM_ARGS ?=
+
 # 検証用DB別環境（Tests/Docker/dbs 配下に永続化。/tmp は再起動で消えるため使用しない）
 DBS_DIR ?= Tests/Docker/dbs
 DBS_COMPOSE ?= docker-compose.dbs.yml
 DBS_PROJECT ?= eccube-verify-dbs
 DBS_SERVICES ?= eccube-sqlite eccube-mysql eccube-pg
 
-.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install ship bump tag
+.PHONY: db-up db-wait db-down db-status test-matrix test-matrix-chaos test-unit verify lint-phpmd package chatgpt-plugin-package tool-catalog dbs-fetch dbs-up dbs-wait dbs-down dbs-status dbs-install bench-up bench-seed bench-reset bench-tau2-data bench-smoke bench-run bench-esci-up bench-esci-down bench-esci-data bench-esci-seed bench-esci-run bench-esci-report ship bump tag
 
 db-up:
 	brew services start $(MYSQL_SVC)
@@ -139,6 +155,48 @@ dbs-install:
     bash -c "chown -R www-data var/ vendor/ app/Plugin/" || exit 1; \
 	done
 
+# τ-bench 計測用の使い捨て環境（bench/）。プロジェクト名 eccube-bench、ポート 8091。
+# Tests/Docker/dbs（eccube-verify-dbs / 8088–8090）とは独立。
+bench-up:
+	./bench/scripts/up.sh
+
+bench-seed:
+	./bench/scripts/seed.sh
+	uv run --project bench python bench/eccube/reset.py snapshot
+
+bench-reset:
+	uv run --project bench python bench/eccube/reset.py restore
+
+# tau2-bench v1.0.1 の data/（ユーザーシミュレータのガイドラインとドメインデータ）を
+# bench/.tau2-data/ に clone する（gitignore、再取得可）。
+# wheel に data/ が入らないため、実行前にこれで TAU2_DATA_DIR を用意する。
+bench-tau2-data:
+	./bench/scripts/tau2-data.sh
+
+# retail 2 タスクだけのスモーク（本計測は別タスク）。
+# 実行ログと結果 JSON は bench/.tau2-data/data/simulations/smoke-retail/ に出る。
+bench-smoke:
+	./bench/scripts/tau2-smoke.sh
+
+# EC-CUBE 自前ドメインのランナー（S-05）。
+# 例: make bench-run SURFACE=mcp MODEL=openai/gpt-4o TRIALS=1 SPLIT=mcp
+#     make bench-run SURFACE=chat TRIALS=1 SPLIT=chat TASK_IDS="eccube-c1-01"
+#     BENCH_ALLOW_ORDER=1 make bench-run SURFACE=mcp TASK_IDS="eccube-c1-01 eccube-c3-01"
+# 結果は $TAU2_DATA_DIR/simulations/<SAVE_TO or 時刻入り>/results.json。
+# SPLIT を省略すると runner が surface に合わせて mcp / chat を選ぶ。
+bench-run:
+	TAU2_DATA_DIR="$$(./bench/scripts/tau2-data.sh --quiet)" \
+	PYTHONPATH=bench \
+	uv run --project bench python -m eccube_tau2.runner \
+		--surface $(SURFACE) --model $(MODEL) --user-model $(USER_MODEL) \
+		--trials $(TRIALS) --agent $(AGENT) \
+		$(if $(SPLIT),--split $(SPLIT)) \
+		$(if $(TASK_IDS),--task-ids $(TASK_IDS)) \
+		$(if $(SAVE_TO),--save-to $(SAVE_TO)) \
+		$(if $(LLM_ARGS),--llm-args '$(LLM_ARGS)') \
+		$(if $(USER_LLM_ARGS),--user-llm-args '$(USER_LLM_ARGS)') \
+		$(EXTRA_RUN_ARGS)
+
 ship: verify test-unit test-matrix package
 
 # バージョン管理（AGENTS.md「Version sync」4箇所同期）
@@ -165,3 +223,63 @@ tag:
 	else \
 	  echo "tree is dirty. commit first."; exit 1; \
 	fi
+
+# ---------------------------------------------------------------------------
+# Amazon ESCI ベンチマーク（bench/esci/、Issue #42）
+#
+# データ・キャッシュ・fixture JSON・実行結果は bench/.esci-data/（gitignore）。
+# ESCI は τ-bench とは別の評価軸。結果を合成しない。
+# ESCI 専用の EC-CUBE は bench/esci/compose.yml（プロジェクト eccube-bench-esci、
+# ポート 8093、ボリューム esci_*）。既存の bench（8091）とは独立。
+#
+#   make bench-esci-up       # ESCI 専用 EC-CUBE を起動（壊れたら make bench-esci-down）
+#   make bench-esci-data     # 固定 commit のデータ取得・検証（bench/.esci-data/raw）
+#   make bench-esci-seed     # 指定クエリの候補商品を投入（既定 train 5 件）
+#   make bench-esci-run ESCI_SURFACE=bm25-title ESCI_SPLIT=train ESCI_QUERIES=5
+#   make bench-esci-report ESCI_RUN_DIR=bench/.esci-data/runs/<run-id>
+#   make bench-esci-down     # ESCI 専用スタックを停止（ボリュームは残す）
+ESCI_SURFACE ?= bm25-title
+ESCI_MODEL ?= openai/gpt-4o
+ESCI_SPLIT ?= train
+ESCI_QUERIES ?= 5
+ESCI_TRIALS ?= 1
+ESCI_SEED ?= 300
+ESCI_CONDITION ?= title-only
+ESCI_RUN_DIR ?=
+ESCI_MAX_TOKENS ?= 1200
+ESCI_REASONING ?= none
+ESCI_CONCURRENCY ?= 1
+ESCI_BUDGET_USD ?=
+ESCI_MCP_RATE ?= 540
+ESCI_APPEND ?=
+ESCI_BENCH_PROJECT ?= eccube-bench-esci
+
+bench-esci-up:
+	bash bench/esci/scripts/up.sh
+
+bench-esci-down:
+	docker compose -p $(ESCI_BENCH_PROJECT) -f bench/esci/compose.yml down
+
+bench-esci-data:
+	PYTHONPATH=bench uv run --project bench python -m esci.download
+
+bench-esci-seed:
+	PYTHONPATH=bench uv run --project bench python -m esci.fixtures \
+		--split $(ESCI_SPLIT) --queries $(ESCI_QUERIES) --seed $(ESCI_SEED)
+
+bench-esci-run:
+	PYTHONPATH=bench uv run --project bench python -m esci.runner run \
+		--surface $(ESCI_SURFACE) --split $(ESCI_SPLIT) --model $(ESCI_MODEL) \
+		--condition $(ESCI_CONDITION) --trials $(ESCI_TRIALS) --seed $(ESCI_SEED) \
+		$(if $(ESCI_MAX_TOKENS),--max-tokens $(ESCI_MAX_TOKENS)) \
+		$(if $(ESCI_REASONING),--reasoning-effort $(ESCI_REASONING)) \
+		$(if $(ESCI_CONCURRENCY),--concurrency $(ESCI_CONCURRENCY)) \
+		$(if $(ESCI_MCP_RATE),--mcp-rate-per-minute $(ESCI_MCP_RATE)) \
+		$(if $(ESCI_BUDGET_USD),--budget-usd $(ESCI_BUDGET_USD)) \
+		$(if $(ESCI_APPEND),--append) \
+		$(if $(filter $(ESCI_QUERIES),all),,--queries $(ESCI_QUERIES)) \
+		$(if $(ESCI_RUN_DIR),--run-dir $(ESCI_RUN_DIR))
+
+bench-esci-report:
+	PYTHONPATH=bench uv run --project bench python -m esci.runner report \
+		--run-dir $(ESCI_RUN_DIR)

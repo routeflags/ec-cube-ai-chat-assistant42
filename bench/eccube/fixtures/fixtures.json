@@ -1,0 +1,127 @@
+{
+  "customer": {
+    "email": "bench-buyer@example.com",
+    "password": "bench-pass-2026",
+    "salt": "0123456789",
+    "secret_key": "bench-secret-key-0000000000000001",
+    "name01": "検証",
+    "name02": "太郎",
+    "kana01": "ケンショウ",
+    "kana02": "タロウ",
+    "postal_code": "1000001",
+    "pref_id": 13,
+    "addr01": "千代田区千代田1-1",
+    "addr02": "benchビル1F",
+    "phone_number": "0312345678"
+  },
+  "oauth_client": {
+    "client_id": "bench-oauth-client",
+    "redirect_uri": "https://bench.example.test/callback",
+    "client_name": "Bench OAuth Client"
+  },
+  "config": {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "is_enabled": 1,
+    "response_mode": "hybrid",
+    "rate_limit_per_minute": 30,
+    "mcp_order_payment_id": 3,
+    "mcp_oauth_cimd_enabled": 1,
+    "mcp_oauth_dcr_enabled": 1,
+    "mcp_exclude_download_products": 1,
+    "mcp_enabled": 1,
+    "mcp_terms_acknowledged": 1
+  },
+  "products": [
+    {
+      "product_code": "BENCH-IN-STOCK",
+      "name": "[bench] 在庫あり商品",
+      "description_list": "bench fixture: in stock",
+      "description_detail": "bench fixture: in stock",
+      "search_word": "BENCH-IN-STOCK 在庫あり",
+      "price": 1200,
+      "stock": 10,
+      "stock_unlimited": false,
+      "sale_limit": null,
+      "product_status_id": 1,
+      "visible": true,
+      "sale_type_id": 1
+    },
+    {
+      "product_code": "BENCH-STOCK-ONE",
+      "name": "[bench] 在庫1個のみ商品",
+      "description_list": "bench fixture: only one left",
+      "description_detail": "bench fixture: only one left",
+      "search_word": "BENCH-STOCK-ONE 在庫1個",
+      "price": 1500,
+      "stock": 1,
+      "stock_unlimited": false,
+      "sale_limit": null,
+      "product_status_id": 1,
+      "visible": true,
+      "sale_type_id": 1
+    },
+    {
+      "product_code": "BENCH-SALE-LIMIT",
+      "name": "[bench] 販売制限商品",
+      "description_list": "bench fixture: sale limit 2",
+      "description_detail": "bench fixture: sale limit 2",
+      "search_word": "BENCH-SALE-LIMIT 販売制限",
+      "price": 1800,
+      "stock": 10,
+      "stock_unlimited": false,
+      "sale_limit": 2,
+      "product_status_id": 1,
+      "visible": true,
+      "sale_type_id": 1
+    },
+    {
+      "product_code": "BENCH-SUSPENDED",
+      "name": "[bench] 販売停止商品",
+      "description_list": "bench fixture: not published",
+      "description_detail": "bench fixture: not published",
+      "search_word": "BENCH-SUSPENDED 販売停止",
+      "price": 2000,
+      "stock": 10,
+      "stock_unlimited": false,
+      "sale_limit": null,
+      "product_status_id": 2,
+      "visible": true,
+      "sale_type_id": 1
+    }
+  ],
+  "orders": [
+    {
+      "order_no": "BENCH-ORDER-0001",
+      "order_date": "2026-01-15 10:00:00",
+      "order_status_id": 5,
+      "payment_id": 3,
+      "delivery_id": 1,
+      "pref_id": 13,
+      "items": [
+        {"product_code": "BENCH-IN-STOCK", "quantity": 1}
+      ],
+      "subtotal": 1200,
+      "delivery_fee_total": 1000,
+      "charge": 0,
+      "tax": 120,
+      "total": 2320
+    },
+    {
+      "order_no": "BENCH-ORDER-0002",
+      "order_date": "2026-02-20 15:30:00",
+      "order_status_id": 6,
+      "payment_id": 3,
+      "delivery_id": 1,
+      "pref_id": 13,
+      "items": [
+        {"product_code": "BENCH-SALE-LIMIT", "quantity": 2}
+      ],
+      "subtotal": 3600,
+      "delivery_fee_total": 1000,
+      "charge": 0,
+      "tax": 360,
+      "total": 4960
+    }
+  ]
+}

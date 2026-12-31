@@ -1,0 +1,73 @@
+# ESCI 専用の EC-CUBE 4.2（PHP 8.1）/ PostgreSQL スタック。
+#
+# τ-bench 用の `bench/compose.yml`（プロジェクト `eccube-bench`、ポート 8091、
+# EC-CUBE 実体 `bench/.ec-cube`、SQLite）とは**完全に分離**する。
+#
+# - プロジェクト名: eccube-bench-esci（-p で指定）
+# - ホストポート: 8093（ESCI_PORT で変更可）
+# - ボリューム: esci_var / esci_vendor / esci_plugin_vendor / esci_pgdata
+# - EC-CUBE 実体: bench/.ec-cube-esci（gitignore、再取得可）
+#
+# DB に PostgreSQL を使う理由（実測 2026-12-31）:
+# SQLite では EC-CUBE の TransactionListener が 1 リクエスト = 1 トランザクションを
+# 張るため、LLM 呼び出し（数秒）を含む並列リクエストが "database is locked" で
+# 衝突し、Track B（chat / MCP）を並列化できない。PostgreSQL なら行ロックのみで
+# 並列実行できる（S4 は約 28,000 エピソードを 8〜16 並列で回す）。
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: eccube
+      POSTGRES_USER: eccube
+      POSTGRES_PASSWORD: eccube
+    volumes:
+      - esci_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eccube -d eccube"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+
+  eccube:
+    image: php:8.1-apache-bookworm
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${ESCI_PORT:-8093}:80"
+    volumes:
+      - ../.ec-cube-esci:/var/www/html
+      - esci_var:/var/www/html/var
+      - esci_vendor:/var/www/html/vendor
+      - ../..:/var/www/html/app/Plugin/AiChatAssistant42
+      - esci_plugin_vendor:/var/www/html/app/Plugin/AiChatAssistant42/vendor
+    environment:
+      # up.sh が ESCI_APP_ENV / ESCI_APP_DEBUG を渡す（既定 dev / 1）。
+      APP_ENV: "${ESCI_APP_ENV:-dev}"
+      APP_DEBUG: "${ESCI_APP_DEBUG:-1}"
+      DATABASE_URL: "pgsql://eccube:eccube@postgres:5432/eccube?serverVersion=17&charset=utf8"
+      DATABASE_SERVER_VERSION: 17
+      # .env（up.sh が書く）と必ず同じ値にする。ずれると CLI で作った
+      # パスワードハッシュ・暗号化キーと Apache 側の検証が食い違う（実測: OAuth ログインが 302）。
+      ECCUBE_AUTH_MAGIC: "bench-magic"
+      ECCUBE_ADMIN_ROUTE: "admin"
+      TRUSTED_PROXIES: "127.0.0.1,REMOTE_ADDR"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        apt-get update -o Acquire::Check-Valid-Until=false
+        apt-get install -y libicu-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev libonig-dev libpq-dev unzip git
+        docker-php-ext-configure gd --with-freetype --with-jpeg
+        docker-php-ext-install -j$$(nproc) zip gd intl pdo pdo_pgsql opcache
+        echo 'memory_limit=512M' > /usr/local/etc/php/conf.d/zz-esci.ini
+        a2enmod rewrite
+        echo 'ServerName localhost' >> /etc/apache2/apache2.conf
+        apache2-foreground
+
+volumes:
+  esci_var:
+  esci_vendor:
+  esci_plugin_vendor:
+  esci_pgdata:

@@ -1,0 +1,66 @@
+<?php
+
+/*
+ * ESCI bench: run one SQL statement against the EC-CUBE DB and print JSON rows.
+ *
+ * Usage: php query.php < sql.sql
+ *   - DATABASE_URL is read from /var/www/html/.env (EC-CUBE と同じ値)
+ *   - rows -> JSON array of objects, non-SELECT -> {"rowCount": N}
+ *   - error -> non-zero exit, message on STDERR
+ */
+
+declare(strict_types=1);
+
+$url = 'sqlite:///var/eccube.db';
+$envFile = '/var/www/html/.env';
+if (is_file($envFile)) {
+    foreach (file($envFile, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        if (str_starts_with($line, 'DATABASE_URL=')) {
+            $url = trim(trim(substr($line, 13)), "\"'");
+        }
+    }
+}
+
+$scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+$path = (string) parse_url($url, PHP_URL_PATH);
+$user = urldecode((string) parse_url($url, PHP_URL_USER));
+$pass = urldecode((string) parse_url($url, PHP_URL_PASS));
+$host = (string) parse_url($url, PHP_URL_HOST);
+$port = parse_url($url, PHP_URL_PORT);
+
+if ($scheme === 'sqlite' || str_starts_with($url, 'sqlite')) {
+    $dsn = 'sqlite:' . ($path !== '' ? $path : '/var/eccube.db');
+    $user = null;
+    $pass = null;
+} elseif (in_array($scheme, ['pgsql', 'postgres', 'postgresql'], true)) {
+    $db = ltrim($path, '/') ?: 'eccube';
+    $dsn = sprintf('pgsql:host=%s;port=%d;dbname=%s', $host ?: 'postgres', $port ?: 5432, $db);
+} elseif ($scheme === 'mysql') {
+    $db = ltrim($path, '/') ?: 'eccube';
+    $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host ?: 'mysql', $port ?: 3306, $db);
+} else {
+    fwrite(STDERR, "unsupported DATABASE_URL scheme: {$scheme}\n");
+    exit(2);
+}
+
+$sql = trim((string) stream_get_contents(STDIN));
+if ($sql === '') {
+    fwrite(STDERR, "empty SQL\n");
+    exit(2);
+}
+
+try {
+    $pdo = new PDO($dsn, $user, $pass, [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_TIMEOUT => 60,
+    ]);
+    $stmt = $pdo->query($sql);
+    if ($stmt->columnCount() > 0) {
+        echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), "\n";
+    } else {
+        echo json_encode(['rowCount' => $stmt->rowCount()]), "\n";
+    }
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n");
+    exit(1);
+}

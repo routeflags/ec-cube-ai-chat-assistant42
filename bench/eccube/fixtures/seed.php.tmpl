@@ -1,0 +1,495 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * bench 専用フィクスチャのシード（冪等）。
+ *
+ * 実行はコンテナ内から（make bench-seed）:
+ *   docker compose -p eccube-bench -f bench/compose.yml exec -T eccube \
+ *     php /var/www/html/app/Plugin/AiChatAssistant42/bench/eccube/fixtures/seed.php
+ *
+ * 宣言の正本は同じディレクトリの fixtures.json。自然キー（商品規格コード・会員メール・
+ * 注文番号・OAuth client_id）で既存行を探し、値を揃える。2 回流しても重複させない。
+ *
+ * 管理画面設定（plg_ai_chat_assistant_config）は bin/console に投入コマンドが無く、
+ * 管理画面の POST /admin/ai-chat-assistant/settings（DashboardController）だけが
+ * 書き込み口なので、ここでは Entity 経由で同じ列を直接更新する。
+ *
+ * Web チャット用の API キーは bench/.env から読み、管理画面と同じ
+ * ApiKeyEncryptor（AES-256-GCM、鍵は %kernel.secret% = ECCUBE_AUTH_MAGIC）で
+ * 暗号化してから api_key_* 列に入れる。平文では入れない。
+ */
+
+declare(strict_types=1);
+
+// .env の ECCUBE_AUTH_MAGIC と kernel.secret を一致させるため、コンテナの .env を読む。
+error_reporting(E_ALL & ~E_DEPRECATED);
+$_SERVER['HTTP_USER_AGENT'] = 'bench-seed';
+
+require '/var/www/html/vendor/autoload.php';
+
+use Doctrine\ORM\EntityManagerInterface;
+use Dotenv\Dotenv;
+use Eccube\Entity\Customer;
+use Eccube\Entity\CustomerAddress;
+use Eccube\Entity\Delivery;
+use Eccube\Entity\Master\CustomerStatus;
+use Eccube\Entity\Master\OrderItemType;
+use Eccube\Entity\Master\OrderStatus;
+use Eccube\Entity\Master\Pref;
+use Eccube\Entity\Master\ProductStatus;
+use Eccube\Entity\Master\RoundingType;
+use Eccube\Entity\Master\SaleType;
+use Eccube\Entity\Master\TaxDisplayType;
+use Eccube\Entity\Master\TaxType;
+use Eccube\Entity\Order;
+use Eccube\Entity\OrderItem;
+use Eccube\Entity\Payment;
+use Eccube\Entity\Product;
+use Eccube\Entity\ProductClass;
+use Eccube\Entity\ProductStock;
+use Eccube\Entity\Shipping;
+use Eccube\Security\Core\Encoder\PasswordEncoder;
+use Plugin\AiChatAssistant42\Entity\Config;
+use Plugin\AiChatAssistant42\Service\ApiKeyEncryptor;
+use Plugin\AiChatAssistant42\Service\OrderPaymentResolver;
+
+$pluginRoot = $argv[1] ?? '/var/www/html/app/Plugin/AiChatAssistant42';
+$fixturesDir = $pluginRoot . '/bench/eccube/fixtures';
+$benchDir = $pluginRoot . '/bench';
+$fixtures = json_decode((string) file_get_contents($fixturesDir . '/fixtures.json'), true, 512, JSON_THROW_ON_ERROR);
+
+(Dotenv::createUnsafeMutable('/var/www/html'))->load();
+$env = $_ENV['APP_ENV'] ?? $_SERVER['APP_ENV'] ?? 'dev';
+$debug = ($_ENV['APP_DEBUG'] ?? $_SERVER['APP_DEBUG'] ?? '1') !== '0';
+$kernel = new \Eccube\Kernel((string) $env, $debug);
+$kernel->boot();
+$container = $kernel->getContainer();
+$em = $container->get('doctrine')->getManager();
+assert($em instanceof EntityManagerInterface);
+
+// API キー（無ければ空）。値は決して出力しない。
+$apiKeys = readBenchApiKeys($benchDir . '/.env');
+$encryptor = new ApiKeyEncryptor((string) $container->getParameter('kernel.secret'));
+
+$payment = $em->find(Payment::class, (int) $fixtures['config']['mcp_order_payment_id']);
+if (!$payment instanceof Payment) {
+    throw new RuntimeException('fixture payment not found: ' . $fixtures['config']['mcp_order_payment_id']);
+}
+if ($payment->getMethodClass() !== OrderPaymentResolver::CASH_METHOD_CLASS) {
+    throw new RuntimeException('fixture payment is not Cash: ' . $payment->getMethodClass());
+}
+
+$customer = ensureCustomer($em, $container, $fixtures['customer'], count($fixtures['orders']), array_sum(array_column($fixtures['orders'], 'total')));
+$products = [];
+foreach ($fixtures['products'] as $productSpec) {
+    $products[$productSpec['product_code']] = ensureProduct($em, $productSpec);
+}
+ensureOrders($em, $customer, $fixtures['orders'], $products);
+ensureConfig($em, $fixtures['config'], $apiKeys, $encryptor);
+ensureOAuthClient($em, $fixtures['oauth_client']);
+
+$em->flush();
+
+printf(
+    "seed ok: customer=%s products=%d orders=%d payment=%d api_keys=%s\n",
+    $customer->getEmail(),
+    count($products),
+    count($fixtures['orders']),
+    (int) $payment->getId(),
+    implode(',', array_keys($apiKeys)) ?: '(none)'
+);
+
+/**
+ * bench/.env（単純な KEY=VALUE）から 3 プロバイダのキーだけ読む。
+ *
+ * @return array<string, string>
+ */
+function readBenchApiKeys(string $path): array
+{
+    $allowed = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'];
+    $keys = [];
+    if (!is_file($path)) {
+        return $keys;
+    }
+    foreach (file($path, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+            continue;
+        }
+        [$name, $value] = explode('=', $line, 2);
+        $name = trim($name);
+        $value = trim($value);
+        if (strlen($value) >= 2 && (($value[0] === '"' && str_ends_with($value, '"')) || ($value[0] === "'" && str_ends_with($value, "'")))) {
+            $value = substr($value, 1, -1);
+        }
+        if (in_array($name, $allowed, true) && $value !== '') {
+            $keys[$name] = $value;
+        }
+    }
+    return $keys;
+}
+
+function ensureProduct(EntityManagerInterface $em, array $spec): ProductClass
+{
+    $pc = $em->getRepository(ProductClass::class)->findOneBy(['code' => $spec['product_code']]);
+    if ($pc instanceof ProductClass) {
+        $product = $pc->getProduct();
+    } else {
+        $product = new Product();
+        $pc = new ProductClass();
+        $product->addProductClass($pc);
+        $pc->setProduct($product);
+        $em->persist($product);
+        $em->persist($pc);
+    }
+
+    $status = $em->find(ProductStatus::class, (int) $spec['product_status_id']);
+    $saleType = $em->find(SaleType::class, (int) $spec['sale_type_id']);
+    if (!$status instanceof ProductStatus || !$saleType instanceof SaleType) {
+        throw new RuntimeException('missing master row for ' . $spec['product_code']);
+    }
+
+    $product
+        ->setName($spec['name'])
+        ->setDescriptionList($spec['description_list'])
+        ->setDescriptionDetail($spec['description_detail'])
+        ->setSearchWord($spec['search_word'])
+        ->setFreeArea(null)
+        ->setNote(null)
+        ->setStatus($status);
+
+    $pc
+        ->setCode($spec['product_code'])
+        ->setSaleType($saleType)
+        ->setPrice01(null)
+        ->setPrice02((string) $spec['price'])
+        ->setStock((string) $spec['stock'])
+        ->setStockUnlimited((bool) $spec['stock_unlimited'])
+        ->setSaleLimit($spec['sale_limit'] === null ? null : (string) $spec['sale_limit'])
+        ->setVisible((bool) $spec['visible'])
+        ->setCurrencyCode('JPY');
+    if ($pc->getPointRate() === null) {
+        $pc->setPointRate(0);
+    }
+
+    $stock = $pc->getProductStock();
+    if (!$stock instanceof ProductStock) {
+        $stock = new ProductStock();
+        $stock->setProductClass($pc);
+        $pc->setProductStock($stock);
+        $em->persist($stock);
+    }
+    $stock->setStock((bool) $spec['stock_unlimited'] ? null : (string) $spec['stock']);
+
+    return $pc;
+}
+
+function ensureCustomer(
+    EntityManagerInterface $em,
+    $container,
+    array $spec,
+    int $buyTimes,
+    int $buyTotal
+): Customer {
+    $customer = $em->getRepository(Customer::class)->findOneBy(['email' => $spec['email']]);
+    $pref = $em->find(Pref::class, (int) $spec['pref_id']);
+    $status = $em->find(CustomerStatus::class, CustomerStatus::REGULAR);
+    if (!$pref instanceof Pref || !$status instanceof CustomerStatus) {
+        throw new RuntimeException('missing master row for customer');
+    }
+
+    $encoder = new PasswordEncoder($container->get('Eccube\\Common\\EccubeConfig'));
+    $salt = (string) $spec['salt'];
+    $password = $encoder->encodePassword((string) $spec['password'], $salt);
+
+    if (!$customer instanceof Customer) {
+        $customer = new Customer();
+        $customer->setEmail($spec['email']);
+        $em->persist($customer);
+    }
+
+    $customer
+        ->setName01($spec['name01'])
+        ->setName02($spec['name02'])
+        ->setKana01($spec['kana01'])
+        ->setKana02($spec['kana02'])
+        ->setCompanyName(null)
+        ->setPostalCode($spec['postal_code'])
+        ->setPref($pref)
+        ->setAddr01($spec['addr01'])
+        ->setAddr02($spec['addr02'])
+        ->setPhoneNumber($spec['phone_number'])
+        ->setEmail($spec['email'])
+        ->setStatus($status)
+        ->setSalt($salt)
+        ->setPassword($password)
+        ->setSecretKey((string) $spec['secret_key'])
+        ->setPoint(0)
+        ->setBuyTimes($buyTimes)
+        ->setBuyTotal($buyTotal)
+        ->setNote(null);
+
+    // 既定届け先（dtb_customer_address）も 1 件に揃える。EC-CUBE 4.2 の注文は
+    // Customer 本体の pref/addr01 を使うが、マイページの既定届け先と値がずれないよう
+    // 同じ内容の行を用意する。
+    $addresses = $em->getRepository(CustomerAddress::class)->findBy(['Customer' => $customer]);
+    $address = $addresses[0] ?? null;
+    foreach (array_slice($addresses, 1) as $extra) {
+        $em->remove($extra);
+    }
+    if (!$address instanceof CustomerAddress) {
+        $address = new CustomerAddress();
+        $em->persist($address);
+    }
+    $address->setFromCustomer($customer);
+
+    return $customer;
+}
+
+/**
+ * @param array<string, ProductClass> $products
+ */
+function ensureOrders(
+    EntityManagerInterface $em,
+    Customer $customer,
+    array $orders,
+    array $products
+): void {
+    $orderStatusRepo = $em->getRepository(OrderStatus::class);
+    $paymentRepo = $em->getRepository(Payment::class);
+    $deliveryRepo = $em->getRepository(Delivery::class);
+    $prefRepo = $em->getRepository(Pref::class);
+    $rounding = $em->find(RoundingType::class, 1);
+    $taxType = $em->find(TaxType::class, 1);
+    $taxDisplay = $em->find(TaxDisplayType::class, 1);
+    $productItemType = $em->find(OrderItemType::class, OrderItemType::PRODUCT);
+
+    foreach ($orders as $spec) {
+        $order = $em->getRepository(Order::class)->findOneBy([
+            'order_no' => $spec['order_no'],
+            'Customer' => $customer,
+        ]);
+        $status = $orderStatusRepo->find((int) $spec['order_status_id']);
+        $payment = $paymentRepo->find((int) $spec['payment_id']);
+        $delivery = $deliveryRepo->find((int) $spec['delivery_id']);
+        $pref = $prefRepo->find((int) $spec['pref_id']);
+        if (!$status || !$payment || !$delivery || !$pref) {
+            throw new RuntimeException('missing master row for order ' . $spec['order_no']);
+        }
+
+        if (!$order instanceof Order) {
+            $order = new Order($status);
+            $em->persist($order);
+        }
+
+        $orderDate = new DateTimeImmutable($spec['order_date']);
+        $order
+            ->setCustomer($customer)
+            ->setOrderNo($spec['order_no'])
+            ->setPreOrderId(null)
+            ->setName01($customer->getName01())
+            ->setName02($customer->getName02())
+            ->setKana01($customer->getKana01())
+            ->setKana02($customer->getKana02())
+            ->setEmail($customer->getEmail())
+            ->setPostalCode($customer->getPostalCode())
+            ->setPhoneNumber($customer->getPhoneNumber())
+            ->setPref($pref)
+            ->setAddr01($customer->getAddr01())
+            ->setAddr02($customer->getAddr02())
+            ->setPayment($payment)
+            ->setPaymentMethod($payment->getMethod())
+            ->setOrderStatus($status)
+            ->setOrderDate($orderDate)
+            ->setPaymentDate($orderDate)
+            ->setSubtotal((string) $spec['subtotal'])
+            ->setDeliveryFeeTotal((string) $spec['delivery_fee_total'])
+            ->setCharge((string) $spec['charge'])
+            ->setTax((string) $spec['tax'])
+            ->setTotal((string) $spec['total'])
+            ->setPaymentTotal((string) $spec['total'])
+            ->setDiscount(0)
+            ->setAddPoint(0)
+            ->setUsePoint(0)
+            ->setCurrencyCode('JPY');
+
+        $em->flush();
+
+        $desiredItems = [];
+        foreach ($spec['items'] as $item) {
+            $pc = $products[$item['product_code']] ?? null;
+            if (!$pc instanceof ProductClass) {
+                throw new RuntimeException('unknown fixture product: ' . $item['product_code']);
+            }
+            $desiredItems[] = ['pc' => $pc, 'quantity' => (int) $item['quantity']];
+        }
+        $desiredSignature = array_map(
+            static fn (array $i): array => [$i['pc']->getId(), $i['quantity']],
+            $desiredItems
+        );
+        usort($desiredSignature, static fn (array $a, array $b): int => $a <=> $b);
+
+        $existingItems = $order->getOrderItems();
+        $existingSignature = [];
+        foreach ($existingItems as $item) {
+            $existingSignature[] = [(int) $item->getProductClass()->getId(), (int) $item->getQuantity()];
+        }
+        usort($existingSignature, static fn (array $a, array $b): int => $a <=> $b);
+        $existingShippings = $order->getShippings();
+
+        if ($existingSignature !== $desiredSignature || count($existingShippings) !== 1) {
+            foreach ($existingItems as $item) {
+                $order->removeOrderItem($item);
+                $em->remove($item);
+            }
+            foreach ($existingShippings as $shipping) {
+                $order->removeShipping($shipping);
+                $em->remove($shipping);
+            }
+            $em->flush();
+
+            $shipping = new Shipping();
+            $shipping
+                ->setOrder($order)
+                ->setName01($customer->getName01())
+                ->setName02($customer->getName02())
+                ->setKana01($customer->getKana01())
+                ->setKana02($customer->getKana02())
+                ->setPhoneNumber($customer->getPhoneNumber())
+                ->setPostalCode($customer->getPostalCode())
+                ->setPref($pref)
+                ->setAddr01($customer->getAddr01())
+                ->setAddr02($customer->getAddr02())
+                ->setDelivery($delivery)
+                ->setShippingDeliveryName($delivery->getName())
+                ->setSortNo(1);
+            $order->addShipping($shipping);
+            $em->persist($shipping);
+
+            foreach ($desiredItems as $item) {
+                $pc = $item['pc'];
+                $orderItem = new OrderItem();
+                $orderItem
+                    ->setOrder($order)
+                    ->setShipping($shipping)
+                    ->setProduct($pc->getProduct())
+                    ->setProductClass($pc)
+                    ->setProductName((string) $pc->getProduct()->getName())
+                    ->setProductCode($pc->getCode())
+                    ->setPrice((string) $pc->getPrice02())
+                    ->setQuantity($item['quantity'])
+                    ->setTax((string) (int) round(((int) $pc->getPrice02()) * $item['quantity'] * 0.1))
+                    ->setTaxRate(10)
+                    ->setTaxAdjust(0)
+                    ->setRoundingType($rounding)
+                    ->setTaxType($taxType)
+                    ->setTaxDisplayType($taxDisplay)
+                    ->setOrderItemType($productItemType)
+                    ->setCurrencyCode('JPY');
+                $order->addOrderItem($orderItem);
+                $shipping->addOrderItem($orderItem);
+                $em->persist($orderItem);
+            }
+            $em->flush();
+        } else {
+            $shipping = $existingShippings[0];
+            $shipping
+                ->setName01($customer->getName01())
+                ->setName02($customer->getName02())
+                ->setKana01($customer->getKana01())
+                ->setKana02($customer->getKana02())
+                ->setPhoneNumber($customer->getPhoneNumber())
+                ->setPostalCode($customer->getPostalCode())
+                ->setPref($pref)
+                ->setAddr01($customer->getAddr01())
+                ->setAddr02($customer->getAddr02())
+                ->setDelivery($delivery)
+                ->setShippingDeliveryName($delivery->getName())
+                ->setSortNo(1);
+        }
+    }
+}
+
+/**
+ * 管理画面設定（1 行）。bin/console に投入コマンドが無いため Entity で直接書く。
+ *
+ * @param array<string, mixed> $spec
+ * @param array<string, string> $apiKeys
+ */
+function ensureConfig(EntityManagerInterface $em, array $spec, array $apiKeys, ApiKeyEncryptor $encryptor): void
+{
+    $config = $em->getRepository(Config::class)->findOneBy([], ['id' => 'ASC']);
+    if (!$config instanceof Config) {
+        $config = new Config();
+        $em->persist($config);
+    }
+
+    $config
+        ->setProvider((string) $spec['provider'])
+        ->setModel((string) $spec['model'])
+        ->setIsEnabled((int) $spec['is_enabled'])
+        ->setResponseMode((string) $spec['response_mode'])
+        ->setRateLimitPerMinute((int) $spec['rate_limit_per_minute'])
+        ->setMcpOrderPaymentId((int) $spec['mcp_order_payment_id'])
+        ->setMcpOAuthCimdEnabled((int) $spec['mcp_oauth_cimd_enabled'])
+        ->setMcpOAuthDcrEnabled((int) $spec['mcp_oauth_dcr_enabled'])
+        ->setMcpExcludeDownloadProducts((int) $spec['mcp_exclude_download_products'])
+        ->setMcpEnabled((int) $spec['mcp_enabled'])
+        ->setMcpTermsAcknowledged((int) $spec['mcp_terms_acknowledged']);
+
+    setEncryptedKey($config, 'openai', $apiKeys['OPENAI_API_KEY'] ?? null, $encryptor);
+    setEncryptedKey($config, 'anthropic', $apiKeys['ANTHROPIC_API_KEY'] ?? null, $encryptor);
+    setEncryptedKey($config, 'gemini', $apiKeys['GEMINI_API_KEY'] ?? null, $encryptor);
+}
+
+function setEncryptedKey(Config $config, string $provider, ?string $plain, ApiKeyEncryptor $encryptor): void
+{
+    if ($plain === null || $plain === '') {
+        return;
+    }
+    $current = match ($provider) {
+        'openai' => $config->getApiKeyOpenai(),
+        'anthropic' => $config->getApiKeyAnthropic(),
+        'gemini' => $config->getApiKeyGemini(),
+    };
+    // 平文が同じなら既存の暗号文を保つ（毎回ランダム nonce で書き換えない）。
+    if (is_string($current) && $current !== '' && $encryptor->isEncrypted($current) && $encryptor->decrypt($current) === $plain) {
+        return;
+    }
+    $encrypted = $encryptor->encrypt($plain);
+    match ($provider) {
+        'openai' => $config->setApiKeyOpenai($encrypted),
+        'anthropic' => $config->setApiKeyAnthropic($encrypted),
+        'gemini' => $config->setApiKeyGemini($encrypted),
+    };
+}
+
+/**
+ * OAuth クライアント（DCR と同じテーブル）。e2e/mcp-orders.spec.ts が使う経路。
+ *
+ * @param array<string, string> $spec
+ */
+function ensureOAuthClient(EntityManagerInterface $em, array $spec): void
+{
+    $conn = $em->getConnection();
+    $table = 'plg_ai_chat_assistant_mcp_oauth_client';
+    $exists = $conn->fetchOne('SELECT id FROM ' . $table . ' WHERE client_id = ?', [$spec['client_id']]);
+    $redirectUris = json_encode([$spec['redirect_uri']], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $createdAt = '2026-01-01 00:00:00';
+    if ($exists === false || $exists === null) {
+        $conn->insert($table, [
+            'client_id' => $spec['client_id'],
+            'redirect_uris' => $redirectUris,
+            'client_name' => $spec['client_name'],
+            'created_at' => $createdAt,
+            'registered_ip_hash' => null,
+        ]);
+        return;
+    }
+    $conn->update($table, [
+        'redirect_uris' => $redirectUris,
+        'client_name' => $spec['client_name'],
+        'created_at' => $createdAt,
+    ], ['client_id' => $spec['client_id']]);
+}
