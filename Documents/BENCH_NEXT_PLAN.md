@@ -21,12 +21,12 @@
 | ID | タスク | 担当 | 依存 | 完了条件 | 状態 |
 | --- | --- | --- | --- | --- | --- |
 | T1 | README（英・日）の「ベンチマーク」節を ESCI の結果中心に更新し、ESCI の比較グラフを 1 枚追加。`Documents/CHANGELOG.md` に `[Unreleased]` で ESCI と gpt-6 対応を追記 | worker | — | README に ESCI S4 の数字（Track B の 3 方式、Track A 対ベースライン）と出典・注意が載る。図が 1 枚（SVG）。ja/en で内容が一致。リンク切れなし | **完了（検収済み）** |
-| T2 | `feature/esci-bench` を push して PR 作成、reviewer サブにレビューを依頼、指摘対応のうえ `main` にマージ | 親 + reviewer | T1 | PR のレビュー指摘が解消。PHPUnit / verify / pytest が緑。`main` にマージ | **指摘対応済み・再確認中（PR #44）** |
+| T2 | `feature/esci-bench` を push して PR 作成、reviewer サブにレビューを依頼、指摘対応のうえ `main` にマージ | 親 + reviewer | T1 | PR のレビュー指摘が解消。PHPUnit / verify / pytest が緑。`main` にマージ | **完了（PR #44 マージ `c0b6dfe`）** |
 | T3 | Track B（EC-CUBE 検索）の低さを S4 の生ログ・records から原因分解。追加 API 費用 0 | scout | — | `empty_ranking` 等の内訳、`search_products` の呼び出し語・返却件数、top_k・LIKE の影響、改善仮説と次の実験案が数値つきで出る | **完了（検収済み。`Documents/ESCI_TRACK_B_ANALYSIS.md`）** |
-| T4 | S3-lite（100 クエリ × 1 試行 × 3 面）の回帰ゲートを Make ターゲットと README に追加 | worker | T2 | `make bench-esci-smoke`（仮）で 100 クエリ × 1 試行が回る。目安 $0.2・10 分。実測 1 回の結果が残る | 未着手 |
-| T5 | Issue #43 の恒久対応: 3 プロバイダの同梱 `ai_models.json` 更新、gpt-6 前方一致のデータ駆動化、`AiModelSyncService` の新フィールド検証、テスト、ドキュメント | worker | T2 | PHPUnit / verify が緑。3 プロバイダの新モデルが tools 付きで応答（スモーク）。#43 にコメントしクローズ | 未着手 |
+| T4 | S3-lite（100 クエリ × 1 試行 × 3 面）の回帰ゲートを Make ターゲットと README に追加 | worker | T2 | `make bench-esci-smoke` で 100 クエリ × 1 試行が回る。目安 $0.2・10 分。実測 1 回の結果が残る | **依頼中（T7 と同枠、`feature/bench-smoke`）** |
+| T5 | Issue #43 の恒久対応: 3 プロバイダの同梱 `ai_models.json` 更新、gpt-6 前方一致のデータ駆動化、`AiModelSyncService` の新フィールド検証、テスト、ドキュメント | worker | T2 | PHPUnit / verify が緑。3 プロバイダの新モデルが tools 付きで応答（スモーク）。#43 にコメントしクローズ | **依頼中（`feature/model-catalog`）** |
 | T6 | T3 の結果に基づく Track B の改善（最優先: 正規化＋語分割 AND→OR、関連性順位。次: chat プロンプト、ツール説明）をオフラインで確定 → S3-lite で A/B | worker | T3, T4, T7 | 改善前後の S3-lite の nDCG・0 件率を比較。効果と副作用（速度・トークン）を記録 | 未着手 |
-| T7 | 計測ハーネスの公平化: MCP ツール結果の 4,000 文字切り詰め撤廃/拡大、`max_tool_calls` 到達後の最終回答ターン 1 回許可、chat 面のツール引数記録 | worker | T2 | MCP の切り詰め率・`empty_output` が減る。既存 S3-lite での比較結果を記録 | 未着手 |
+| T7 | 計測ハーネスの公平化: MCP ツール結果の 4,000 文字切り詰め撤廃/拡大、`max_tool_calls` 到達後の最終回答ターン 1 回許可、chat 面のツール引数記録 | worker | T2 | MCP の切り詰め率・`empty_output` が減る。既存 S3-lite での比較結果を記録 | **依頼中（T4 と同枠、`feature/bench-smoke`）** |
 
 ## 2. 検収の観点（サブの結果を受けたら親が確認）
 
@@ -40,7 +40,7 @@
 
 1. T1（worker）と T3（scout）を並列で依頼。
 2. T1 を検収して取り込み、T2（push → PR → reviewer → マージ）を実施。
-3. マージ後に T4（worker）と T5（worker）を並列で依頼。
+3. マージ後に T4 + T7（同じファイルを触るので 1 worker、`feature/bench-smoke`）と T5（`feature/model-catalog`）を並列で依頼。
 4. T3 の結果が出たら T6 を起票して依頼（T5 と並列可、ファイル重複に注意）。
 
 ## 4. 費用の目安
@@ -59,4 +59,5 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T2 完了**。再レビュー（scout）で必須 5 件すべて解消・ブロッカーなしを確認。PR #44 を `main` にマージ（merge commit `c0b6dfe`）。`feature/taubench-harness` の内容もここで `main` に入った。並行して T4 + T7（worker、`feature/bench-smoke`）と T5（worker、`feature/model-catalog`）を依頼。
 - 2026-12-31: **T2 レビュー完了・指摘対応**（scout）。必須 5 件（Make の ESCI_* 変数未伝播、非 gpt-6 への `reasoning_effort` 送信、`ESCI_APP_ENV=prod` が効かない、MCP の許可外ツール実行、チャット面の条件と manifest の不一致）と推奨項目を worker が修正（`4f1386e` `465ef80` `19261e5`）。親が再検証: pytest 199 passed / 12 skipped、PHPUnit 881、verify OK、PHPMD exit 0、`make -n` に全引数、`docker compose config` で `ESCI_APP_ENV=prod`。
