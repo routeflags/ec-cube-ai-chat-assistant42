@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="502" viewBox="0 0 760 502" font-family="Helvetica, Arial, sans-serif">
+<rect width="760" height="502" rx="10" fill="#ffffff"/>
+<text x="32" y="28" font-size="17" font-weight="700" fill="#1f2328">Amazon ESCI — product search and ranking quality (nDCG)</text>
+<text x="32" y="47" font-size="11" fill="#57606a">openai/gpt-6-luna · ESCI Task 1 (product_locale=jp, small_version=1) · test 3,123 queries × 3 trials</text>
+<text x="32" y="61" font-size="11" fill="#57606a">Failures score 0 and stay in the denominator (full-query denominator) · higher is better (max 1.000)</text>
+<rect x="32" y="72" width="12" height="12" rx="2" fill="#10a37f"/>
+<text x="49" y="82" font-size="12" fill="#1f2328">LLM surface (gpt-6-luna)</text>
+<rect x="216" y="72" width="12" height="12" rx="2" fill="#8c959f"/>
+<text x="233" y="82" font-size="12" fill="#1f2328">baseline / no LLM</text>
+<text x="32" y="104" font-size="13" font-weight="700" fill="#1f2328">Track B — search the EC-CUBE catalogue (79,957 products)</text>
+<text x="716" y="104" font-size="10" fill="#8c959f" text-anchor="end">axis 0–0.40</text>
+<line x1="218.0" y1="114" x2="218.0" y2="204" stroke="#d0d7de" stroke-width="1"/>
+<text x="218.0" y="220" font-size="11" fill="#57606a" text-anchor="middle">0.00</text>
+<line x1="342.5" y1="114" x2="342.5" y2="204" stroke="#d0d7de" stroke-width="1"/>
+<text x="342.5" y="220" font-size="11" fill="#57606a" text-anchor="middle">0.10</text>
+<line x1="467.0" y1="114" x2="467.0" y2="204" stroke="#d0d7de" stroke-width="1"/>
+<text x="467.0" y="220" font-size="11" fill="#57606a" text-anchor="middle">0.20</text>
+<line x1="591.5" y1="114" x2="591.5" y2="204" stroke="#d0d7de" stroke-width="1"/>
+<text x="591.5" y="220" font-size="11" fill="#57606a" text-anchor="middle">0.30</text>
+<line x1="716.0" y1="114" x2="716.0" y2="204" stroke="#d0d7de" stroke-width="1"/>
+<text x="716.0" y="220" font-size="11" fill="#57606a" text-anchor="middle">0.40</text>
+<line x1="218" y1="114" x2="218" y2="204" stroke="#8c959f" stroke-width="1"/>
+<line x1="218" y1="204" x2="716" y2="204" stroke="#8c959f" stroke-width="1"/>
+<text x="210" y="133.0" font-size="11.5" fill="#1f2328" text-anchor="end">mcp+llm (LLM + MCP tools)</text>
+<rect x="218" y="120.0" width="399.4" height="18" rx="3" fill="#10a37f"/>
+<text x="625.4" y="133.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.3208</tspan><tspan font-size="10.5" fill="#57606a"> / 0.3098</tspan></text>
+<text x="210" y="163.0" font-size="11.5" fill="#1f2328" text-anchor="end">chat+llm (web chat API)</text>
+<rect x="218" y="150.0" width="257.2" height="18" rx="3" fill="#10a37f"/>
+<text x="483.2" y="163.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.2066</tspan><tspan font-size="10.5" fill="#57606a"> / 0.2002</tspan></text>
+<text x="210" y="193.0" font-size="11.5" fill="#1f2328" text-anchor="end">ec-cube-standard (no LLM)</text>
+<rect x="218" y="180.0" width="119.9" height="18" rx="3" fill="#8c959f"/>
+<text x="345.9" y="193.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.0963</tspan><tspan font-size="10.5" fill="#57606a"> / 0.0926</tspan></text>
+<text x="32" y="250" font-size="13" font-weight="700" fill="#1f2328">Track A — re-rank the ESCI candidate set (official Task 1 format)</text>
+<text x="716" y="250" font-size="10" fill="#8c959f" text-anchor="end">axis 0.70–0.95</text>
+<line x1="218.0" y1="260" x2="218.0" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="218.0" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.70</text>
+<line x1="317.6" y1="260" x2="317.6" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="317.6" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.75</text>
+<line x1="417.2" y1="260" x2="417.2" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="417.2" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.80</text>
+<line x1="516.8" y1="260" x2="516.8" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="516.8" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.85</text>
+<line x1="616.4" y1="260" x2="616.4" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="616.4" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.90</text>
+<line x1="716.0" y1="260" x2="716.0" y2="410" stroke="#d0d7de" stroke-width="1"/>
+<text x="716.0" y="426" font-size="11" fill="#57606a" text-anchor="middle">0.95</text>
+<line x1="218" y1="260" x2="218" y2="410" stroke="#8c959f" stroke-width="1"/>
+<line x1="218" y1="410" x2="716" y2="410" stroke="#8c959f" stroke-width="1"/>
+<text x="210" y="279.0" font-size="11.5" fill="#1f2328" text-anchor="end">llm-candidates · title-only</text>
+<rect x="218" y="266.0" width="388.2" height="18" rx="3" fill="#10a37f"/>
+<text x="614.2" y="279.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.8949</tspan><tspan font-size="10.5" fill="#57606a"> / 0.9053</tspan></text>
+<text x="210" y="309.0" font-size="11.5" fill="#1f2328" text-anchor="end">llm-candidates · title+full</text>
+<rect x="218" y="296.0" width="375.3" height="18" rx="3" fill="#10a37f"/>
+<text x="601.3" y="309.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.8884</tspan><tspan font-size="10.5" fill="#57606a"> / 0.8986</tspan></text>
+<text x="210" y="339.0" font-size="11.5" fill="#1f2328" text-anchor="end">bm25-title</text>
+<rect x="218" y="326.0" width="287.0" height="18" rx="3" fill="#8c959f"/>
+<text x="513.0" y="339.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.8441</tspan><tspan font-size="10.5" fill="#57606a"> / 0.8574</tspan></text>
+<text x="210" y="369.0" font-size="11.5" fill="#1f2328" text-anchor="end">bm25-full</text>
+<rect x="218" y="356.0" width="282.9" height="18" rx="3" fill="#8c959f"/>
+<text x="508.9" y="369.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.8420</tspan><tspan font-size="10.5" fill="#57606a"> / 0.8549</tspan></text>
+<text x="210" y="399.0" font-size="11.5" fill="#1f2328" text-anchor="end">random</text>
+<rect x="218" y="386.0" width="93.2" height="18" rx="3" fill="#8c959f"/>
+<text x="319.2" y="399.0" font-size="12"><tspan font-weight="700" fill="#1f2328">0.7468</tspan><tspan font-size="10.5" fill="#57606a"> / 0.7707</tspan></text>
+<text x="32" y="448" font-size="9.5" fill="#8c959f">Bar label = esci_repo_ndcg / esci_challenge_ndcg (ESCI repo weights and KDD Cup 2022 ESCI Challenge weights).</text>
+<text x="32" y="462" font-size="9.5" fill="#8c959f">Track A re-ranks ESCI candidates; Track B searches the live catalogue. Different tasks — not comparable across panels.</text>
+<text x="32" y="476" font-size="9.5" fill="#8c959f">seed=300 · reasoning_effort=none · max_completion_tokens=1600 · temperature not sent (gpt-6-luna rejects 0.0).</text>
+<text x="32" y="490" font-size="9.5" fill="#8c959f">Source: Documents/ESCI_BENCH_RESULTS.md §4 (S4) · bench/esci/README.md · Issue #42</text>
+</svg>
