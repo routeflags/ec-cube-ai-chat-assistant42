@@ -3,7 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- 同梱 `Resource/config/ai_models.json` を 3 プロバイダの現行世代に更新した（Issue #43）。OpenAI に GPT-6 系（`gpt-6-sol` / `gpt-6.1-terra` / `gpt-6-luna`）と GPT-5.4 系（`gpt-5.4` / `gpt-5.4-mini` / `gpt-5.4-nano`）、Anthropic に Claude 5.6 / 5.5 系（`claude-sonnet-5-6` / `claude-opus-5-6` / `claude-sonnet-5-5` / `claude-opus-5-5` / `claude-haiku-5-5`）、Google Gemini に Gemini 4 系（`gemini-4-carbon` / `gemini-4-neon` / `gemini-4-helium`）と Gemini 3.8 / 3.7 Flash を追加した。廃止された `gemini-4-argon` と `gpt-5` / `gpt-5-mini` / `gpt-5-nano`（404）、GPT-6 Astra 系と GPT-6.1 / 6.2 Sol（Chat Completions で tools と併用すると 400。Responses API が必要）は載せていない。`gpt-4o` 系・Claude 5・Gemini 3.6 など既存の現行モデルは残している
+- モデル定義（`ai_models.json`）に `max_tokens_param`（`max_tokens` / `max_completion_tokens`、既定は `max_tokens`）を追加した。出力トークン上限のパラメータ名をモデル名の前方一致で判定するのをやめ、データで指定する。`gpt-5` / `gpt-6` 系は `max_completion_tokens`、`gpt-4o` 系は `max_tokens` を送る（既存モデルの送信内容は従来と同じ）
+- `AiModelRegistry::getMaxTokensParam()` を追加し、`AiAgentFactory` 経由で `OpenAiAgent` に渡す。Registry 未注入時は同梱／PluginData の JSON を直接読むフォールバック（未設定は `max_tokens`）
+- `AiModelSyncService` の検証に `max_tokens_param`（許可値）と `reasoning_effort_with_tools`（型・長さ・許容値）を追加した
 - Amazon ESCI ベンチマーク（開発者向け）: EC-CUBE の商品検索・ランキングの品質を、Amazon ESCI の公式タスク（Task 1、`product_locale=jp`）で測る独立した評価一式を追加した。`bench/esci/` のランナー・採点・データ取得と Make ターゲット（`make bench-esci-data` / `bench-esci-up` / `bench-esci-seed` / `bench-esci-run` / `bench-esci-report`）、計画・結果の資料（`Documents/ESCI_BENCH_PLAN.md`、`Documents/ESCI_BENCH_RESULTS.md`、`Documents/BENCH_NEXT_PLAN.md`）、README（英・日）のベンチマーク節と比較グラフ（`Resource/images/bench-esci.svg`、`bench/esci/scripts/render_bench_esci_svg.py`）を追加した。店舗向けの機能ではなく、開発・検証用の計測（Issue #42）
+
+### Changed
+- `AnthropicAgent` の既定モデルを `claude-sonnet-4-20250514` から `claude-sonnet-5-6` に更新した（実際の利用では `AiAgentFactory` が設定のモデルを渡すため既定値は使われない）。`anthropic-version` は `2023-06-01` 固定の方針を定数にした（新機能を使うときだけ上げ、実 API で確認する）。`temperature` は引き続き送らない
+- 管理画面マニュアル（`Documents/ADMIN_MANUAL.md`）に「対応モデルとモデル定義（`ai_models.json`）」を追加し、同梱モデル一覧、モデル定義のフィールド（`max_tokens_param` / `reasoning_effort_with_tools` を含む）、カスタムモデル定義の書き方、同期失敗時（同期先が JSON を返さず HTML を返していた件）のフォールバックの注意を記載した
 
 ### Fixed
 - OpenAI の gpt-6 系モデルをチャットで使えるようにした。`max_tokens` ではなく `max_completion_tokens` を送り、tools 併用時は `ai_models.json` のモデル定義に追加した `reasoning_effort_with_tools`（例: `"none"`）を `reasoning_effort` として送る。`AiAgentFactory` が `AiModelRegistry` を `OpenAiAgent` へ渡し、`PluginData` のモデル定義を優先して読む（#42）

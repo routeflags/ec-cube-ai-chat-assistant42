@@ -58,6 +58,14 @@ class OpenAiAgent implements AiAgentInterface
     private bool $reasoningWithToolsResolved = false;
     /** @var string|null tools 併用時に必須の reasoning_effort（例: "none"） */
     private ?string $cachedReasoningEffortWithTools = null;
+    /**
+     * @var string 出力トークン上限のパラメータ名のキャッシュ
+     *
+     * @SuppressWarnings(PHPMD.LongVariable)
+     */
+    private string $cachedMaxTokensParam = AiModelRegistry::DEFAULT_MAX_TOKENS_PARAM;
+    /** @var bool max_tokens_param のキャッシュ済みフラグ */
+    private bool $maxTokensParamResolved = false;
     private ?LoggerInterface $logger;
 
     public function __construct(
@@ -102,6 +110,8 @@ class OpenAiAgent implements AiAgentInterface
         $this->cachedSupportsReasoningWithTools = null;
         $this->reasoningWithToolsResolved = false;
         $this->cachedReasoningEffortWithTools = null;
+        $this->cachedMaxTokensParam = AiModelRegistry::DEFAULT_MAX_TOKENS_PARAM;
+        $this->maxTokensParamResolved = false;
     }
 
     /**
@@ -323,6 +333,8 @@ class OpenAiAgent implements AiAgentInterface
      *
      * Capability Matrix を参照し、ツール併用時に reasoning が非対応のモデルでは
      * reasoning_effort / reasoningEffort を付与しない（400 エラー回避）。
+     * 出力トークン上限のパラメータ名（`max_tokens` / `max_completion_tokens`）は
+     * モデル定義（ai_models.json）の `max_tokens_param` を参照し、未設定は `max_tokens`。
      * モデル定義（ai_models.json）の `reasoning_effort_with_tools` がある場合は、
      * その値を `reasoning_effort` として上書きする（例: gpt-6 系の "none"）。
      *
@@ -338,13 +350,10 @@ class OpenAiAgent implements AiAgentInterface
             'messages' => $messages,
         ];
 
-        // gpt-5 / gpt-6 / o1 / o3 系は max_tokens ではなく max_completion_tokens を使用
-        // （API の破壊的変更。gpt-6 は max_tokens を 400 で拒否する）
-        $payload['max_tokens'] = $this->maxTokens;
-        if ($this->usesMaxCompletionTokens()) {
-            $payload['max_completion_tokens'] = $this->maxTokens;
-            unset($payload['max_tokens']);
-        }
+        // 出力トークン上限のパラメータ名はモデルごとに異なる（OpenAI の破壊的変更。
+        // gpt-5 / gpt-6 系は max_tokens を 400 で拒否するため max_completion_tokens を使う）。
+        // 名前列挙ではなく ai_models.json の max_tokens_param で指定する（未設定は max_tokens）。
+        $payload[$this->resolveMaxTokensParam()] = $this->maxTokens;
 
         // reasoning effort が設定されていれば付与（後段の capability チェックで必要に応じて除去）
         if ($this->reasoningEffort !== null && $this->reasoningEffort !== '') {
@@ -374,17 +383,45 @@ class OpenAiAgent implements AiAgentInterface
     }
 
     /**
-     * max_tokens ではなく max_completion_tokens を使うモデルか。
+     * 出力トークン上限のパラメータ名を返す。
+     *
+     * ai_models.json の `max_tokens_param` を参照する。
+     * Registry が注入されていればそれを優先し、未注入なら JSON を直接探す。
+     * 未設定・未知モデルは `max_tokens`（従来の既定）。
      */
-    private function usesMaxCompletionTokens(): bool
+    private function resolveMaxTokensParam(): string
     {
-        foreach (['gpt-5', 'gpt-6', 'o1', 'o3'] as $prefix) {
-            if (str_starts_with($this->model, $prefix)) {
-                return true;
-            }
+        if ($this->maxTokensParamResolved) {
+            return $this->cachedMaxTokensParam;
         }
 
-        return false;
+        $value = $this->modelRegistry !== null
+            ? $this->modelRegistry->getMaxTokensParam('openai', $this->model)
+            : $this->resolveMaxTokensParamFromJson();
+
+        $this->cachedMaxTokensParam = $value;
+        $this->maxTokensParamResolved = true;
+
+        return $value;
+    }
+
+    /**
+     * ai_models.json の `max_tokens_param` を解決するフォールバック。
+     *
+     * ファイルが見つからない、モデルが未定義、値が許可外の場合は `max_tokens`。
+     */
+    private function resolveMaxTokensParamFromJson(): string
+    {
+        $model = $this->findModelDefinitionFromJson();
+        $value = $model['max_tokens_param'] ?? null;
+        if (
+            is_string($value)
+            && in_array($value, AiModelRegistry::ALLOWED_MAX_TOKENS_PARAMS, true)
+        ) {
+            return $value;
+        }
+
+        return AiModelRegistry::DEFAULT_MAX_TOKENS_PARAM;
     }
 
     /**

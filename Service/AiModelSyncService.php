@@ -23,7 +23,8 @@ use LogicException;
  * - 取得元: https://routeflags.com/dist/ec_chat/ai_models.json (REMOTE_URL)
  * - 保存先: app/PluginData/AiChatAssistant42/ai_models.json (永続領域)
  * - 同期間隔: TTL 86400秒、排他や原子書き込みは基底に集約
- * - 検証: providers/cost_tier/boolean/文字数上限/重複id を厳格に検証
+ * - 検証: providers/cost_tier/boolean/max_tokens_param/reasoning_effort_with_tools/
+ *   文字数上限/重複id を厳格に検証
  * - 永続化: 全文置換 + 1世代バックアップ
  *
  * @SuppressWarnings(PHPMD.ExcessiveClassComplexity)
@@ -37,6 +38,12 @@ class AiModelSyncService extends AbstractPluginDataSyncService
 
     private const ALLOWED_PROVIDERS = ['openai', 'anthropic', 'gemini'];
     private const ALLOWED_COST_TIERS = ['low', 'medium', 'high'];
+    /**
+     * tools 併用時に送る reasoning_effort の許容値。
+     *
+     * OpenAI Chat Completions が受け付ける値に合わせる。
+     */
+    private const ALLOWED_REASONING_EFFORTS_WITH_TOOLS = ['none', 'minimal', 'low', 'medium', 'high'];
     private const MAX_MODELS_PER_PROVIDER = 20;
     private const MAX_ID_LENGTH = 128;
 
@@ -107,6 +114,8 @@ class AiModelSyncService extends AbstractPluginDataSyncService
      * - 各 provider は models 配列を持ち、上限 20件
      * - 各 model は id 必須 (非空・128文字以内・重複不可)
      * - cost_tier はホワイトリスト、supports_tools 等は boolean、文字列は 2000文字以内
+     * - max_tokens_param は "max_tokens" / "max_completion_tokens" のみ
+     * - reasoning_effort_with_tools は文字列かつ許容値（none/low/medium/high 等）のみ
      *
      * @return array<string,mixed>|null 不正なら null + warning
      */
@@ -274,6 +283,14 @@ class AiModelSyncService extends AbstractPluginDataSyncService
             return false;
         }
 
+        if (!$this->validateMaxTokensParam($providerKey, $model)) {
+            return false;
+        }
+
+        if (!$this->validateReasoningEffortWithTools($providerKey, $model)) {
+            return false;
+        }
+
         if (!$this->validateModelStringField($providerKey, $model, 'name')) {
             return false;
         }
@@ -321,6 +338,63 @@ class AiModelSyncService extends AbstractPluginDataSyncService
             $this->logger->warning(
                 $this->getSyncFailureLogMessage(),
                 ['error' => "Invalid {$field} for {$providerKey}/{$model['id']}"]
+            );
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * max_tokens_param（出力トークン上限のパラメータ名）を検証する。
+     *
+     * 許可値以外や型不正は同期全体を失敗させる（誤ったパラメータ名を送ると 400 になるため）。
+     *
+     * @param array<string,mixed> $model
+     */
+    private function validateMaxTokensParam(string $providerKey, array $model): bool
+    {
+        if (!isset($model['max_tokens_param'])) {
+            return true;
+        }
+
+        $value = $model['max_tokens_param'];
+        if (
+            !is_string($value)
+            || !in_array($value, AiModelRegistry::ALLOWED_MAX_TOKENS_PARAMS, true)
+        ) {
+            $this->logger->warning(
+                $this->getSyncFailureLogMessage(),
+                ['error' => "Invalid max_tokens_param for {$providerKey}/{$model['id']}"]
+            );
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * reasoning_effort_with_tools（tools 併用時に送る reasoning_effort）を検証する。
+     *
+     * @param array<string,mixed> $model
+     */
+    private function validateReasoningEffortWithTools(string $providerKey, array $model): bool
+    {
+        if (!isset($model['reasoning_effort_with_tools'])) {
+            return true;
+        }
+
+        $value = $model['reasoning_effort_with_tools'];
+        if (
+            !is_string($value)
+            || mb_strlen($value) > self::MAX_STRING_LENGTH
+            || !in_array($value, self::ALLOWED_REASONING_EFFORTS_WITH_TOOLS, true)
+        ) {
+            $this->logger->warning(
+                $this->getSyncFailureLogMessage(),
+                ['error' => "Invalid reasoning_effort_with_tools for {$providerKey}/{$model['id']}"]
             );
 
             return false;

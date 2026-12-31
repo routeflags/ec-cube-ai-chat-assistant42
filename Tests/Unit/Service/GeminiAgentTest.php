@@ -559,4 +559,72 @@ class GeminiAgentTest extends TestCase
         self::assertCount(2, $modelParts);
         self::assertSame('sig-text-1', $modelParts[0]['thoughtSignature']);
     }
+
+    // ================================================================
+    //  7. 新世代モデル（Gemini 4 系 / 3.8 flash）のペイロード
+    // ================================================================
+
+    public function testChatWithGemini4NeonSendsExistingPayloadShape(): void
+    {
+        $firstResponse = $this->makeGeminiResponse(
+            [['functionCall' => ['name' => 'search_products', 'args' => ['keyword' => 'x']]]],
+            'FUNCTION_CALL'
+        );
+        $secondResponse = $this->makeGeminiResponse([['text' => 'done']], 'STOP');
+
+        $mock = new MockHandler([$firstResponse, $secondResponse]);
+        $history = [];
+        $handlerStack = HandlerStack::create($mock);
+        $handlerStack->push(Middleware::history($history));
+        $client = new Client(['handler' => $handlerStack]);
+
+        $agent = new GeminiAgent('k', 'gemini-4-neon', 2048);
+        $prop = new \ReflectionProperty($agent, 'httpClient');
+        $prop->setAccessible(true);
+        $prop->setValue($agent, $client);
+
+        $tools = [[
+            'name' => 'search_products',
+            'description' => '検索',
+            'inputSchema' => ['type' => 'object', 'properties' => ['keyword' => ['type' => 'string']]],
+        ]];
+
+        $agent->chat('hi', $tools, static fn (string $n, array $a): array => [['id' => 1]]);
+
+        $request = $history[0]['request'];
+        self::assertStringEndsWith('/models/gemini-4-neon:generateContent', (string) $request->getUri());
+        self::assertSame('k', $request->getHeaderLine('x-goog-api-key'));
+
+        $payload = json_decode((string) $request->getBody(), true);
+        self::assertSame(2048, $payload['generationConfig']['maxOutputTokens']);
+        self::assertArrayHasKey('systemInstruction', $payload);
+        self::assertArrayHasKey('functionDeclarations', $payload['tools']);
+        self::assertArrayNotHasKey('temperature', $payload['generationConfig']);
+        self::assertArrayNotHasKey('max_tokens', $payload);
+    }
+
+    public function testChatWithGemini38FlashSendsExistingPayloadShape(): void
+    {
+        $response = $this->makeGeminiResponse([['text' => 'ok']], 'STOP');
+
+        $mock = new MockHandler([$response]);
+        $history = [];
+        $handlerStack = HandlerStack::create($mock);
+        $handlerStack->push(Middleware::history($history));
+        $client = new Client(['handler' => $handlerStack]);
+
+        $agent = new GeminiAgent('k', 'gemini-3.8-flash', 4096);
+        $prop = new \ReflectionProperty($agent, 'httpClient');
+        $prop->setAccessible(true);
+        $prop->setValue($agent, $client);
+
+        $result = $agent->chat('hi', [], static fn (string $n, array $a): array => []);
+
+        self::assertSame('ok', $result['reply']);
+        $request = $history[0]['request'];
+        self::assertStringEndsWith('/models/gemini-3.8-flash:generateContent', (string) $request->getUri());
+        $payload = json_decode((string) $request->getBody(), true);
+        self::assertSame(4096, $payload['generationConfig']['maxOutputTokens']);
+        self::assertArrayNotHasKey('tools', $payload);
+    }
 }

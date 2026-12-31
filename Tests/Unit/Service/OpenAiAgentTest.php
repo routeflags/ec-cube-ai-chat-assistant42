@@ -94,12 +94,12 @@ class OpenAiAgentTest extends TestCase
     public function testGpt56WithToolsStripsReasoningEffort(): void
     {
         $registry = new AiModelRegistry($this->configPath);
-        $agent = new OpenAiAgent('test-key', 'gpt-5', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
+        $agent = new OpenAiAgent('test-key', 'gpt-5.4', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
 
         $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
 
-        self::assertArrayNotHasKey('reasoning_effort', $payload, 'gpt-5 + tools では reasoning_effort が除去されるべき');
-        self::assertArrayNotHasKey('reasoningEffort', $payload, 'gpt-5 + tools では reasoningEffort が除去されるべき');
+        self::assertArrayNotHasKey('reasoning_effort', $payload, 'gpt-5.4 + tools では reasoning_effort が除去されるべき');
+        self::assertArrayNotHasKey('reasoningEffort', $payload, 'gpt-5.4 + tools では reasoningEffort が除去されるべき');
         self::assertArrayHasKey('tools', $payload);
         self::assertArrayHasKey('max_completion_tokens', $payload);
         self::assertArrayNotHasKey('max_tokens', $payload);
@@ -108,7 +108,7 @@ class OpenAiAgentTest extends TestCase
     public function testGpt56TerraWithToolsStripsReasoningEffort(): void
     {
         $registry = new AiModelRegistry($this->configPath);
-        $agent = new OpenAiAgent('test-key', 'gpt-5-mini', 4096, '', 'https://api.openai.com/v1', 'high', $registry);
+        $agent = new OpenAiAgent('test-key', 'gpt-5.4-mini', 4096, '', 'https://api.openai.com/v1', 'high', $registry);
 
         $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
 
@@ -119,7 +119,7 @@ class OpenAiAgentTest extends TestCase
     public function testGpt56LunaWithToolsStripsReasoningEffort(): void
     {
         $registry = new AiModelRegistry($this->configPath);
-        $agent = new OpenAiAgent('test-key', 'gpt-5-nano', 4096, '', 'https://api.openai.com/v1', 'low', $registry);
+        $agent = new OpenAiAgent('test-key', 'gpt-5.4-nano', 4096, '', 'https://api.openai.com/v1', 'low', $registry);
 
         $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
 
@@ -134,11 +134,11 @@ class OpenAiAgentTest extends TestCase
     public function testGpt56WithoutToolsKeepsReasoningEffort(): void
     {
         $registry = new AiModelRegistry($this->configPath);
-        $agent = new OpenAiAgent('test-key', 'gpt-5', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
+        $agent = new OpenAiAgent('test-key', 'gpt-5.4', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
 
         $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), []);
 
-        self::assertArrayHasKey('reasoning_effort', $payload, 'gpt-5 tools なしでは reasoning は維持されるべき');
+        self::assertArrayHasKey('reasoning_effort', $payload, 'gpt-5.4 tools なしでは reasoning は維持されるべき');
         self::assertSame('medium', $payload['reasoning_effort']);
         self::assertArrayNotHasKey('tools', $payload);
     }
@@ -193,7 +193,7 @@ class OpenAiAgentTest extends TestCase
     public function testFallbackWithoutRegistryStripsReasoningForGpt56WithTools(): void
     {
         // Registry を渡さずフォールバック経路をテスト
-        $agent = new OpenAiAgent('test-key', 'gpt-5', 4096, '', 'https://api.openai.com/v1', 'medium', null);
+        $agent = new OpenAiAgent('test-key', 'gpt-5.4', 4096, '', 'https://api.openai.com/v1', 'medium', null);
 
         $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
 
@@ -242,9 +242,9 @@ class OpenAiAgentTest extends TestCase
     {
         $registry = new AiModelRegistry($this->configPath);
 
-        $agent56 = new OpenAiAgent('test-key', 'gpt-5', 2048, '', 'https://api.openai.com/v1', null, $registry);
-        $payload56 = $this->invokeBuildPayload($agent56, $this->createDummyMessages(), []);
-        self::assertSame(2048, $payload56['max_completion_tokens']);
+        $agent54 = new OpenAiAgent('test-key', 'gpt-5.4', 2048, '', 'https://api.openai.com/v1', null, $registry);
+        $payload54 = $this->invokeBuildPayload($agent54, $this->createDummyMessages(), []);
+        self::assertSame(2048, $payload54['max_completion_tokens']);
 
         $agent4o = new OpenAiAgent('test-key', 'gpt-4o', 2048, '', 'https://api.openai.com/v1', null, $registry);
         $payload4o = $this->invokeBuildPayload($agent4o, $this->createDummyMessages(), []);
@@ -272,14 +272,14 @@ class OpenAiAgentTest extends TestCase
         }
 
         // 必須モデルが存在し、capability が正しく設定されている
-        self::assertArrayHasKey('gpt-5', $byId);
-        self::assertFalse($byId['gpt-5']['supports_reasoning_with_tools'], 'gpt-5 は false であるべき');
+        self::assertArrayHasKey('gpt-5.4', $byId);
+        self::assertFalse($byId['gpt-5.4']['supports_reasoning_with_tools'], 'gpt-5.4 は false であるべき');
 
-        self::assertArrayHasKey('gpt-5-mini', $byId);
-        self::assertFalse($byId['gpt-5-mini']['supports_reasoning_with_tools']);
+        self::assertArrayHasKey('gpt-5.4-mini', $byId);
+        self::assertFalse($byId['gpt-5.4-mini']['supports_reasoning_with_tools']);
 
-        self::assertArrayHasKey('gpt-5-nano', $byId);
-        self::assertFalse($byId['gpt-5-nano']['supports_reasoning_with_tools']);
+        self::assertArrayHasKey('gpt-5.4-nano', $byId);
+        self::assertFalse($byId['gpt-5.4-nano']['supports_reasoning_with_tools']);
 
         self::assertArrayHasKey('gpt-4o', $byId);
         self::assertTrue($byId['gpt-4o']['supports_reasoning_with_tools'], 'gpt-4o は true であるべき');
@@ -304,9 +304,9 @@ class OpenAiAgentTest extends TestCase
     {
         $registry = new AiModelRegistry($this->configPath);
 
-        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5'));
-        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5-mini'));
-        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5-nano'));
+        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5.4'));
+        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5.4-mini'));
+        self::assertFalse($registry->supportsReasoningWithTools('openai', 'gpt-5.4-nano'));
         self::assertTrue($registry->supportsReasoningWithTools('openai', 'gpt-4o'));
         self::assertTrue($registry->supportsReasoningWithTools('openai', 'gpt-4o-mini'));
         // 未知モデルは true（デグレ防止）
@@ -358,19 +358,30 @@ class OpenAiAgentTest extends TestCase
         return [new AiModelRegistry($tmp), $tmp];
     }
 
+    /**
+     * gpt-6-luna のモデル定義（同梱一覧と同じフィールド構成）。
+     *
+     * @return array<string, mixed>
+     */
+    private function gpt6LunaDefinition(): array
+    {
+        return [
+            'id' => 'gpt-6-luna',
+            'name' => 'GPT-6 Luna',
+            'description' => 'gpt-6 test model',
+            'supports_tools' => true,
+            'supports_reasoning_with_tools' => false,
+            'reasoning_effort_with_tools' => 'none',
+            'max_tokens_param' => 'max_completion_tokens',
+            'cost_tier' => 'low',
+            'is_default' => false,
+        ];
+    }
+
     public function testGpt6LunaUsesMaxCompletionTokensAndReasoningNoneWithTools(): void
     {
         [$registry, $tmp] = $this->createRegistryFromModels([
-            [
-                'id' => 'gpt-6-luna',
-                'name' => 'GPT-6 Luna',
-                'description' => 'gpt-6 test model',
-                'supports_tools' => true,
-                'supports_reasoning_with_tools' => false,
-                'reasoning_effort_with_tools' => 'none',
-                'cost_tier' => 'low',
-                'is_default' => false,
-            ],
+            $this->gpt6LunaDefinition(),
         ]);
 
         try {
@@ -390,16 +401,7 @@ class OpenAiAgentTest extends TestCase
     public function testGpt6LunaWithoutToolsDoesNotAddReasoningEffort(): void
     {
         [$registry, $tmp] = $this->createRegistryFromModels([
-            [
-                'id' => 'gpt-6-luna',
-                'name' => 'GPT-6 Luna',
-                'description' => 'gpt-6 test model',
-                'supports_tools' => true,
-                'supports_reasoning_with_tools' => false,
-                'reasoning_effort_with_tools' => 'none',
-                'cost_tier' => 'low',
-                'is_default' => false,
-            ],
+            $this->gpt6LunaDefinition(),
         ]);
 
         try {
@@ -417,18 +419,19 @@ class OpenAiAgentTest extends TestCase
     {
         [$registry, $tmp] = $this->createRegistryFromModels([
             [
-                'id' => 'gpt-5',
-                'name' => 'GPT-5',
-                'description' => 'gpt-5 test model',
+                'id' => 'gpt-5-legacy',
+                'name' => 'GPT-5 legacy',
+                'description' => 'gpt-5-legacy test model',
                 'supports_tools' => true,
                 'supports_reasoning_with_tools' => false,
+                'max_tokens_param' => 'max_completion_tokens',
                 'cost_tier' => 'high',
                 'is_default' => false,
             ],
         ]);
 
         try {
-            $agent = new OpenAiAgent('test-key', 'gpt-5', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
+            $agent = new OpenAiAgent('test-key', 'gpt-5-legacy', 4096, '', 'https://api.openai.com/v1', 'medium', $registry);
             $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
 
             self::assertArrayNotHasKey('reasoning_effort', $payload);
@@ -441,16 +444,7 @@ class OpenAiAgentTest extends TestCase
     public function testRegistryGetReasoningEffortWithTools(): void
     {
         [$registry, $tmp] = $this->createRegistryFromModels([
-            [
-                'id' => 'gpt-6-luna',
-                'name' => 'GPT-6 Luna',
-                'description' => 'gpt-6 test model',
-                'supports_tools' => true,
-                'supports_reasoning_with_tools' => false,
-                'reasoning_effort_with_tools' => 'none',
-                'cost_tier' => 'low',
-                'is_default' => false,
-            ],
+            $this->gpt6LunaDefinition(),
             [
                 'id' => 'gpt-4o',
                 'name' => 'GPT-4o',
@@ -475,16 +469,7 @@ class OpenAiAgentTest extends TestCase
     public function testFactoryPassesRegistryToOpenAiAgent(): void
     {
         [$registry, $tmp] = $this->createRegistryFromModels([
-            [
-                'id' => 'gpt-6-luna',
-                'name' => 'GPT-6 Luna',
-                'description' => 'gpt-6 test model',
-                'supports_tools' => true,
-                'supports_reasoning_with_tools' => false,
-                'reasoning_effort_with_tools' => 'none',
-                'cost_tier' => 'low',
-                'is_default' => false,
-            ],
+            $this->gpt6LunaDefinition(),
         ]);
 
         try {
@@ -528,6 +513,136 @@ class OpenAiAgentTest extends TestCase
             $registry = new AiModelRegistry($tmp);
             // キー欠損は true（後方互換）であるべき
             self::assertTrue($registry->supportsReasoningWithTools('openai', 'gpt-test'));
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    // ================================================================
+    //  max_tokens_param のデータ駆動化（前方一致列挙の廃止）
+    // ================================================================
+
+    public function testMaxTokensParamIsNotDerivedFromModelNamePrefix(): void
+    {
+        // 旧実装の前方一致リスト（gpt-5 / gpt-6 / o1 / o3）に含まれる名前でも、
+        // データが max_tokens なら max_tokens を送る（名前列挙をやめたことの根拠）。
+        [$registry, $tmp] = $this->createRegistryFromModels([
+            [
+                'id' => 'gpt-5',
+                'name' => 'GPT-5',
+                'description' => 'max_tokens_param 未設定',
+                'supports_tools' => true,
+                'supports_reasoning_with_tools' => false,
+                'cost_tier' => 'high',
+                'is_default' => false,
+            ],
+        ]);
+
+        try {
+            $agent = new OpenAiAgent('test-key', 'gpt-5', 2048, '', 'https://api.openai.com/v1', null, $registry);
+            $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), []);
+
+            self::assertSame(2048, $payload['max_tokens']);
+            self::assertArrayNotHasKey('max_completion_tokens', $payload);
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testMaxTokensParamFollowsDataForNewModelName(): void
+    {
+        // 前方一致リストに無い名前でも、max_tokens_param が max_completion_tokens なら切り替わる。
+        [$registry, $tmp] = $this->createRegistryFromModels([
+            [
+                'id' => 'next-gen-model',
+                'name' => 'Next Gen',
+                'description' => '将来の名前のモデル',
+                'supports_tools' => true,
+                'supports_reasoning_with_tools' => false,
+                'reasoning_effort_with_tools' => 'none',
+                'max_tokens_param' => 'max_completion_tokens',
+                'cost_tier' => 'low',
+                'is_default' => false,
+            ],
+        ]);
+
+        try {
+            $agent = new OpenAiAgent('test-key', 'next-gen-model', 512, '', 'https://api.openai.com/v1', null, $registry);
+            $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
+
+            self::assertSame(512, $payload['max_completion_tokens']);
+            self::assertArrayNotHasKey('max_tokens', $payload);
+            self::assertSame('none', $payload['reasoning_effort'] ?? null);
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testBundledCatalogGpt6LunaSendsMaxCompletionTokensAndReasoningNone(): void
+    {
+        $registry = new AiModelRegistry($this->configPath);
+        $agent = new OpenAiAgent('test-key', 'gpt-6-luna', 400, '', 'https://api.openai.com/v1', null, $registry);
+
+        $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
+
+        self::assertSame(400, $payload['max_completion_tokens']);
+        self::assertArrayNotHasKey('max_tokens', $payload);
+        self::assertSame('none', $payload['reasoning_effort'] ?? null);
+        self::assertArrayHasKey('tools', $payload);
+    }
+
+    public function testFallbackWithoutRegistryUsesBundledJsonForGpt6Luna(): void
+    {
+        // Registry 未注入でも同梱 JSON の max_tokens_param / reasoning_effort_with_tools を読む
+        $agent = new OpenAiAgent('test-key', 'gpt-6-luna', 400, '', 'https://api.openai.com/v1', null, null);
+
+        $payload = $this->invokeBuildPayload($agent, $this->createDummyMessages(), $this->createDummyTools());
+
+        self::assertSame(400, $payload['max_completion_tokens']);
+        self::assertArrayNotHasKey('max_tokens', $payload);
+        self::assertSame('none', $payload['reasoning_effort'] ?? null);
+    }
+
+    public function testBundledCatalogMaxTokensParamMatchesExistingBehavior(): void
+    {
+        $registry = new AiModelRegistry($this->configPath);
+
+        // 既存モデルの送信パラメータは従来どおり（gpt-5 系は max_completion_tokens、gpt-4o 系は max_tokens）
+        foreach (['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-6-sol', 'gpt-6.1-terra', 'gpt-6-luna'] as $modelId) {
+            self::assertSame('max_completion_tokens', $registry->getMaxTokensParam('openai', $modelId), $modelId);
+        }
+        foreach (['gpt-4o', 'gpt-4o-mini'] as $modelId) {
+            self::assertSame('max_tokens', $registry->getMaxTokensParam('openai', $modelId), $modelId);
+        }
+    }
+
+    public function testRegistryGetMaxTokensParamFallsBackToDefault(): void
+    {
+        [$registry, $tmp] = $this->createRegistryFromModels([
+            [
+                'id' => 'no-param',
+                'name' => 'No param',
+                'description' => 'max_tokens_param なし',
+                'supports_tools' => true,
+                'cost_tier' => 'low',
+                'is_default' => false,
+            ],
+            [
+                'id' => 'invalid-param',
+                'name' => 'Invalid param',
+                'description' => 'max_tokens_param が許可外',
+                'supports_tools' => true,
+                'max_tokens_param' => 'token_limit',
+                'cost_tier' => 'low',
+                'is_default' => false,
+            ],
+        ]);
+
+        try {
+            self::assertSame('max_tokens', $registry->getMaxTokensParam('openai', 'no-param'));
+            self::assertSame('max_tokens', $registry->getMaxTokensParam('openai', 'invalid-param'));
+            self::assertSame('max_tokens', $registry->getMaxTokensParam('openai', 'unknown-model'));
+            self::assertSame('max_tokens', $registry->getMaxTokensParam('anthropic', 'gpt-6-luna'));
         } finally {
             @unlink($tmp);
         }

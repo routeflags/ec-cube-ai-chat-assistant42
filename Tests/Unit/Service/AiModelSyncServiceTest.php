@@ -320,6 +320,118 @@ class AiModelSyncServiceTest extends TestCase
     }
 
     // ================================================================
+    //  同梱一覧が検証を通ること
+    // ================================================================
+
+    public function testBundledConfigPassesValidation(): void
+    {
+        $payload = $this->validPayload();
+        $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
+        $response = new Response(200, ['Content-Type' => 'application/json'], $body);
+
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $logger = new TestLogger();
+        $service = $this->createService($httpClient, $logger);
+
+        $result = $service->trySyncIfStale();
+
+        $this->assertTrue($result, '同梱 ai_models.json は検証を通るべき');
+        $this->assertFalse($logger->hasWarningRecords(), '同梱一覧で警告が出てはいけない');
+        $saved = json_decode(file_get_contents($this->dataPath()), true);
+        $this->assertIsArray($saved);
+        $this->assertCount(3, $saved['providers']);
+    }
+
+    // ================================================================
+    //  新フィールド（max_tokens_param / reasoning_effort_with_tools）の検証
+    // ================================================================
+
+    public function testSyncAcceptsValidMaxTokensParamAndReasoningEffortWithTools(): void
+    {
+        $payload = $this->validPayload();
+        $payload['providers']['openai']['models'][0]['max_tokens_param'] = 'max_completion_tokens';
+        $payload['providers']['openai']['models'][0]['reasoning_effort_with_tools'] = 'none';
+        $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
+        $response = new Response(200, ['Content-Type' => 'application/json'], $body);
+
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $logger = new TestLogger();
+        $service = $this->createService($httpClient, $logger);
+
+        $this->assertTrue($service->trySyncIfStale());
+    }
+
+    /**
+     * @return array<string, array{0: mixed}>
+     */
+    public function invalidMaxTokensParamProvider(): array
+    {
+        return [
+            'unknown value' => ['token_limit'],
+            'empty string' => [''],
+            'not string' => [123],
+            'bool' => [true],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidMaxTokensParamProvider
+     */
+    public function testSyncReturnsFalseOnInvalidMaxTokensParam(mixed $value): void
+    {
+        $payload = $this->validPayload();
+        $payload['providers']['openai']['models'][0]['max_tokens_param'] = $value;
+        $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
+        $response = new Response(200, ['Content-Type' => 'application/json'], $body);
+
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $logger = new TestLogger();
+        $service = $this->createService($httpClient, $logger);
+
+        $this->assertFalse($service->trySyncIfStale());
+        $this->assertTrue($logger->hasWarningThatContains('AI model sync failed'));
+    }
+
+    /**
+     * @return array<string, array{0: mixed}>
+     */
+    public function invalidReasoningEffortWithToolsProvider(): array
+    {
+        return [
+            'unknown value' => ['ultra'],
+            'empty string' => [''],
+            'not string' => [1],
+            'too long' => [str_repeat('n', 2001)],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidReasoningEffortWithToolsProvider
+     */
+    public function testSyncReturnsFalseOnInvalidReasoningEffortWithTools(mixed $value): void
+    {
+        $payload = $this->validPayload();
+        $payload['providers']['openai']['models'][0]['reasoning_effort_with_tools'] = $value;
+        $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
+        $response = new Response(200, ['Content-Type' => 'application/json'], $body);
+
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $logger = new TestLogger();
+        $service = $this->createService($httpClient, $logger);
+
+        $this->assertFalse($service->trySyncIfStale());
+        $this->assertTrue($logger->hasWarningThatContains('AI model sync failed'));
+    }
+
+    // ================================================================
     //  重複id→false
     // ================================================================
 
