@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""WIP: ESCI Track B（EC-CUBE 商品検索）のオフライン評価（検索のみ・LLM なし）。
+"""ESCI Track B（EC-CUBE 商品検索）のオフライン評価（検索のみ・LLM なし）。
 
-現時点でできていること（100 クエリで動作確認済み）:
-- `ESCI_DATA_DIR` の raw / cache から test split（jp, small_version=1）を読む。
-  `cache/products_jp.parquet` が無い場合は書き込まずにエラー終了する。
+`ESCI_DATA_DIR` の raw / cache から test split（jp, small_version=1）を読み、
+`cache/products_jp.parquet` が無い場合は書き込まずにエラー終了する。
+
 - カタログは S4 と同じ規則（79,957 件、`name=title[:255]`、`search_word=""`、
   `product_code=ESCI-JP-<product_id>`）で復元する。
 - EC-CUBE 標準検索（クエリ全体 LIKE、任意順 = product_id 降順、top_k）、
   NFKC＋小文字化の全体 LIKE、空白／スクリプト境界のトークン分割（AND→OR）、
-  BM25（baselines.tokenize 相当）／軽量スコア（完全一致優先＋一致トークン数）
-  を比較する。
+  BM25（`baselines.tokenize` 相当の全体統計／候補内統計）／軽量スコア
+  （完全一致優先＋一致トークン数）、2 段階（候補上限 200/500/1000 → BM25）、
+  カナ→ひらがな畳み込み、カタログ LOWER のみ等の variant を比較する。
 - 採点は `scoring.score_query(..., candidate_ids=catalog_ids)`（全カタログ、0 件は 0 点、
   全クエリ分母）を使う。
+- `--s4-check` で S4 実測の `ec-cube-standard` レコードと突き合わせる（純粋な
+  product_id 降順と、S4 の二段階シード順の両方）。
+- 結果は `Documents/ESCI_TRACK_B_OFFLINE_EVAL.md` にまとめている。
 
-まだ終わっていないこと（再開後に実施）:
-- 全 3,123 クエリの実行と結果の確定・ログ保存
-- S4 実測（0.0963 / 0 件率 72.4%）との検算出力の自動化
-- 成果物 `Documents/ESCI_TRACK_B_OFFLINE_EVAL.md` の完成（比較表・推奨方式）
-- `bench/tests/test_esci_offline_eval.py` の追加
+全 29 variant + S4 検算で約 12 分、`--queries 100` で軽く確認できる。
 """
 
 from __future__ import annotations
@@ -44,7 +44,9 @@ from esci import baselines, dataset, download, scoring  # noqa: E402
 
 DEFAULT_SEED = dataset.DEFAULT_SEED
 SCRIPT_RE = re.compile(
-    r"[0-9a-z]+|[\u3040-\u309f]+|[\u30a0-\u30ff\u30fc]+|[\u4e00-\u9fff]+"
+    # スクリプト境界（ASCII 英数＋T6b 互換のため `_` `%` はトークン内に保持 /
+    # ひらがな / カタカナ（ー含む。中点・は区切り） / 漢字）
+    r"[0-9a-z_%]+|[\u3040-\u309f]+|[\u30a0-\u30fa\u30fc-\u30ff]+|[\u4e00-\u9fff]+"
 )
 WS_RE = re.compile(r"\S+")
 KATA_TO_HIRA = {ord(c): ord(c) - 0x60 for c in map(chr, range(0x30A1, 0x30F7))}
@@ -186,7 +188,8 @@ class Bm25Scorer:
             for term, tf in Counter(tokens).items():
                 docs_by_term.setdefault(term, []).append(index)
                 tfs_by_term.setdefault(term, []).append(tf)
-        self.postings: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.doc_len = doc_len
+        self.postings: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         for term, docs in docs_by_term.items():
             doc_arr = np.asarray(docs, dtype=np.int32)
             tfs = np.asarray(tfs_by_term[term], dtype=np.float64)
@@ -195,16 +198,56 @@ class Bm25Scorer:
             weights = idf * (tfs * (k1 + 1.0)) / (
                 tfs + k1 * (1.0 - b + b * doc_len[doc_arr] / self.avgdl)
             )
-            self.postings[term] = (doc_arr, weights.astype(np.float32))
+            self.postings[term] = (
+                doc_arr,
+                weights.astype(np.float32),
+                np.asarray(tfs_by_term[term], dtype=np.int32),
+            )
 
     def scores(self, query: str) -> np.ndarray:
         result = np.zeros(self.n_docs, dtype=np.float32)
         for term, query_tf in Counter(baselines.tokenize(query)).items():
             posting = self.postings.get(term)
             if posting is not None:
-                docs, weights = posting
+                docs, weights, _tfs = posting
                 result[docs] += weights * query_tf
         return result
+
+    def local_scores(self, cands: np.ndarray, query: str) -> np.ndarray:
+        """候補集合だけを母集団にした BM25（df / avgdl を候補内で計算）。"""
+        if len(cands) == 0:
+            return np.empty(0, dtype=np.float64)
+        order = np.argsort(cands)
+        sorted_c = cands[order]
+        n_local = len(sorted_c)
+        doc_len_c = self.doc_len[sorted_c]
+        avgdl_local = float(doc_len_c.mean())
+        scores_sorted = np.zeros(n_local, dtype=np.float64)
+        if avgdl_local <= 0:
+            return scores_sorted
+        for term, query_tf in Counter(baselines.tokenize(query)).items():
+            posting = self.postings.get(term)
+            if posting is None:
+                continue
+            docs, _weights, tfs = posting
+            pos = np.searchsorted(sorted_c, docs)
+            valid = pos < n_local
+            pos2 = np.minimum(pos, n_local - 1)
+            valid &= sorted_c[pos2] == docs
+            if not valid.any():
+                continue
+            cpos = pos[valid]
+            tf = tfs[valid].astype(np.float64)
+            df = len(cpos)
+            idf = math.log(1.0 + (n_local - df + 0.5) / (df + 0.5))
+            dl = doc_len_c[cpos]
+            contrib = idf * (tf * (self.k1 + 1.0)) / (
+                tf + self.k1 * (1.0 - self.b + self.b * dl / avgdl_local)
+            )
+            scores_sorted[cpos] += query_tf * contrib
+        scores_orig = np.empty_like(scores_sorted)
+        scores_orig[order] = scores_sorted
+        return scores_orig
 
 
 class SearchEvaluator:
@@ -215,8 +258,10 @@ class SearchEvaluator:
         self.index_of = {pid: i for i, pid in enumerate(self.all_ids)}
         self.catalog_ids = frozenset(self.all_ids)
         self.names_norm = [nfkc_lower(name) for name in self.raw_names]
+        self.names_lower = [name.lower() for name in self.raw_names]
         self.names_kana = [norm_kana(name) for name in self.raw_names]
         self.lookup_norm = make_substring_lookup(self.names_norm, *build_char_index(self.names_norm))
+        self.lookup_lower = make_substring_lookup(self.names_lower, *build_char_index(self.names_lower))
         self.lookup_kana = make_substring_lookup(self.names_kana, *build_char_index(self.names_kana))
         self.bm25 = Bm25Scorer(self.raw_names)
 
@@ -269,6 +314,13 @@ class SearchEvaluator:
         order = np.lexsort((-cands, -scores))
         return cands[order]
 
+    def _bm25_local(self, cands: np.ndarray, query: str) -> np.ndarray:
+        if len(cands) == 0:
+            return cands
+        scores = self.bm25.local_scores(cands, query)
+        order = np.lexsort((-cands, -scores))
+        return cands[order]
+
     def _to_ids(self, indices: Sequence[int], top_k: int) -> list[str]:
         return [self.all_ids[int(i)] for i in indices[:top_k]]
 
@@ -311,17 +363,29 @@ class SearchEvaluator:
         names: Sequence[str],
         fallback_or: bool,
         ranker: str,
+        max_tokens: int | None = None,
+        stage1_limit: int | None = None,
+        fallback_max_tokens: int | None = None,
     ) -> list[str]:
         tokens = splitter(query, normalizer)
+        if max_tokens is not None:
+            tokens = tokens[:max_tokens]
         cands = self._match_and(tokens, lookup)
-        if len(cands) == 0 and fallback_or:
+        if len(cands) == 0 and fallback_or and (
+            fallback_max_tokens is None or len(tokens) <= fallback_max_tokens
+        ):
             cands = self._match_or(tokens, lookup)
+        if stage1_limit is not None:
+            # 2 段階案: SQL/軽量スコアで候補を絞ってから最終順位付けする。
+            cands = self._light(cands, tokens, normalizer(query), lookup, names)[:stage1_limit]
         if ranker == "arbitrary":
             ordered = self._arbitrary(cands)
         elif ranker == "light":
             ordered = self._light(cands, tokens, normalizer(query), lookup, names)
         elif ranker == "bm25":
             ordered = self._bm25(cands, query)
+        elif ranker == "local_bm25":
+            ordered = self._bm25_local(cands, query)
         else:
             raise ValueError(ranker)
         return self._to_ids(ordered, top_k)
@@ -343,6 +407,34 @@ class SearchEvaluator:
             "tok_script_andor_arb": dict(splitter=split_script, fallback_or=True, ranker="arbitrary"),
             "tok_script_andor_light": dict(splitter=split_script, fallback_or=True, ranker="light"),
             "tok_script_andor_bm25": dict(splitter=split_script, fallback_or=True, ranker="bm25"),
+            "tok_script_andor_2stage200": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", stage1_limit=200
+            ),
+            "tok_script_andor_2stage500": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", stage1_limit=500
+            ),
+            "tok_script_andor_2stage1000": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", stage1_limit=1000
+            ),
+            "tok_script_cap8_andor_bm25": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", max_tokens=8
+            ),
+            "tok_script_andor_max4_bm25": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", fallback_max_tokens=4
+            ),
+            "tok_script_andor_max6_bm25": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25", fallback_max_tokens=6
+            ),
+            "tok_script_andor_2stage500_max6": dict(
+                splitter=split_script, fallback_or=True, ranker="bm25",
+                stage1_limit=500, fallback_max_tokens=6,
+            ),
+            "tok_script_andor_local_bm25": dict(
+                splitter=split_script, fallback_or=True, ranker="local_bm25"
+            ),
+            "tok_script_andor_2stage500_local_bm25": dict(
+                splitter=split_script, fallback_or=True, ranker="local_bm25", stage1_limit=500
+            ),
         }
         if name in specs:
             spec = specs[name]
@@ -353,6 +445,54 @@ class SearchEvaluator:
             return lambda q, k: self.token_search(
                 q, k, splitter=split_script, normalizer=norm_kana, lookup=self.lookup_kana,
                 names=self.names_kana, fallback_or=True, ranker="bm25",
+            )
+        if name == "tok_script_andor_bm25_lower_only":
+            # カタログ側は SQL の LOWER() のみ（NFKC なし）、クエリ側は NFKC＋lower。
+            return lambda q, k: self.token_search(
+                q, k, splitter=split_script, normalizer=nfkc_lower, lookup=self.lookup_lower,
+                names=self.names_lower, fallback_or=True, ranker="bm25",
+            )
+        if name == "tok_script_andor_2stage500_kana":
+            return lambda q, k: self.token_search(
+                q, k, splitter=split_script, normalizer=norm_kana, lookup=self.lookup_kana,
+                names=self.names_kana, fallback_or=True, ranker="bm25", stage1_limit=500,
+            )
+        kana_common = dict(
+            splitter=split_script,
+            normalizer=norm_kana,
+            lookup=self.lookup_kana,
+            names=self.names_kana,
+            fallback_or=True,
+            max_tokens=8,
+            fallback_max_tokens=6,
+        )
+        if name == "tok_script_kana_cap8_max6_andor_bm25":
+            return lambda q, k: self.token_search(q, k, ranker="bm25", **kana_common)
+        if name == "tok_script_kana_cap8_max6_andor_2stage1000":
+            return lambda q, k: self.token_search(
+                q, k, ranker="bm25", stage1_limit=1000, **kana_common
+            )
+        if name == "tok_script_kana_cap8_max6_andor_2stage1000_local":
+            return lambda q, k: self.token_search(
+                q, k, ranker="local_bm25", stage1_limit=1000, **kana_common
+            )
+        if name == "tok_script_kana_cap8_max6_andor_2stage500_local":
+            return lambda q, k: self.token_search(
+                q, k, ranker="local_bm25", stage1_limit=500, **kana_common
+            )
+        if name == "tok_script_max6_andor_2stage1000_local_lower_only":
+            # スキーマ変更なし案: カタログ側は SQL の LOWER(name) 相当のみ。
+            return lambda q, k: self.token_search(
+                q, k,
+                splitter=split_script,
+                normalizer=nfkc_lower,
+                lookup=self.lookup_lower,
+                names=self.names_lower,
+                fallback_or=True,
+                ranker="local_bm25",
+                max_tokens=8,
+                fallback_max_tokens=6,
+                stage1_limit=1000,
             )
         raise ValueError(f"unknown variant: {name}")
 
@@ -371,6 +511,22 @@ VARIANT_NAMES = [
     "tok_script_andor_light",
     "tok_script_andor_bm25",
     "tok_script_andor_bm25_kana",
+    "tok_script_andor_2stage200",
+    "tok_script_andor_2stage500",
+    "tok_script_andor_2stage1000",
+    "tok_script_andor_2stage500_kana",
+    "tok_script_cap8_andor_bm25",
+    "tok_script_andor_max4_bm25",
+    "tok_script_andor_max6_bm25",
+    "tok_script_andor_2stage500_max6",
+    "tok_script_andor_bm25_lower_only",
+    "tok_script_andor_local_bm25",
+    "tok_script_andor_2stage500_local_bm25",
+    "tok_script_kana_cap8_max6_andor_bm25",
+    "tok_script_kana_cap8_max6_andor_2stage1000",
+    "tok_script_kana_cap8_max6_andor_2stage1000_local",
+    "tok_script_kana_cap8_max6_andor_2stage500_local",
+    "tok_script_max6_andor_2stage1000_local_lower_only",
 ]
 
 
@@ -417,12 +573,184 @@ def evaluate_queries(
                 "ndcg_median": float(np.median(ndcg)),
                 "ndcg_p25": float(np.percentile(ndcg, 25)),
                 "ndcg_p75": float(np.percentile(ndcg, 75)),
+                "ndcg_p90": float(np.percentile(ndcg, 90)),
+                "ndcg_zero_rate": float((ndcg == 0.0).mean()),
+                "ndcg_ge_0_6_rate": float((ndcg >= 0.6).mean()),
                 "ndcg@10": float(ndcg10.mean()),
                 "zero_rate": float(zeros.mean()),
                 "e_rate": float(erate.mean()),
                 "unjudged_rate": float(unjudged.mean()),
             }
     return results
+
+
+def s4_seed_order_ids(queries: Mapping[str, dataset.QueryRecord], root: Path) -> list[str] | None:
+    """S4 カタログの `id` 昇順を復元する（n100 を先に投入し、残りを product_id 昇順）。
+
+    S4 は S3 の 100 クエリ fixture（2,949 件）を先に投入した後、全クエリ fixture を
+    upsert した。既存行の `id` は残るため、S4 の `ORDER BY update_date DESC, id DESC`
+    は単純な product_id 降順と少しずれる。fixture が無ければ None。
+    """
+    catalog = {pid for record in queries.values() for pid in record.candidates}
+    fixture_dir = root / "fixtures"
+    paths = [fixture_dir / "test-seed300-n100.json", fixture_dir / "test-seed300-n3123.json"]
+    if not all(path.is_file() for path in paths):
+        return None
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for path in paths:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for product in data.get("products") or []:
+            pid = str(product.get("external_product_id"))
+            if pid in catalog and pid not in seen:
+                seen.add(pid)
+                ordered.append(pid)
+        del data
+    if len(ordered) != len(catalog):
+        return None
+    return ordered
+
+
+def compute_standard_rankings(
+    evaluator: SearchEvaluator,
+    queries: Mapping[str, dataset.QueryRecord],
+    query_ids: Sequence[str],
+    *,
+    seed_order_ids: Sequence[str] | None = None,
+    top_k: int = 10,
+) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
+    """現行 EC-CUBE 標準検索（クエリ全体 LIKE、任意順、top10）を全クエリで再現する。"""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    names_arr = pa.array(evaluator.raw_names)
+    codes_arr = pa.array(evaluator.codes)
+    seed_pos: np.ndarray | None = None
+    if seed_order_ids is not None:
+        seed_pos = np.empty(evaluator.n_docs, dtype=np.int64)
+        for position, pid in enumerate(seed_order_ids):
+            seed_pos[evaluator.index_of[pid]] = position
+    pure: dict[str, list[str]] = {}
+    s4_order: dict[str, list[str]] | None = {} if seed_pos is not None else None
+    for query_id in query_ids:
+        query = queries[query_id].query
+        if query == "":
+            matched = np.arange(evaluator.n_docs, dtype=np.int64)
+        else:
+            mask = pc.or_(
+                pc.match_substring(names_arr, query),
+                pc.match_substring(codes_arr, query),
+            )
+            matched = np.flatnonzero(np.asarray(mask)).astype(np.int64)
+        pure[query_id] = [evaluator.all_ids[int(i)] for i in matched[::-1][:top_k]]
+        if s4_order is not None and seed_pos is not None:
+            positions = seed_pos[matched]
+            ordered = matched[np.argsort(-positions, kind="stable")]
+            s4_order[query_id] = [evaluator.all_ids[int(i)] for i in ordered[:top_k]]
+    return pure, s4_order
+
+
+def read_s4_standard_records(records_path: Path) -> dict[str, dict[str, Any]]:
+    """S4 の `ec-cube-standard` レコードをクエリ単位に集計する。"""
+    by_query: dict[str, dict[str, Any]] = {}
+    total = 0
+    failed = 0
+    success_ndcg: list[float] = []
+    all_ndcg: list[float] = []
+    zero_success = 0
+    with records_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if '"ec-cube-standard"' not in line:
+                continue
+            record = json.loads(line)
+            if record.get("surface") != "ec-cube-standard":
+                continue
+            total += 1
+            query_id = str(record.get("query_id"))
+            entry = by_query.setdefault(query_id, {"lists": [], "all_ndcg": [], "fail": 0})
+            if record.get("failure_reason"):
+                failed += 1
+                entry["fail"] += 1
+                entry["all_ndcg"].append(0.0)
+                all_ndcg.append(0.0)
+                continue
+            ndcg_value = float((record.get("metrics") or {}).get("esci_repo_ndcg") or 0.0)
+            entry["all_ndcg"].append(ndcg_value)
+            all_ndcg.append(ndcg_value)
+            success_ndcg.append(ndcg_value)
+            if int(record.get("n_ranked") or 0) == 0:
+                zero_success += 1
+            entry["lists"].append(tuple(str(pid) for pid in (record.get("ranked_product_ids") or [])))
+    for entry in by_query.values():
+        entry["majority"] = Counter(entry["lists"]).most_common(1)[0][0] if entry["lists"] else None
+        entry["mean_all"] = float(np.mean(entry["all_ndcg"])) if entry["all_ndcg"] else 0.0
+    return {
+        "records": total,
+        "failed": failed,
+        "success": total - failed,
+        "all_ndcg_mean": float(np.mean(all_ndcg)) if all_ndcg else 0.0,
+        "success_ndcg_mean": float(np.mean(success_ndcg)) if success_ndcg else 0.0,
+        "success_zero_rate": zero_success / (total - failed) if total > failed else 0.0,
+        "by_query": by_query,
+    }
+
+
+def calibrate_s4(
+    evaluator: SearchEvaluator,
+    queries: Mapping[str, dataset.QueryRecord],
+    root: Path,
+    records_path: Path,
+) -> dict[str, Any]:
+    """S4 の実測標準検索とオフライン再現を突き合わせる。"""
+    if not records_path.is_file():
+        return {"error": f"records not found: {records_path}"}
+    s4 = read_s4_standard_records(records_path)
+    s4["sim"] = {}
+    seed_order = s4_seed_order_ids(queries, root)
+    query_ids = sorted(queries)
+    qids100 = dataset.select_queries(query_ids, 100, seed=DEFAULT_SEED)
+    pure, s4_order = compute_standard_rankings(
+        evaluator, queries, query_ids, seed_order_ids=seed_order, top_k=10
+    )
+    for order_name, rankings in (("pure_pid_desc", pure), ("s4_seed_order", s4_order)):
+        if rankings is None:
+            continue
+        ndcgs: dict[str, float] = {}
+        zeros = 0
+        for query_id in query_ids:
+            ranked = rankings[query_id]
+            scored = scoring.score_query(
+                ranked, queries[query_id].qrels(), candidate_ids=evaluator.catalog_ids
+            )
+            ndcgs[query_id] = float(scored["metrics"]["esci_repo_ndcg"])
+            if scored["n_ranked"] == 0:
+                zeros += 1
+        exact = 0
+        same_set = 0
+        total = 0
+        for query_id, entry in s4["by_query"].items():
+            majority = entry.get("majority")
+            if majority is None:
+                continue
+            total += 1
+            simulated = tuple(rankings[query_id])
+            if simulated == majority:
+                exact += 1
+            if set(simulated) == set(majority):
+                same_set += 1
+        s4["sim"][order_name] = {
+            "all_ndcg_mean": float(np.mean(list(ndcgs.values()))),
+            "ndcg_mean_100q": float(np.mean([ndcgs[qid] for qid in qids100])),
+            "zero_rate": zeros / len(query_ids),
+            "exact_list_match": exact,
+            "same_set_match": same_set,
+            "list_total": total,
+        }
+    s4["ndcg_mean_100q"] = float(
+        np.mean([s4["by_query"][qid]["mean_all"] for qid in qids100 if qid in s4["by_query"]])
+    )
+    # by_query は大きいので JSON 出力からは外す（呼び出し側で pop する）
+    return s4
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -432,6 +760,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--top-k", type=int, nargs="+", default=[10, 20, 50])
     parser.add_argument("--variants", nargs="+", default=None, choices=VARIANT_NAMES)
+    parser.add_argument("--s4-check", action="store_true", help="S4 実測の標準検索と突き合わせる")
+    parser.add_argument(
+        "--s4-records",
+        type=Path,
+        default=None,
+        help="S4 の records.jsonl（既定: <ESCI_DATA_DIR>/runs/s4-luna/records.jsonl）",
+    )
     parser.add_argument("--json-out", type=Path, default=None)
     return parser.parse_args(argv)
 
@@ -462,9 +797,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"| {k} | {row['n']} | {row['ndcg']:.4f} | {row['ndcg_median']:.4f} | "
                 f"{row['ndcg@10']:.4f} | {row['zero_rate']:.4f} | {row['e_rate']:.4f} | {row['unjudged_rate']:.4f} |"
             )
+    calibration: dict[str, Any] | None = None
+    if args.s4_check:
+        records_path = args.s4_records or (root / "runs" / "s4-luna" / "records.jsonl")
+        print(f"\n[esci-offline] S4 calibration: {records_path}", flush=True)
+        calibration = calibrate_s4(evaluator, queries, root, records_path)
+        calibration.pop("by_query", None)
+        print(json.dumps(calibration, ensure_ascii=False, indent=2, sort_keys=True), flush=True)
     if args.json_out:
+        payload = {"variants": results, "s4_calibration": calibration}
         args.json_out.write_text(
-            json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     print(f"\n[esci-offline] done in {time.time() - started:.1f}s", flush=True)
     return 0
