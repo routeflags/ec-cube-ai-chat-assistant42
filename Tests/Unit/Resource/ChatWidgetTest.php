@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace Plugin\AiChatAssistant42\Tests\Unit\Resource;
 
 use PHPUnit\Framework\TestCase;
+use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 
 /**
  * チャットウィジェットの CSRF 方針（#36）。
@@ -85,6 +86,31 @@ class ChatWidgetTest extends TestCase
         $this->assertStringNotContainsString('X-ECCUBE-CSRF-TOKEN', $minJs);
         $this->assertStringNotContainsString('csrf-token', $minJs);
         $this->assertStringContainsString('dispatchEvent(new Event("submit"))', $minJs);
+    }
+
+    /**
+     * ブラウザの WebMCP に登録するツール説明（chat-widget.js の TOOLS）が
+     * search_products の説明を ProductToolDefinition と一致させている。
+     *
+     * TOOLS はサーバの tools/list とは別に手で書いた複製で、ここだけ取り残すと
+     * ブラウザの AI エージェントにだけ古い説明が渡る。
+     */
+    public function testWebMcpToolMirrorCarriesCurrentSearchProductsDescription(): void
+    {
+        $tools = [];
+        foreach (ProductToolDefinition::all() as $tool) {
+            $tools[$tool['name']] = $tool;
+        }
+        $search = $tools['search_products'];
+
+        $this->assertStringContainsString($search['description'], $this->js, 'search_products.description');
+        foreach ($search['input_schema']['properties'] as $name => $property) {
+            $this->assertStringContainsString(
+                $property['description'],
+                $this->js,
+                'search_products.inputSchema.' . $name . '.description'
+            );
+        }
     }
 
     /**
