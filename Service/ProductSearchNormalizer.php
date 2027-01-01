@@ -21,13 +21,14 @@ namespace Plugin\AiChatAssistant42\Service;
  * - クエリ側: NFKC → 小文字化 → 空白を半角 1 個に畳む → スクリプト境界で分割
  *   （`[0-9a-z_%]+` / ひらがな / カタカナ / 漢字。`_` と `%` はトークン内に残し、
  *   既存の `search('100%')` / `search('a_b')` のリテラル一致を守る）。
+ *   重複トークンは除去し、上限 8 は重複除去後の先頭 8 個に適用する。
  * - カタカナ→ひらがなの畳み込みはしない（案 B）。
  * - BM25 用の分割は `bench/esci/baselines.py` の `tokenize()` 相当
  *   （NFKC＋小文字化、ASCII 英数は語、CJK の連なりは文字 unigram と bigram）。
  */
 final class ProductSearchNormalizer
 {
-    /** クエリのトークン上限（先頭 8 個だけ使う）。 */
+    /** クエリのトークン上限（重複除去後の先頭 8 個だけ使う）。 */
     public const MAX_QUERY_TOKENS = 8;
 
     /**
@@ -60,6 +61,9 @@ final class ProductSearchNormalizer
     /**
      * 正規化したクエリをトークンに分割する。
      *
+     * 出現順を保って重複トークンを除去し、重複除去後の先頭 `MAX_QUERY_TOKENS` 個を
+     * 返す（重複除去 → 上限 8 の順。重複で実質の語数が減るクエリほど OR フォールバックを
+     * 効かせるため）。
      * トークンが無い（空文字・空白のみ・記号のみ）場合は空配列を返す。
      * 呼び出し側はこれを従来のクエリ全体 LIKE へのフォールバック判断に使う。
      *
@@ -76,10 +80,12 @@ final class ProductSearchNormalizer
         }
 
         $tokens = [];
+        $seen = [];
         foreach ($matches[0] as $token) {
-            if ($token === '') {
+            if ($token === '' || isset($seen[$token])) {
                 continue;
             }
+            $seen[$token] = true;
             $tokens[] = $token;
             if (count($tokens) >= self::MAX_QUERY_TOKENS) {
                 break;

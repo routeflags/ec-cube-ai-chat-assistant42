@@ -82,9 +82,25 @@ class ProductSearchNormalizerTest extends TestCase
     {
         $this->assertSame(['コーヒー'], $this->normalizer->tokenizeQuery('コーヒー'));
         // 長音 `ー` はカタカナ範囲なので、ひらがなだけの語は境界で分かれる。
+        // 重複トークン（2 つ目の `ー`）は重複除去で落ちる（仕様変更）。
         $this->assertSame(
-            ['こ', 'ー', 'ひ', 'ー'],
+            ['こ', 'ー', 'ひ'],
             $this->normalizer->tokenizeQuery('こーひー')
+        );
+    }
+
+    /**
+     * 重複トークンを除去し、上限 8 は重複除去後のユニークなトークンに適用する。
+     */
+    public function testTokenizeQueryRemovesDuplicatesBeforeApplyingCap(): void
+    {
+        $this->assertSame(
+            ['りんご', 'ジュース'],
+            $this->normalizer->tokenizeQuery('りんご りんご りんご りんご りんご りんご ジュース')
+        );
+        $this->assertSame(
+            ['a1', 'b2', 'c3', 'd4', 'e5', 'f6', 'g7', 'h8'],
+            $this->normalizer->tokenizeQuery('a1 a1 a1 b2 c3 d4 e5 f6 g7 h8 i9')
         );
     }
 

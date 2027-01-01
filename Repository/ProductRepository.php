@@ -52,7 +52,12 @@ class ProductRepository extends AbstractRepository
     private const MIN_CANDIDATE_LIMIT = 1000;
     /** 2 段階検索の候補上限。offset + limit がこれを超えたら従来の任意順へ戻す。 */
     private const MAX_CANDIDATE_LIMIT = 2000;
-    /** AND が 0 件のときに OR へ切り替える最大トークン数。 */
+    /**
+     * AND が 0 件のときに OR へ切り替える最大トークン数。
+     *
+     * 7 語以上の長いクエリで無関係な 1 文字ヒットを返さないための一般的な上限
+     * （既存テストのためではない）。
+     */
     private const OR_FALLBACK_MAX_TOKENS = 6;
 
     private EntityManagerInterface $entityManager;
@@ -189,6 +194,8 @@ class ProductRepository extends AbstractRepository
      * - キーワードが空・空白のみ（絞り込みなしの全件）
      * - 正規化後にトークンが無い（記号のみ等。従来のクエリ全体 LIKE）
      * - `offset + limit > 2000`（全件ページングを壊さないため任意順で返す）
+     * - 新検索の候補が 0 件（AND と OR の両方で 0 件）。クエリ側だけを NFKC するため
+     *   全角で登録された商品名には届かないことがあり、原文キーワードで従来検索を試す
      *
      * @param string      $keyword  検索キーワード（name / search_word / product_code を検索）
      * @param int|null    $categoryId カテゴリ ID（NULL なら全カテゴリ対象）
@@ -221,10 +228,12 @@ class ProductRepository extends AbstractRepository
         );
         $candidates = $this->fetchSearchCandidates($normalizedKeyword, $tokens, $categoryId, $candidateLimit);
         if ($candidates === []) {
-            return [];
+            // 全角で登録された商品名（`ＡＢＣジュース` に `ＡＢＣ` 等）はクエリ側の
+            // NFKC だけでは届かないため、原文キーワードの従来検索で救済する。
+            return $this->searchLegacy($keyword, $categoryId, $limit, $offset);
         }
 
-        $rankedIds = $this->searchRanker->rank($keyword, $candidates);
+        $rankedIds = $this->searchRanker->rank($tokens, $candidates);
         $pageIds = array_slice($rankedIds, $offset, $limit);
         if ($pageIds === []) {
             return [];
@@ -289,6 +298,7 @@ class ProductRepository extends AbstractRepository
 
     /**
      * 1 段階目: 候補を取得する（全トークン AND、0 件ならトークン 6 個以下で OR）。
+     * OR は 7 語以上の長いクエリで無関係な 1 文字ヒットを避けるため 6 語以下に限る。
      *
      * @param list<string> $tokens
      *
@@ -428,7 +438,15 @@ class ProductRepository extends AbstractRepository
 
         $ordered = [];
         foreach ($grouped as $rows) {
+            // 複数規格の商品は価格・在庫の違いで詳細行が複数返るため、
+            // 商品 ID ごとに先頭の 1 行だけ残して重複 ID を出さない。
+            $seenIds = [];
             foreach ($rows as $row) {
+                $id = (int) $row['id'];
+                if (isset($seenIds[$id])) {
+                    continue;
+                }
+                $seenIds[$id] = true;
                 $ordered[] = $row;
             }
         }

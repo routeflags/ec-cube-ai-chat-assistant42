@@ -571,6 +571,39 @@ class ChatFlowServiceTest extends TestCase
     }
 
     /**
+     * knowledge_only でも商品検索の結果は商品情報として根拠に含める。
+     *
+     * 「ナレッジベースのみを根拠」と「search_products の結果に基づいて回答」が
+     * 矛盾しないことを、ナレッジあり／なしの両方で固定する。
+     */
+    public function testKnowledgeOnlyPromptWithKnowledgeIncludesProductSearchAsSource(): void
+    {
+        $prompt = $this->promptForKnowledgeOnly(true);
+
+        $this->assertStringContainsString('## 商品検索の進め方', $prompt);
+        $this->assertStringContainsString(
+            '上記のナレッジベースと、search_products で取得した商品情報のみを根拠に回答してください。',
+            $prompt
+        );
+        $this->assertStringContainsString('該当する情報がございません', $prompt);
+        $this->assertStringNotContainsString('上記のナレッジベースのみを根拠に回答してください', $prompt);
+    }
+
+    public function testKnowledgeOnlyPromptWithoutKnowledgeStillAllowsProductSearch(): void
+    {
+        $prompt = $this->promptForKnowledgeOnly(false);
+
+        $this->assertStringContainsString('## 商品検索の進め方', $prompt);
+        $this->assertStringContainsString('現在ナレッジが登録されていません。', $prompt);
+        $this->assertStringContainsString(
+            'search_products で取得した商品情報のみを根拠に回答してください。',
+            $prompt
+        );
+        $this->assertStringContainsString('該当する情報がございません', $prompt);
+        $this->assertStringNotContainsString('上記のナレッジベースのみを根拠に回答してください', $prompt);
+    }
+
+    /**
      * プロンプトに評価やベンチの話を持ち込まない（あくまで店舗のアシスタントの指示）。
      */
     public function testSystemPromptDoesNotMentionBenchOrEval(): void
@@ -587,12 +620,32 @@ class ChatFlowServiceTest extends TestCase
      */
     private function promptFor(string $responseMode): string
     {
+        return $this->promptForWithKnowledge($responseMode, []);
+    }
+
+    /**
+     * knowledge_only で毎回指示される文言を、ナレッジあり／なしで確認する。
+     */
+    private function promptForKnowledgeOnly(bool $withKnowledge): string
+    {
+        $knowledge = $withKnowledge
+            ? [['title' => 'FAQ1', 'content' => '回答1', 'category' => '一般']]
+            : [];
+
+        return $this->promptForWithKnowledge('knowledge_only', $knowledge);
+    }
+
+    /**
+     * @param array<int, array<string, string>> $knowledge
+     */
+    private function promptForWithKnowledge(string $responseMode, array $knowledge): string
+    {
         $config = new Config();
         $config->setSystemPrompt('ベース');
         $config->setResponseMode($responseMode);
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('fetchAllAssociative')->willReturn([]);
+        $conn->method('fetchAllAssociative')->willReturn($knowledge);
         $emptyResult = $this->createMock(\Doctrine\DBAL\Result::class);
         $emptyResult->method('fetchAllAssociative')->willReturn([]);
         $conn->method('executeQuery')->willReturn($emptyResult);

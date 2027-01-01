@@ -22,6 +22,8 @@ namespace Plugin\AiChatAssistant42\Service;
  * df / avgdl は候補集合の中だけで数える（カタログ全体の統計は持たない）。
  * 文書は `name + ' ' + search_word + ' ' + product_code` を
  * `ProductSearchNormalizer::tokenizeBm25()` で分割したもの。
+ * クエリは SQL の候補取得が使ったトークン（正規化・分割・重複除去・上限 8 後）を
+ * 受け取り、それを `tokenizeBm25()` で BM25 の項に展開する。
  * スコアが同点なら `update_date DESC, id DESC` で並べる。
  */
 final class ProductSearchRanker
@@ -36,17 +38,19 @@ final class ProductSearchRanker
     /**
      * 候補行を BM25 で並べ替え、商品 ID の順序を返す。
      *
-     * @param string                          $query 元の検索キーワード（正規化は内部で行う）
-     * @param array<int, array<string, mixed>> $rows  候補行（id / name / search_word / product_code / update_date）
+     * @param list<string>                     $queryTokens SQL の候補取得が使ったトークン
+     * @param array<int, array<string, mixed>> $rows        候補行（id / name / search_word / product_code / update_date）
      *
      * @return list<int>
      */
-    public function rank(string $query, array $rows): array
+    public function rank(array $queryTokens, array $rows): array
     {
         if ($rows === []) {
             return [];
         }
-        $queryTerms = array_count_values($this->normalizer->tokenizeBm25($query));
+        $queryTerms = array_count_values(
+            $this->normalizer->tokenizeBm25(implode(' ', $queryTokens))
+        );
         if ($queryTerms === []) {
             return $this->orderByTieBreak($rows);
         }

@@ -246,7 +246,11 @@ SQL;
         self::assertStringContainsString('【返品】', $prompt);
         self::assertStringContainsString('返品ポリシー', $prompt);
         self::assertStringContainsString('商品到着後7日以内', $prompt);
-        self::assertStringContainsString('上記のナレッジベースのみを根拠に回答してください', $prompt);
+        // knowledge_only でも商品検索の結果は商品情報として根拠に含める。
+        self::assertStringContainsString(
+            '上記のナレッジベースと、search_products で取得した商品情報のみを根拠に回答してください',
+            $prompt
+        );
     }
 
     public function testInactiveKnowledgeIsNotInjected(): void

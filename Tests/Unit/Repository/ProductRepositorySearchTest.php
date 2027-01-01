@@ -29,10 +29,11 @@ use Plugin\AiChatAssistant42\Service\ProductSearchNormalizer;
 /**
  * 商品検索（案 B）の挙動を SQLite の最小スキーマで固定する。
  *
- * - クエリ正規化・スクリプト分割・AND→OR（トークン 6 個以下）
- * - `%` / `_` のリテラル扱い、トークン 7 個以上で OR しないこと
- * - 候補内 BM25 の関連性順と update_date / id のタイブレーク
- * - `keyword=''`・`limit` / `offset`・カテゴリ・公開状態・除外ポリシー
+ * - クエリ正規化・スクリプト分割（重複除去 → 上限 8）・AND→OR（トークン 6 個以下）
+ * - 新検索の候補 0 件での原文キーワードフォールバック（全角商品名の救済）
+ * - `%` / `_` のリテラル扱い、7 語以上で OR しないこと
+ * - 候補内 BM25 の関連性順と update_date / id のタイブレーク、複数規格でも重複 ID なし
+ * - `keyword=''`・`limit` / `offset`（2,000 超で従来順）・カテゴリ・公開状態・除外ポリシー
  */
 class ProductRepositorySearchTest extends TestCase
 {
@@ -152,6 +153,34 @@ class ProductRepositorySearchTest extends TestCase
         $this->assertSame(['ABCジュース'], $this->searchNames($repo, 'ＴＥＳＴ'));
     }
 
+    /**
+     * 全角で登録された商品名は新検索（クエリ側だけ NFKC）では届かないが、
+     * 候補 0 件のときに原文キーワードの従来検索へフォールバックして救う。
+     */
+    public function testFullwidthProductNameFallsBackToLegacySearch(): void
+    {
+        $this->seedProduct(1, 'ＡＢＣジュース', ['code' => 'FW-1']);
+        $repo = $this->createRepository();
+
+        $this->assertSame(['ＡＢＣジュース'], $this->searchNames($repo, 'ＡＢＣ'));
+    }
+
+    public function testFullwidthQueryMatchesHalfwidthProductNameInNewSearch(): void
+    {
+        $this->seedProduct(1, 'ABCジュース', ['code' => 'HW-1']);
+        $repo = $this->createRepository();
+
+        $this->assertSame(['ABCジュース'], $this->searchNames($repo, 'ＡＢＣ'));
+    }
+
+    public function testNonexistentProductNameQueryReturnsEmpty(): void
+    {
+        $this->seedProduct(1, 'りんご');
+        $repo = $this->createRepository();
+
+        $this->assertSame([], $repo->search('存在しない商品名XYZ123'));
+    }
+
     public function testMultipleTokensUseAnd(): void
     {
         $this->seedProduct(1, 'りんごジュース');
@@ -174,8 +203,25 @@ class ProductRepositorySearchTest extends TestCase
         $this->assertSame(['りんご', 'ジュース'], $names);
     }
 
+    /**
+     * 重複トークンは除去してから上限 8・OR 上限 6 を判定する。
+     * 6 回のりんご + ジュースは実質 2 語なので OR に切り替わる。
+     */
+    public function testDuplicateTokensAreDedupedBeforeOrFallbackThreshold(): void
+    {
+        $this->seedProduct(1, 'りんご');
+        $this->seedProduct(2, 'ジュース');
+        $repo = $this->createRepository();
+
+        $names = $this->searchNames($repo, 'りんご りんご りんご りんご りんご りんご ジュース');
+        sort($names);
+
+        $this->assertSame(['りんご', 'ジュース'], $names);
+    }
+
     public function testSevenTokensReturnEmptyWithoutOrFallback(): void
     {
+        // 明示的に 7 語（重複なし）のクエリ。OR は上限 6 を超えるため走らない。
         $tokens = ['あ', 'い', 'う', 'え', 'お', 'か', 'き'];
         foreach ($tokens as $index => $token) {
             $this->seedProduct($index + 1, $token);
@@ -183,6 +229,7 @@ class ProductRepositorySearchTest extends TestCase
         $this->assertCount(7, (new ProductSearchNormalizer())->tokenizeQuery(implode(' ', $tokens)));
         $repo = $this->createRepository();
 
+        // 原文キーワードの従来検索フォールバックも、空白込みの全体一致に当たらない。
         $this->assertSame([], $repo->search(implode(' ', $tokens)));
     }
 
@@ -214,6 +261,33 @@ class ProductRepositorySearchTest extends TestCase
             ['コーヒー', 'コーヒー豆 お徳用 大容量 送料無料 ドリップバッグ'],
             $this->searchNames($repo, 'コーヒー')
         );
+    }
+
+    /**
+     * 複数規格の商品でも、候補内 BM25 と詳細行の重複で同じ商品 ID を 2 回返さない。
+     */
+    public function testMultipleClassesReturnSingleRowPerProduct(): void
+    {
+        $this->seedProduct(1, 'りんご', ['code' => 'APPLE-1']);
+        // 価格・在庫が異なる 2 つ目の規格。詳細クエリはこの商品に 2 行返す。
+        $this->connection->insert('dtb_product_class', [
+            'id' => 2,
+            'product_id' => 1,
+            'product_code' => 'APPLE-1-L',
+            'price02' => 1500,
+            'visible' => true,
+            'stock_unlimited' => false,
+        ], [
+            'visible' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+            'stock_unlimited' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+        ]);
+        $this->connection->insert('dtb_product_stock', ['product_class_id' => 2, 'stock' => 2]);
+        $repo = $this->createRepository();
+
+        $rows = $repo->search('りんご');
+
+        $this->assertCount(1, $rows);
+        $this->assertSame([1], array_map('intval', array_column($rows, 'id')));
     }
 
     public function testEqualScoresFallBackToUpdateDateDescThenIdDesc(): void
@@ -289,10 +363,71 @@ class ProductRepositorySearchTest extends TestCase
 
     public function testDeepOffsetBeyondCandidateLimitFallsBackToLegacy(): void
     {
-        $this->seedProduct(1, 'りんご');
+        $this->seedDeepOffsetCorpus(2010);
         $repo = $this->createRepository();
 
-        // offset + limit > 2000 は候補上限を超えるため、従来の任意順ページングへ戻す。
-        $this->assertSame([], $repo->search('りんご', null, 20, 2000));
+        // 先頭は関連性順（短い完全一致の id=1 が最古でも 1 番目）。
+        $this->assertSame([1], $this->searchIds($repo, 'りんご', null, 1, 0));
+
+        // offset + limit = 2000 は新検索の上限内（候補 2,000 件を BM25 で次序）。
+        $this->assertSame(
+            [21, 20, 19, 18, 17, 16, 15, 14, 13, 12],
+            $this->searchIds($repo, 'りんご', null, 10, 1990)
+        );
+
+        // offset + limit > 2000 は候補上限を超えるため、従来の任意順
+        // （update_date DESC, id DESC）のページングへ戻す。
+        $this->assertSame(
+            [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+            $this->searchIds($repo, 'りんご', null, 10, 2000)
+        );
+    }
+
+    /**
+     * 深い offset のテスト用に 2,000 件超の商品と規格を一括投入する。
+     *
+     * id=1 は古い更新日時で短い商品名（BM25 で先頭）、id>=2 は同じ長い商品名で
+     * 更新日時を id 順に進める。詳細クエリが使う列だけを埋め、件数分のクエリを
+     * 1 回あたり 100 行の一括 INSERT にまとめる。
+     */
+    private function seedDeepOffsetCorpus(int $count): void
+    {
+        $baseTime = strtotime('2026-01-01 00:00:00 UTC');
+        $this->connection->beginTransaction();
+        try {
+            for ($start = 1; $start <= $count; $start += 100) {
+                $end = min($count, $start + 99);
+                $productValues = [];
+                $productParams = [];
+                $classValues = [];
+                $classParams = [];
+                for ($i = $start; $i <= $end; $i++) {
+                    $name = $i === 1 ? 'りんご' : 'りんご 大容量 送料無料 ギフト';
+                    $date = $i === 1
+                        ? '2000-01-01 00:00:00'
+                        : gmdate('Y-m-d H:i:s', $baseTime + $i);
+                    $productValues[] = '(?, ?, ?, ?, ?, ?)';
+                    array_push($productParams, $i, $name, null, $name . 'の説明', $date, 1);
+                    $classValues[] = '(?, ?, ?, ?, ?, ?)';
+                    array_push($classParams, $i, $i, 'SKU-' . $i, 1000, 1, 0);
+                }
+                $this->connection->executeStatement(
+                    'INSERT INTO dtb_product'
+                    . ' (id, name, search_word, description_list, update_date, product_status_id)'
+                    . ' VALUES ' . implode(', ', $productValues),
+                    $productParams
+                );
+                $this->connection->executeStatement(
+                    'INSERT INTO dtb_product_class'
+                    . ' (id, product_id, product_code, price02, visible, stock_unlimited)'
+                    . ' VALUES ' . implode(', ', $classValues),
+                    $classParams
+                );
+            }
+            $this->connection->commit();
+        } catch (\Throwable $e) {
+            $this->connection->rollBack();
+            throw $e;
+        }
     }
 }

@@ -12,6 +12,7 @@ use Plugin\AiChatAssistant42\Entity\Config;
 use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
+use Plugin\AiChatAssistant42\Service\ProductSearchNormalizer;
 
 /**
  * 商品検索の DB マトリクステスト。
@@ -351,10 +352,13 @@ class ProductSearchMatrixTest extends TestCase
     public function testSearchSevenTokensReturnEmptyWithoutOrFallback(string $label, array $params): void
     {
         $repo = $this->repositoryFor($label, $params);
-        // 7 トークンは OR フォールバックの上限（6）を超えるため、AND 0 件のまま空を返す。
+        // 明示的に 7 語以上のクエリ。OR フォールバックの上限（6）を超えるため OR しない。
+        // 原文キーワードでの従来検索フォールバックも、このフィクスチャには一致しない。
+        $keyword = 'チェリー 100 a_b 豆 お 茶 パン';
+        $this->assertCount(7, (new ProductSearchNormalizer())->tokenizeQuery($keyword));
         $this->assertSame(
             [],
-            $repo->search('チェリー 100 a_b 豆 お 茶 パン'),
+            $repo->search($keyword),
             "[$label] 7 tokens must not fall back to OR"
         );
     }

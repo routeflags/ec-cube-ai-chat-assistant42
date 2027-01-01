@@ -103,14 +103,44 @@ class ChatWidgetTest extends TestCase
         }
         $search = $tools['search_products'];
 
-        $this->assertStringContainsString($search['description'], $this->js, 'search_products.description');
-        foreach ($search['input_schema']['properties'] as $name => $property) {
+        $root = dirname(__DIR__, 3);
+        $sources = [
+            'chat-widget.js' => $this->js,
+            // min 化ファイルは日本語を \uXXXX エスケープで持つためデコードして比較する。
+            'chat-widget.min.js' => $this->decodeJsUnicodeEscapes(
+                (string) file_get_contents($root . '/Resource/assets/js/chat-widget.min.js')
+            ),
+        ];
+        foreach ($sources as $label => $js) {
             $this->assertStringContainsString(
-                $property['description'],
-                $this->js,
-                'search_products.inputSchema.' . $name . '.description'
+                $search['description'],
+                $js,
+                $label . ': search_products.description'
             );
+            foreach ($search['input_schema']['properties'] as $name => $property) {
+                $this->assertStringContainsString(
+                    $property['description'],
+                    $js,
+                    $label . ': search_products.inputSchema.' . $name . '.description'
+                );
+            }
         }
+    }
+
+    /**
+     * min 化 JS の `\uXXXX` エスケープを UTF-8 文字列に戻す。
+     */
+    private function decodeJsUnicodeEscapes(string $js): string
+    {
+        return (string) preg_replace_callback(
+            '/\\\\u([0-9a-fA-F]{4})/',
+            static function (array $matches): string {
+                $char = mb_chr((int) hexdec($matches[1]), 'UTF-8');
+
+                return $char === false ? $matches[0] : $char;
+            },
+            $js
+        );
     }
 
     /**
