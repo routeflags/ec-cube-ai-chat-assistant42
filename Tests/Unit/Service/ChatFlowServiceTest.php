@@ -506,4 +506,99 @@ class ChatFlowServiceTest extends TestCase
         // 旧記述の相対パス指示は除去されていること
         $this->assertStringNotContainsString('MCP から取得した商品URL（/products/detail/{id}）を出力', $prompt);
     }
+
+    // ================================================================
+    //  buildSystemPrompt — 商品検索の進め方（検索・再試行の指示）
+    // ================================================================
+
+    /**
+     * 商品の質問にはツールで検索し、0 件でも再試行するよう指示する。
+     *
+     * ツール説明だけでは 1 回の検索で 0 件のときにそのまま
+     * 「見つかりません」と回答して終わっていたので、プロンプト側でも指示する。
+     */
+    public function testBuildSystemPromptGivesProductSearchInstructions(): void
+    {
+        $prompt = $this->promptFor('hybrid');
+
+        $this->assertStringContainsString('## 商品検索の進め方', $prompt);
+        $this->assertStringContainsString('search_products', $prompt);
+        $this->assertStringContainsString('思いつく語で検索', $prompt);
+        // 0 件でも語を変えて再検索する
+        $this->assertStringContainsString('0 件の結果が返っても', $prompt);
+        $this->assertStringContainsString('再検索', $prompt);
+        $this->assertStringContainsString('語を分割', $prompt);
+        $this->assertStringContainsString('ブランド名', $prompt);
+        // カテゴリで行き詰まったときの逃げ道
+        $this->assertStringContainsString('get_categories', $prompt);
+        $this->assertStringContainsString('get_category_products', $prompt);
+        // 回答の仕方
+        $this->assertStringContainsString('関連性の高い順', $prompt);
+        $this->assertStringContainsString('商品コード', $prompt);
+        $this->assertStringContainsString('get_product_detail', $prompt);
+        $this->assertStringContainsString('在庫・価格・販売状態', $prompt);
+    }
+
+    /**
+     * 検索の指示を足しても、既存の共通ルールが消えないこと。
+     */
+    public function testSearchInstructionsKeepExistingRules(): void
+    {
+        $prompt = $this->promptFor('hybrid');
+
+        $this->assertStringContainsString('外部サイト（ウェブサイト・URL）へのリンクや参照は一切含めないでください。', $prompt);
+        $this->assertStringContainsString('回答は提供される商品情報とナレッジベースのみを根拠にしてください。', $prompt);
+        $this->assertStringContainsString('必ず絶対URLで出力してください', $prompt);
+        $this->assertStringContainsString('クリック可能な markdown', $prompt);
+        $this->assertStringContainsString('3-5件を箇条書き', $prompt);
+        $this->assertGreaterThan(
+            (int) strpos($prompt, '## 重要なルール'),
+            (int) strpos($prompt, '## 商品検索の進め方'),
+            '既存の共通ルールを先に置き、検索の進め方はその後に続ける'
+        );
+    }
+
+    /**
+     * 検索の指示は knowledge_only でも外さない（検索の結果は商品情報なので
+     * 根拠にできる。再試行しないようになる方が困る）。
+     */
+    public function testSearchInstructionsArePresentInKnowledgeOnlyMode(): void
+    {
+        $prompt = $this->promptFor('knowledge_only');
+
+        $this->assertStringContainsString('## 商品検索の進め方', $prompt);
+        $this->assertStringContainsString('該当する情報がございません', $prompt);
+    }
+
+    /**
+     * プロンプトに評価やベンチの話を持ち込まない（あくまで店舗のアシスタントの指示）。
+     */
+    public function testSystemPromptDoesNotMentionBenchOrEval(): void
+    {
+        $prompt = $this->promptFor('hybrid');
+
+        foreach (['ESCI', 'esci', 'ベンチ', 'bench', 'nDCG', '評価用'] as $ng) {
+            $this->assertStringNotContainsString($ng, $prompt, 'プロンプトに評価の話を書かない: ' . $ng);
+        }
+    }
+
+    /**
+     * 指定の response_mode で、ナレッジなしのシステムプロンプトを組み立てる。
+     */
+    private function promptFor(string $responseMode): string
+    {
+        $config = new Config();
+        $config->setSystemPrompt('ベース');
+        $config->setResponseMode($responseMode);
+
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAllAssociative')->willReturn([]);
+        $emptyResult = $this->createMock(\Doctrine\DBAL\Result::class);
+        $emptyResult->method('fetchAllAssociative')->willReturn([]);
+        $conn->method('executeQuery')->willReturn($emptyResult);
+
+        $service = new ChatFlowService($this->createEntityManagerWithConnection($conn), null, null, $this->createShopContextMock());
+
+        return $service->buildSystemPrompt($config);
+    }
 }
