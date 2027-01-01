@@ -59,6 +59,7 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **feature/bench-next のレビュー完了（scout）: マージ可・ブロッカーなし**。推奨は (1) 全角で登録された商品名の取りこぼし（クエリ側だけ NFKC のため、旧検索はヒットした `ＡＢＣジュース`×`ＡＢＣ` が 0 件になる。0 件時に原文キーワードで `searchLegacy` へフォールバックする案）、(2) 8 語一般語の最悪ケース SQL が約 6.2 秒（索引・案 A はフォローアップ）、(3) `knowledge_only` の文言と新プロンプトの矛盾、(4) `存在しない商品名XYZ123` は 4 トークンで OR 上限 6 の根拠になっていない等のドキュメント誤り、(5) 深い offset テストがフォールバックを検証できていない。PHPMD のクラス長・複雑度は非ブロッカー（フォローアップ）。**T6e（修正）を worker に依頼**。検証: Unit 945 / Matrix 66 / verify OK。
 - 2026-12-31: **T9 完了（検収）**。`Documents/ESCI_BENCH_RESULTS.md` §4.4 に改善後の S4 再計測を追加（旧 S4 は保持）、README 英・日の Track B 表と SVG を新数値に差し替え（Track A は旧 S4 3 試行のまま、条件差を注記）、SVG は再生成の冪等性と描画を確認。数値の横断一致を確認。PR 作成と Issue #42 更新はレビュー後。
 - 2026-12-31: **T8 完了（S4 再計測 1 試行）**。標準 0.3466（0 失敗）/ MCP 0.4362（67 失敗）/ chat 0.3523（27 失敗）、費用 $5.1721。改善前の S4（0.0963 / 0.3208 / 0.2066）から大きく改善。**T9（資料・README・SVG 更新）を worker に依頼、並行して feature/bench-next 全体のレビューを scout に依頼**。
 - 2026-12-31: **T6d 完了・ゲート通過**。S3-lite A/B: 標準 0.1057 → 0.3234、MCP 0.3393 → 0.4242（+25.0%）、chat 0.1926 → 0.3372（+75.1%）、失敗 11→5 / 21→2。PostgreSQL の `/dev/shm` 不足を `shm_size: 1gb` で修正（`6b8b3ff`）。T8（S4 再計測 1 試行、全 3,123 クエリ）を開始（`s4-luna-v2-t1`）。
@@ -87,7 +88,8 @@
 | **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | **完了（検収済み・`edeb194` + ミラー追従）** |
 | **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 実測 $0.179 | **完了・ゲート通過** |
 | **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 実測 $5.1721 | **完了（`s4-luna-v2-t1`）** |
-| **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker + 親 | T6d, T8 | 数字の一致・リンク切れなし | $0 | **完了（検収済み・`7341d43`）。レビュー（scout）実施中** |
+| **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker + 親 | T6d, T8 | 数字の一致・リンク切れなし | $0 | **完了（`7341d43`）。Issue #42 更新と PR はレビュー修正後** |
+| **T6e** | レビュー指摘の修正: 全角商品名の 0 件時フォールバック、トークン重複除去と BM25 の語集合一致、`knowledge_only` の文言整合、ドキュメントの誤り、深い offset・全角・min ミラーのテスト | worker | レビュー | Unit / Matrix / verify 緑、回帰テスト追加 | $0 | **依頼中（`feature/search-review-fixes`）** |
 
 ### 進行の判定ゲート
 
