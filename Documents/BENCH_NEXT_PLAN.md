@@ -59,6 +59,7 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T6d 完了・ゲート通過**。S3-lite A/B: 標準 0.1057 → 0.3234、MCP 0.3393 → 0.4242（+25.0%）、chat 0.1926 → 0.3372（+75.1%）、失敗 11→5 / 21→2。PostgreSQL の `/dev/shm` 不足を `shm_size: 1gb` で修正（`6b8b3ff`）。T8（S4 再計測 1 試行、全 3,123 クエリ）を開始（`s4-luna-v2-t1`）。
 - 2026-12-31: **T6b 完了（検収）**。`Repository/ProductRepository::search()` を 2 段階検索に変更（案 B）。`ProductSearchNormalizer` / `ProductSearchRanker` を追加。Unit 27 件・Matrix 3 DB 4 件を追加、PHPUnit 945 passed / Matrix 66 passed / verify OK。PHPMD のクラス長（1,034 > 1,000）と複雑度（89 > 65）の指摘はフォローアップ（verify には含まれない）。Tests/Functional は EC-CUBE カーネルが無い worktree のため未実行。次: T6d（S3-lite A/B）。
 - 2026-12-31: **T6c フォローアップ完了**。`chat-widget.js` の `TOOLS` ミラーを `search_products` の新説明に同期し、min 化アセットを再生成、ミラー一致テストを追加（PHPUnit 918 passed / verify OK）。`McpHttpService::SERVER_INSTRUCTIONS` への再検索の指示は**入れない**（MCP 面は既に再試行できている・命令形は審査リスク・`keyword` 説明と重複）。T6d で MCP の 0 件率が改善しない場合に事実文 1 文を検討する。他 6 ツールのミラーの既存のずれは今回の範囲外（フォローアップ）。
 - 2026-12-31: **T6c 完了（検収）**。`ChatFlowService` に「商品検索の進め方」（search_products で検索、0 件でも語を変えて再検索、カテゴリ確認、関連順に URL 付きで回答、取得結果に基づく回答）を追加（+380 文字）。`ProductToolDefinition` の `search_products` 説明（複数語・大小全半角の非区別・limit 最大 100・関連性順、命令形は使わない既存ルール準拠）を更新。`openai-plugin/tool-catalog.json` 再生成、ADMIN_MANUAL 追記、テスト 8 件。親が PHPUnit 917 passed / verify OK を確認。`Resource/assets/js/chat-widget.js` のミラー追従（T6c フォローアップ）を依頼中。T6b は実装中。
@@ -82,8 +83,8 @@
 | **T6a** | Track B 改善方式の**オフライン確定**（全 3,123 クエリ、検索のみ・LLM なし）: NFKC・語分割・BM25 順位・top_k の比較 | worker | — | 再現スクリプト（`bench/esci/scripts/offline_search_eval.py`）と全クエリの比較表、推奨方式・パラメータ、実装上の注意（DB 互換・速度） | $0 | **完了（`Documents/ESCI_TRACK_B_OFFLINE_EVAL.md`、全 3,123 クエリ）** |
 | **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。**案 B**（スキーマ変更なし・LOWER 式）を採用） | worker | T6a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | **完了（検収済み・`ab4b549`）。Unit 945 / Matrix 66 / verify OK** |
 | **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | **完了（検収済み・`edeb194` + ミラー追従）** |
-| **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 約 $0.16/回 | 後 |
-| **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | T6d の結果次第（効果が出たら実施） |
+| **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 実測 $0.179 | **完了・ゲート通過** |
+| **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | **実行中（`s4-luna-v2-t1`）** |
 | **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker | T6d | 数字の一致・リンク切れなし | $0 | 後 |
 
 ### 進行の判定ゲート
@@ -98,6 +99,21 @@
 2. T6a の検収後: T6b と T6c を並列で依頼（製品コードの別ファイル。`ChatFlowService` / `ProductToolDefinition` と `ProductRepository` で分離）。P0 のベースラインが出ているので比較の準備が整う。
 3. T6b・T6c を検収して `main` にマージ → プラグインのコードは ESCI スタックに bind mount されているので再起動または `cache:clear` で反映 → T6d（S3-lite A/B）。
 4. ゲートを通過したら T8 → T9。
+
+### T6d: S3-lite A/B（2026-12-31、T7 後）
+
+改善前（`s3-lite`）と改善後（`s3-lite-improved`）は同じ条件（test 100 クエリ seed=300 × 1 試行、フルカタログ 79,957 件、model `openai/gpt-6-luna`）。
+
+| surface | 改善前 nDCG | 改善後 nDCG | 差 | 失敗（前 → 後） | 費用（改善後） | 平均時間（改善後） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ec-cube-standard | 0.1057 | **0.3234** | +0.2177（3.1 倍） | 0 → 0 | $0 | 0.46s |
+| mcp+llm | 0.3393 | **0.4242** | +0.0849（+25.0%） | 11 → 5 | $0.0734 | 3.3s |
+| chat+llm | 0.1926 | **0.3372** | +0.1446（+75.1%） | 21 → 2 | $0.1057 | 5.7s |
+
+- **ゲート通過**（MCP +0.0849 ≥ +0.05、相対 +25.0% ≥ +15%、失敗率も改善）→ T8 へ。
+- 標準面の 0.3234 はオフライン案 B の予測（100 クエリ top10 = 0.3296）とほぼ一致。未判定率は標準 5.1% → 30.5%、MCP 22.2% → 17.3%、chat 28.0% → 18.4%。
+- **計測環境の修正**: 1 回目は `ec-cube-standard` の 16 件と chat の HTTP 500 2 件が PostgreSQL の `SQLSTATE[53100] Disk full: could not resize shared memory segment`（Docker の `/dev/shm` 64MB）で失敗した。`bench/esci/compose.yml` の postgres に `shm_size: 1gb` を追加して再実行（上表は再実行後）。S4 の `Internal error` 34 件も同じ原因と見られる。
+- 費用: 1 回目 $0.1694 + 再実行 $0.1791。
 
 ### P0: S3-lite ベースライン（2026-12-31、T7 後・改善前）
 
