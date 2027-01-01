@@ -53,6 +53,12 @@ LLM 呼び出し（数秒）を含む並列リクエストが `database is locke
 4 並列で試すと 5 件中 3 件が 500 になった。PostgreSQL は行ロックなので並列できる
 （4 並列で 4/4 成功を確認）。S4 は約 28,000 エピソードを 8〜16 並列で回すため必須。
 
+`postgres` サービスの `shm_size` は 1GB にしている。Docker 既定の `/dev/shm` 64MB では、
+80k 商品の並列検索（T6b 後は複数 LIKE と候補 1,000 件の取得）で PostgreSQL の並列ワーカーが
+`SQLSTATE[53100]: Disk full: could not resize shared memory segment` で失敗する
+（S3-lite で `ec-cube-standard` 16 件、チャットの HTTP 500 2 件。旧実装でも S4 に 34 件あった）。
+コンテナを作り直すと反映される（`make bench-esci-up` は冪等）。
+
 ### モデル（GPT-6 Luna）の API 制約と設定
 
 実測（2026-12-31、Chat Completions）:
