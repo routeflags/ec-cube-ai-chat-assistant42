@@ -290,6 +290,51 @@ class ProductRepositorySearchTest extends TestCase
         $this->assertSame([1], array_map('intval', array_column($rows, 'id')));
     }
 
+    /**
+     * 複数規格の代表行は在庫あり優先・低価格優先で決まり、DB の行順に依存しない。
+     *
+     * 最安の規格（800 円）が在庫 0 でも、それを代表にして在庫なしと見せない。
+     */
+    public function testMultipleClassesPickInStockLowestPriceAsRepresentative(): void
+    {
+        // 在庫 0 の最安規格
+        $this->seedProduct(1, 'りんご', ['price' => 800, 'stock' => 0, 'code' => 'APPLE-1']);
+        // 在庫ありで高い規格
+        $this->connection->insert('dtb_product_class', [
+            'id' => 2,
+            'product_id' => 1,
+            'product_code' => 'APPLE-1-M',
+            'price02' => 1500,
+            'visible' => true,
+            'stock_unlimited' => false,
+        ], [
+            'visible' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+            'stock_unlimited' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+        ]);
+        $this->connection->insert('dtb_product_stock', ['product_class_id' => 2, 'stock' => 2]);
+        // 在庫ありで最安の規格
+        $this->connection->insert('dtb_product_class', [
+            'id' => 3,
+            'product_id' => 1,
+            'product_code' => 'APPLE-1-S',
+            'price02' => 1000,
+            'visible' => true,
+            'stock_unlimited' => false,
+        ], [
+            'visible' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+            'stock_unlimited' => \Doctrine\DBAL\ParameterType::BOOLEAN,
+        ]);
+        $this->connection->insert('dtb_product_stock', ['product_class_id' => 3, 'stock' => 5]);
+        $repo = $this->createRepository();
+
+        $rows = $repo->search('りんご');
+
+        $this->assertCount(1, $rows);
+        $this->assertSame(1, (int) $rows[0]['id']);
+        $this->assertSame(1000, (int) $rows[0]['price']);
+        $this->assertSame(5, (int) $rows[0]['stock']);
+    }
+
     public function testEqualScoresFallBackToUpdateDateDescThenIdDesc(): void
     {
         $this->seedProduct(10, 'ナッツ', ['search_word' => 'ナッツ', 'code' => 'NUTS', 'update_date' => '2026-12-02 00:00:00']);

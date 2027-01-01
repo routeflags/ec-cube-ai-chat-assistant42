@@ -194,8 +194,12 @@ class ProductRepository extends AbstractRepository
      * - キーワードが空・空白のみ（絞り込みなしの全件）
      * - 正規化後にトークンが無い（記号のみ等。従来のクエリ全体 LIKE）
      * - `offset + limit > 2000`（全件ページングを壊さないため任意順で返す）
-     * - 新検索の候補が 0 件（AND と OR の両方で 0 件）。クエリ側だけを NFKC するため
-     *   全角で登録された商品名には届かないことがあり、原文キーワードで従来検索を試す
+     * - 新検索の候補が 0 件（AND が 0 件で OR も 0 件、または 7 語以上で OR を行わず 0 件）。
+     *   クエリ側だけを NFKC するため全角で登録された商品名には届かないことがあり、
+     *   原文キーワードで従来検索を試す
+     *
+     * 新検索は商品 ID ごとに 1 行（複数規格は在庫あり優先・低価格優先で代表を選ぶ）を返す。
+     * フォールバックの従来検索は従来どおり規格ごとの行を返す。
      *
      * @param string      $keyword  検索キーワード（name / search_word / product_code を検索）
      * @param int|null    $categoryId カテゴリ ID（NULL なら全カテゴリ対象）
@@ -439,19 +443,55 @@ class ProductRepository extends AbstractRepository
         $ordered = [];
         foreach ($grouped as $rows) {
             // 複数規格の商品は価格・在庫の違いで詳細行が複数返るため、
-            // 商品 ID ごとに先頭の 1 行だけ残して重複 ID を出さない。
-            $seenIds = [];
-            foreach ($rows as $row) {
-                $id = (int) $row['id'];
-                if (isset($seenIds[$id])) {
-                    continue;
-                }
-                $seenIds[$id] = true;
-                $ordered[] = $row;
-            }
+            // 商品 ID ごとに代表の 1 行だけ返して重複 ID を出さない。
+            $ordered[] = $this->pickRepresentativeRow($rows);
         }
 
         return count($ordered) > $limit ? array_slice($ordered, 0, $limit) : $ordered;
+    }
+
+    /**
+     * 複数規格の詳細行から代表の 1 行を選ぶ。
+     *
+     * 在庫あり（無制限を含む）を優先し、次に価格が低い行を選ぶ。完全に同値なら
+     * 先頭行。DB の行順（PostgreSQL / MySQL / SQLite で異なる）に依存しない。
+     *
+     * @param array<int, array<string, mixed>> $rows
+     *
+     * @return array<string, mixed>
+     */
+    private function pickRepresentativeRow(array $rows): array
+    {
+        $best = $rows[0];
+        foreach ($rows as $row) {
+            $bestAvailable = $this->isRowAvailable($best) ? 0 : 1;
+            $rowAvailable = $this->isRowAvailable($row) ? 0 : 1;
+            if ($rowAvailable !== $bestAvailable) {
+                if ($rowAvailable < $bestAvailable) {
+                    $best = $row;
+                }
+                continue;
+            }
+            if ((int) ($row['price'] ?? PHP_INT_MAX) < (int) ($best['price'] ?? PHP_INT_MAX)) {
+                $best = $row;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * 販売可能在庫があるか（在庫なし・在庫数 0 でなく、無制限を含む）。
+     *
+     * @param array<string, mixed> $row
+     */
+    private function isRowAvailable(array $row): bool
+    {
+        if (!empty($row['stock_unlimited'])) {
+            return true;
+        }
+
+        return (int) ($row['stock'] ?? 0) > 0;
     }
 
     /**
