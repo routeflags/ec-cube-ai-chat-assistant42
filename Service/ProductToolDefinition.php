@@ -118,17 +118,25 @@ final class ProductToolDefinition
             'name' => 'search_products',
             'title' => '商品を検索する',
             'description' => '商品名・検索ワード・商品コードを対象にキーワード検索し、カテゴリでも絞り込めます。'
-                . '価格は税抜価格です（EC-CUBE の price02 は税抜保存）。'
+                . '結果は関連性の高い順です。'
+                . '0 件のときは語を短くする・別の言い方やブランド名・型番に変えると見つかりやすくなります。'
+                . '価格は税抜価格です。'
                 . '各商品の url は、ショップの商品詳細ページの絶対 URL です。',
             'annotations' => self::READ_ONLY_ANNOTATIONS,
             'security_schemes' => self::CATALOG_SECURITY,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
-                    'keyword' => ['type' => 'string', 'description' => '検索キーワード'],
+                    'keyword' => [
+                        'type' => 'string',
+                        'description' => '検索キーワード。複数の語は空白で区切って指定でき、'
+                            . 'すべての語を含む商品を優先、見つからないときは一部の語でも検索します。'
+                            . '大文字小文字・全角半角は区別しません。'
+                            . '短い語や商品名の一部でも検索できます。',
+                    ],
                     'category_id' => ['type' => 'integer', 'description' => 'カテゴリ ID'],
-                    'limit' => ['type' => 'integer', 'description' => '取得件数上限（デフォルト: 20）', 'default' => 20],
-                    'offset' => ['type' => 'integer', 'description' => 'オフセット（デフォルト: 0）', 'default' => 0],
+                    'limit' => ['type' => 'integer', 'description' => '取得件数上限（デフォルト: 20、最大: 100）', 'default' => 20],
+                    'offset' => ['type' => 'integer', 'description' => '関連性順の何件目から取得するか（デフォルト: 0）', 'default' => 0],
                 ],
             ],
         ],
