@@ -59,6 +59,7 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T6a 完了（検収）**。全 3,123 クエリの比較（`Documents/ESCI_TRACK_B_OFFLINE_EVAL.md`）。標準 0.0969 → 語分割 AND→OR＋BM25 で 0.3610（案 A 0.3547 / 案 B 0.3460、top10）。正規化だけでは +0.045、語分割 AND→OR が +0.20、BM25 順位が +0.06〜0.08。S4 検算は 0.096872 対実測 0.096339（シード順再現で 0.096722、リスト一致 99.3%）。**T6b は案 B（スキーマ変更なし）を採用**し、案 A（正規化テーブル）は S3-lite の結果を見ての後続判断とする。pytest 248 passed / 10 skipped（ローカルの symlink 由来の 1 件は fixtures を実体コピーして解消）。T6b と T6c を並列で依頼。
 - 2026-12-31: **再開**（ユーザー指示）。T6a に続きの作業を依頼。ESCI スタックを再起動（冪等）。
 - 2026-12-31: **一時停止**（ユーザー指示）。ESCI の Docker スタックは停止（ボリューム・データは保持）。T6a に進捗保存と終了を連絡済み。再開時は `ESCI_APP_ENV=prod make bench-esci-up`（冪等）→ T6a の検収 → T6b/T6c。
 - 2026-12-31: **P0 完了（S3-lite ベースライン）**。実環境を用意して `make bench-esci-smoke` を 1 回実行。標準 0.1057 / MCP 0.3393 / chat 0.1926、費用 $0.1568。**T6a（オフライン評価）を worker に依頼中**。
@@ -75,9 +76,9 @@
 | ID | タスク | 担当 | 依存 | 完了条件 | 費用 | 状態 |
 | --- | --- | --- | --- | --- | ---: | --- |
 | **P0** | 実環境の準備と **S3-lite 実測 1 回**（T7 後・改善前のベースライン） | 親 | T4・T7（済） | `bench/.esci-data/runs/s3-lite` に 3 面（`ec-cube-standard` / `mcp+llm` / `chat+llm`）の `summary.md` と `records.jsonl`。カタログ 79,957 件・test 100 クエリ（seed=300）× 1 試行 | 実測 $0.157 | **完了（S3-lite ベースライン）** |
-| **T6a** | Track B 改善方式の**オフライン確定**（全 3,123 クエリ、検索のみ・LLM なし）: NFKC・語分割・BM25 順位・top_k の比較 | worker | — | 再現スクリプト（`bench/esci/scripts/offline_search_eval.py`）と全クエリの比較表、推奨方式・パラメータ、実装上の注意（DB 互換・速度） | $0 | **再開（`feature/bench-offline-eval` の続きから）** |
-| **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。T6a の推奨に従う） | worker | T6a | PHP 変更 + ユニットテスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | T6a の検収後 |
-| **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | T6b と並列可（ファイル重複に注意） |
+| **T6a** | Track B 改善方式の**オフライン確定**（全 3,123 クエリ、検索のみ・LLM なし）: NFKC・語分割・BM25 順位・top_k の比較 | worker | — | 再現スクリプト（`bench/esci/scripts/offline_search_eval.py`）と全クエリの比較表、推奨方式・パラメータ、実装上の注意（DB 互換・速度） | $0 | **完了（`Documents/ESCI_TRACK_B_OFFLINE_EVAL.md`、全 3,123 クエリ）** |
+| **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。**案 B**（スキーマ変更なし・LOWER 式）を採用） | worker | T6a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | **依頼中（`feature/search-improve`）** |
+| **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | **依頼中（`feature/chat-search-prompt`、T6b と並列）** |
 | **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 約 $0.16/回 | 後 |
 | **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | T6d の結果次第（効果が出たら実施） |
 | **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker | T6d | 数字の一致・リンク切れなし | $0 | 後 |
