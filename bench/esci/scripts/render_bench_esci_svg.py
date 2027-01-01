@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Render Resource/images/bench-esci.svg from the S4 (test 3,123 x 3 trials) numbers.
+"""Render Resource/images/bench-esci.svg from the latest S4 numbers.
 
-Values are copied verbatim from Documents/ESCI_BENCH_RESULTS.md §4.1
-(`esci_repo_ndcg` / `esci_challenge_ndcg`). Re-run after editing that table:
+Track B values are copied verbatim from Documents/ESCI_BENCH_RESULTS.md §4.4
+(T6b/T6c/T7 後の再計測: test 3,123 x 1 trial). Track A values are copied from
+§4.1 (S4: test 3,123 x 3 trials, unchanged). Both are
+`esci_repo_ndcg` / `esci_challenge_ndcg`; the two panels are different tasks
+and different runs, and the chart says so. Re-run after editing those tables:
 
     python3 bench/esci/scripts/render_bench_esci_svg.py
 
@@ -13,7 +16,7 @@ The SVG is committed; this script is the record of how the chart was built
 from pathlib import Path
 
 W = 760
-H = 502
+H = 534
 LEFT = 32
 PLOT_X0 = 218  # bar start (axis)
 PLOT_X1 = 716  # bar end for the upper tick
@@ -25,15 +28,17 @@ INK = "#1f2328"
 MUTED = "#57606a"
 GRID = "#d0d7de"
 
-# Track B: search the live catalogue (79,957 products), axis 0..0.40.
+# Track B: search the live catalogue (79,957 products), axis 0..0.50.
+# Values: Documents/ESCI_BENCH_RESULTS.md §4.4 (1 trial, after T6b/T6c/T7).
 TRACK_B = [
-    ("mcp+llm (LLM + MCP tools)", 0.3208, 0.3098, TEAL),
-    ("chat+llm (web chat API)", 0.2066, 0.2002, TEAL),
-    ("ec-cube-standard (no LLM)", 0.0963, 0.0926, GRAY),
+    ("mcp+llm (LLM + MCP tools)", 0.4362, 0.4227, TEAL),
+    ("chat+llm (web chat API)", 0.3523, 0.3398, TEAL),
+    ("ec-cube-standard (no LLM)", 0.3466, 0.3363, GRAY),
 ]
-TRACK_B_MIN, TRACK_B_MAX, TRACK_B_TICKS = 0.0, 0.40, [0.0, 0.10, 0.20, 0.30, 0.40]
+TRACK_B_MIN, TRACK_B_MAX, TRACK_B_TICKS = 0.0, 0.50, [0.0, 0.10, 0.20, 0.30, 0.40, 0.50]
 
 # Track A: re-rank the ESCI candidate set (official Task 1 format), axis 0.70..0.95.
+# Values: Documents/ESCI_BENCH_RESULTS.md §4.1 (3 trials, earlier run, unchanged).
 TRACK_A = [
     ("llm-candidates \u00b7 title-only", 0.8949, 0.9053, TEAL),
     ("llm-candidates \u00b7 title+full", 0.8884, 0.8986, TEAL),
@@ -95,7 +100,7 @@ def render() -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" font-family="Helvetica, Arial, sans-serif">',
         f'<rect width="{W}" height="{H}" rx="10" fill="#ffffff"/>',
         f'<text x="{LEFT}" y="28" font-size="17" font-weight="700" fill="{INK}">Amazon ESCI \u2014 product search and ranking quality (nDCG)</text>',
-        f'<text x="{LEFT}" y="47" font-size="11" fill="{MUTED}">openai/gpt-6-luna \u00b7 ESCI Task 1 (product_locale=jp, small_version=1) \u00b7 test 3,123 queries \u00d7 3 trials</text>',
+        f'<text x="{LEFT}" y="47" font-size="11" fill="{MUTED}">openai/gpt-6-luna \u00b7 ESCI Task 1 (product_locale=jp, small_version=1) \u00b7 test 3,123 queries</text>',
         f'<text x="{LEFT}" y="61" font-size="11" fill="{MUTED}">Failures score 0 and stay in the denominator (full-query denominator) \u00b7 higher is better (max 1.000)</text>',
         f'<rect x="{LEFT}" y="72" width="12" height="12" rx="2" fill="{TEAL}"/>',
         f'<text x="{LEFT + 17}" y="82" font-size="12" fill="{INK}">LLM surface (gpt-6-luna)</text>',
@@ -105,7 +110,7 @@ def render() -> str:
     y = panel(
         out,
         "Track B \u2014 search the EC-CUBE catalogue (79,957 products)",
-        "axis 0\u20130.40",
+        "1 trial \u00b7 axis 0\u20130.50",
         TRACK_B,
         TRACK_B_MIN,
         TRACK_B_MAX,
@@ -115,7 +120,7 @@ def render() -> str:
     panel(
         out,
         "Track A \u2014 re-rank the ESCI candidate set (official Task 1 format)",
-        "axis 0.70\u20130.95",
+        "3 trials \u00b7 axis 0.70\u20130.95",
         TRACK_A,
         TRACK_A_MIN,
         TRACK_A_MAX,
@@ -124,10 +129,11 @@ def render() -> str:
     )
     foot = [
         "Bar label = esci_repo_ndcg / esci_challenge_ndcg (ESCI repo weights and KDD Cup 2022 ESCI Challenge weights).",
-        "Track A re-ranks ESCI candidates; Track B searches the live catalogue. Different tasks \u2014 not comparable across panels.",
+        "Track B: 1-trial re-measurement after the search and chat changes (T6b/T6c) and the harness fix (T7).",
+        "Track A: the earlier 3-trial run, unchanged. Different tasks and runs \u2014 not comparable across panels.",
         "llm-candidates / mcp+llm: seed=300 \u00b7 reasoning_effort=none \u00b7 max_completion_tokens=1600.",
-        "Chat: product Config::max_tokens (default 4096), no seed, no temperature. "
-        "Source: Documents/ESCI_BENCH_RESULTS.md \u00a74 \u00b7 bench/esci/README.md",
+        "Chat: product Config::max_tokens (default 4096), no seed, no temperature.",
+        "Source: Documents/ESCI_BENCH_RESULTS.md \u00a74.1 (Track A) / \u00a74.4 (Track B) \u00b7 bench/esci/README.md",
     ]
     for i, line in enumerate(foot):
         out.append(

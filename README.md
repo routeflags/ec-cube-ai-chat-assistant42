@@ -356,19 +356,23 @@ questions:
   official Task 1 format, next to baselines run on the same candidates.
 
 **Track A and Track B are different tasks** (ordering a known candidate set vs. searching the whole
-catalogue). Read them separately; do not compare numbers across tracks.
+catalogue). Read them separately; do not compare numbers across tracks. The numbers land at about
+0.89 for Track A (re-ranking) and 0.35–0.44 for Track B (catalogue search).
 
 ![Amazon ESCI nDCG: Track B catalogue search and Track A candidate re-ranking](Resource/images/bench-esci.svg)
 
-### Track B — EC-CUBE catalogue search
+### Track B — EC-CUBE catalogue search (1 trial, after the search and chat changes)
 
 | Surface | `esci_repo_ndcg` | `esci_challenge_ndcg` |
 | --- | ---: | ---: |
-| `ec-cube-standard` — stock EC-CUBE search, no LLM | 0.0963 | 0.0926 |
-| `chat+llm` — web chat API | 0.2066 | 0.2002 |
-| `mcp+llm` — LLM with MCP tools | **0.3208** | **0.3098** |
+| `ec-cube-standard` — stock EC-CUBE search, no LLM | 0.3466 | 0.3363 |
+| `chat+llm` — web chat API | 0.3523 | 0.3398 |
+| `mcp+llm` — LLM with MCP tools | **0.4362** | **0.4227** |
 
-### Track A — ESCI candidate re-ranking (official Task 1 format)
+Before the search and chat changes the same three surfaces scored 0.0963 / 0.3208 /
+0.2066 (old S4, 3 trials; [Documents/ESCI_BENCH_RESULTS.md](Documents/ESCI_BENCH_RESULTS.md) §4.1).
+
+### Track A — ESCI candidate re-ranking (official Task 1 format, 3 trials)
 
 | Ranker | `esci_repo_ndcg` | `esci_challenge_ndcg` |
 | --- | ---: | ---: |
@@ -380,9 +384,10 @@ catalogue). Read them separately; do not compare numbers across tracks.
 
 ### What this shows
 
-- **MCP tools make the store searchable by an LLM.** `mcp+llm` reaches 0.3208 — more than three
-  times the stock EC-CUBE search (0.0963) — and beats the web chat surface (0.2066). Stock search
-  matches the whole query with `LIKE`, so most natural-language queries return nothing.
+- **MCP tools remain the strongest of the three search surfaces.** `mcp+llm` reaches
+  0.4362, ahead of the web chat API (0.3523) and the stock EC-CUBE search (0.3466). Stock
+  search used to match the whole query with `LIKE` and mostly return nothing; it now
+  splits the query into terms (`OR`) and re-ranks the candidates with BM25.
 - **The LLM re-ranker is ahead of the classic baselines on the official task.** Title-only
   `llm-candidates` scores 0.8949 against 0.8441 for BM25 on titles and 0.7468 for a random shuffle,
   with about a quarter of the input tokens that title + full text needs (0.8884).
@@ -392,12 +397,18 @@ catalogue). Read them separately; do not compare numbers across tracks.
 
 ### Conditions and notes
 
-- Model `openai/gpt-6-luna`; test split 3,123 queries / 88,789 judgements; 3 trials per surface
-  (9,369 episodes per surface). `llm-candidates` and `mcp+llm` use `seed=300`,
-  `reasoning_effort=none` and `max_completion_tokens=1600`; `chat+llm` goes through the
-  product and uses `Config::max_tokens` (default 4096), sending neither `seed` nor
-  `temperature`. Failures (empty answer, API error) score 0 and stay in the
-  full-query denominator.
+- Model `openai/gpt-6-luna`; test split 3,123 queries / 88,789 judgements. **Track B is 1 trial
+  per surface (3,123 episodes), measured after the search and chat changes (T6b/T6c) and the
+  harness fix (T7); Track A is the earlier 3-trial run (9,369 episodes per surface).**
+  `llm-candidates` and `mcp+llm` use `seed=300`, `reasoning_effort=none` and
+  `max_completion_tokens=1600`; `chat+llm` goes through the product and uses
+  `Config::max_tokens` (default 4096), sending neither `seed` nor `temperature`. Failures
+  (empty answer, API error) score 0 and stay in the full-query denominator.
+- **Track B was re-measured; Track A was not.** T7 removed the tool-result truncation and
+  added one final answer turn after `max_tool_calls`, so the Track B numbers are not on the
+  same conditions as the earlier run. The before/after comparison, and a same-condition A/B
+  at 100 queries, are in
+  [Documents/ESCI_BENCH_RESULTS.md](Documents/ESCI_BENCH_RESULTS.md) §4.4.
 - `temperature` was requested as 0.0, but gpt-6-luna rejects 0.0, so it is not sent (model default).
 - Two nDCG weightings are reported side by side because the upstream repository is inconsistent:
   `esci_repo_ndcg` (E=1, S=0.01, C=0.1, I=0) and `esci_challenge_ndcg` (E=1, S=0.1, C=0.01, I=0).
@@ -405,7 +416,7 @@ catalogue). Read them separately; do not compare numbers across tracks.
 - The published ESCI README's nDCG 0.83 is an overall baseline on a different setup and weighting;
   it is not directly comparable to these values.
 - Results: [Documents/ESCI_BENCH_RESULTS.md](Documents/ESCI_BENCH_RESULTS.md) (S3 pilot §3, S4 full
-  run §4, caveats §6). Method, scoring and constraints:
+  run §4.1, S4 re-measurement after the changes §4.4, caveats §6). Method, scoring and constraints:
   [bench/esci/README.md](bench/esci/README.md). Issue: #42.
 
 ## τ²-bench — orders, conversation and policy compliance

@@ -14,9 +14,12 @@
 | S2 | 開発用スモーク（train 5 件 × 1 回） | **完了**（§2） |
 | S3 | パイロット（test 100 件 × 3 試行、GPT-6 Luna） | **完了**（§3） |
 | S4 | 拡張実験（test 全 3,123 件 × 3 試行、GPT-6 Luna） | **完了**（§4） |
+| S4 再計測 | 改善後（T6b・T6c・T7 後）の拡張実験（test 全 3,123 件 × 1 試行） | **完了**（§4.4） |
 | S5 | Task 2/3 | 未着手（別計画） |
 
 **S4 の実費は $25.57（ランナー上限合計 $72、承認上限 $75）。すべて実測。未実行の測定点は「未計測」と明記。**
+
+改善後の S4 再計測（1 試行、§4.4）の実費は $5.1721。
 
 ---
 
@@ -285,6 +288,8 @@ ESCI テストの内訳: scoring 29 / dataset 27 / runner 62 / baselines 11 / fi
 
 ### 4.1 結果（全クエリ分母、失敗は 0 点）
 
+（この節の数値は T7 前・改善前の旧条件下の記録。T6b・T6c・T7 後の再計測は §4.4。）
+
 | track | 面 | 条件 | n | 失敗 | ESCI repo nDCG | ESCI challenge nDCG | nDCG@10 (repo) | P@10 | R@10 | Exact@1 | 完全順位 | 未判定率 | 架空 ID 率 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A | random | — | 9,369 | 0 | 0.7468 | 0.7707 | 0.5402 | 0.4771 | 0.4395 | 0.4755 | 1.0000 | 0.0000 | 0.0000 |
@@ -364,6 +369,112 @@ ESCI テストの内訳: scoring 29 / dataset 27 / runner 62 / baselines 11 / fi
   上の S4 の数値（特に `mcp+llm` の失敗 1,213 件・`empty_output` 272 件・nDCG）は
    新既定とは同じ条件ではない。S4 の数値・表は書き換えず、旧条件の記録として残す。
    再実行・比較の方法は §5.2 と `bench/esci/README.md` §10（S3-lite 回帰ゲート）を参照。
+   T7 後の再計測は §4.4。
+
+### 4.4 改善後の S4 再計測（T6b・T6c・T7 後、test 全 3,123 クエリ × 1 試行）
+
+T6b・T6c の製品改善、T7 のハーネス修正、PostgreSQL の `shm_size: 1gb` を入れたあとに
+Track B 3 面を再計測した。**§4.1〜§4.3 の旧 S4 の数値・表は書き換えず、旧条件の記録と
+して残す。**
+
+- 実行: `bench/.esci-data/runs/s4-luna-v2-t1/`（2027-01-01 19:02〜20:12 JST、約 70 分）。
+  test 全 3,123 クエリ × **1 試行** × Track B 3 面。Track A は再実行していない
+  （§4.1 の旧 S4・3 試行のまま）。
+- 製品コードの改善（取り込み済み）:
+  - **T6b**: `ProductRepository::search()` を語分割 AND→OR ＋ 候補内 BM25 再ランクに
+    変更（案 B。`ProductSearchNormalizer` / `ProductSearchRanker` を追加）。
+  - **T6c**: チャットのシステムプロンプトに「商品検索の進め方」（0 件でも語を変えて
+    再検索）を追加し、`search_products` の説明を更新。
+  - 詳細とオフライン評価: [ESCI_TRACK_B_OFFLINE_EVAL.md](ESCI_TRACK_B_OFFLINE_EVAL.md)、
+    [BENCH_NEXT_PLAN.md](BENCH_NEXT_PLAN.md) §6。
+- ハーネスの修正（T7、旧 S4 との違い）: MCP ツール結果の切り詰め既定を**無制限**
+  （`--max-tool-result-chars 0`）にし、`max_tool_calls`（8）到達後に**最終回答ターン
+  を 1 回**行う。`manifest.json` の `tool_result` は `max_chars: 0` / `truncation:
+  unlimited`、`records.jsonl` の `tool_result_truncations` は全件 0。
+- 環境: ESCI 専用 EC-CUBE `ESCI_APP_ENV=prod`、PostgreSQL 17 の `shm_size: 1gb`
+  （`31f9481` / `6b8b3ff`。Docker 既定の `/dev/shm` 64MB では 4 並列時に
+  `SQLSTATE[53100] Disk full: could not resize shared memory segment` で失敗した）、
+  カタログ 79,957 件（フル、`--no-seed-fixtures`）。
+- 条件: モデル `openai/gpt-6-luna`、concurrency 8、予算上限は面ごと $4。
+  `mcp+llm` は `seed=300`・`max_completion_tokens=1600`・`reasoning_effort=none`。
+  `chat+llm` は製品経由で `Config::max_tokens`（既定 4096）を使い、`seed` も
+  `temperature` も送らない。温度は今回も送っていない（`temperature_requested: 0.0`
+  / `temperature_applied: null`）。
+
+**結果（全クエリ分母、失敗は 0 点）**
+
+| 面 | n | 失敗 | 内訳 | ESCI repo nDCG | ESCI challenge nDCG | nDCG@10 (repo) | P@10 | R@10 | Exact@1 | 未判定率 | 費用 | 平均所要 |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ec-cube-standard` | 3,123 | 0 | — | 0.3466 | 0.3363 | 0.4208 | 0.3051 | 0.3048 | 0.5427 | 28.43% | $0 | 883 ms |
+| `mcp+llm` | 3,123 | 67 | `empty_ranking` 67 | 0.4362 | 0.4227 | 0.5046 | 0.3565 | 0.3536 | 0.6795 | 17.92% | $2.0288 | 4,603 ms |
+| `chat+llm` | 3,123 | 27 | `empty_ranking` 19、`chat_error` 8 | 0.3523 | 0.3398 | 0.4185 | 0.2463 | 0.2771 | 0.6635 | 19.44% | $3.1433 | 6,062 ms |
+
+- 合計費用 **$5.1721**。1 エピソードあたりでは `mcp+llm` $0.00065（旧 S4
+  $0.00076）、`chat+llm` $0.00101（旧 S4 $0.00081）。
+- `chat+llm` の `chat_error` 8 件は製品が返した HTTP 500「AI 応答の生成中にエラーが
+  発生しました。」（製品の応答生成エラー）。HTML のシステムエラー画面は 0。
+- `empty_output` は 3 面とも 0（旧 S4 は `mcp+llm` 272・`chat+llm` 11）。T7 の
+  最終回答ターンで解消した。
+- 完全順位率・架空 ID 率は 3 面とも 0（旧 S4 と同じ。Track B は候補全件を返さない）。
+
+**旧 S4（§4.1、3 試行・T7 前・改善前）との比較**
+
+| 面 | ESCI repo nDCG（旧 → 新） | 差 | 倍率 | ESCI challenge nDCG（旧 → 新） | 差 | 倍率 |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| `ec-cube-standard` | 0.0963 → **0.3466** | +0.2503 | 3.6 倍 | 0.0926 → **0.3363** | +0.2437 | 3.6 倍 |
+| `mcp+llm` | 0.3208 → **0.4362** | +0.1154 | +36.0% | 0.3098 → **0.4227** | +0.1128 | +36.4% |
+| `chat+llm` | 0.2066 → **0.3523** | +0.1457 | +70.5% | 0.2002 → **0.3398** | +0.1396 | +69.7% |
+
+| 面 | 失敗（旧 → 新） | 失敗率（旧 → 新） | 未判定率（旧 → 新） | nDCG@10 (repo)（旧 → 新） |
+| --- | ---: | ---: | ---: | ---: |
+| `ec-cube-standard` | 34 → 0 | 0.36% → 0% | 5.54% → 28.43% | 0.1141 → 0.4208 |
+| `mcp+llm` | 1,213 → 67 | 12.9% → 2.1% | 20.64% → 17.92% | 0.3791 → 0.5046 |
+| `chat+llm` | 1,946 → 27 | 20.8% → 0.9% | 26.81% → 19.44% | 0.2498 → 0.4185 |
+
+**同じ条件での前後比較（S3-lite A/B、100 クエリ × 1 試行）**
+
+旧→新の差には製品コード（T6b・T6c）とハーネス（T7）の両方が効いているため、製品改善
+だけの効果は同じ条件で測った S3-lite A/B で読む。両方とも T7 後・フルカタログ（79,957
+件投入）・`openai/gpt-6-luna`・concurrency 4・`seed=300` で、違うのは製品コードだけ
+（`bench/.esci-data/runs/s3-lite/`（改善前）と `s3-lite-improved/`（改善後））。
+
+| 面 | 改善前 `esci_repo_ndcg` | 改善後 `esci_repo_ndcg` | 差 | 倍率 | 失敗（前 → 後） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ec-cube-standard` | 0.1057 | **0.3234** | +0.2177 | 3.1 倍 | 0 → 0 |
+| `mcp+llm` | 0.3393 | **0.4242** | +0.0849 | +25.0% | 11 → 5 |
+| `chat+llm` | 0.1926 | **0.3372** | +0.1446 | +75.1% | 21 → 2 |
+
+- 方向と大きさは S4 再計測と一致する（標準は 3 倍前後、`mcp+llm` +25〜36%、
+  `chat+llm` +70% 前後）。
+- `ec-cube-standard` の 0.3234 はオフライン評価（案 B、100 クエリ top10 = 0.3296）、
+  S4 再計測の 0.3466 は案 B の全 3,123 クエリ top10 = 0.3460 とほぼ一致する
+  （[ESCI_TRACK_B_OFFLINE_EVAL.md](ESCI_TRACK_B_OFFLINE_EVAL.md) §2.1）。
+
+**読み方の注意**
+
+1. **1 試行 vs 3 試行**: 新 S4 は 1 試行（3,123 エピソード/面）、旧 S4 は 3 試行
+   （9,369 エピソード/面）。同じクエリ集合でも試行数が違い、1 試行のほうが標本分散は
+   大きい。ただし差（+0.11〜+0.25）は S3-lite A/B でも同じ方向・大きさで出ている。
+2. **T7 前後でハーネス条件が違う**: 旧 S4 は MCP ツール結果を 4,000 文字で切り詰め
+   （`--max-tool-result-chars 4000`）、`max_tool_calls` 到達後に最終回答ターンなし。
+   新 S4 は無制限・最終回答ターン 1 回。したがって旧→新の差は製品改善（T6b・T6c）と
+   ハーネス（T7）の合効果で、製品改善単独の効果は上の S3-lite A/B で読む。
+3. **Track A は再計測していない**: Track A（`random` / `bm25-*` / `llm-candidates`）の
+   数値は §4.1 の旧 S4（3 試行）のまま。Track A は今回の変更（`ProductRepository::
+   search()` とチャットのプロンプト）の影響を受けない。
+4. **未判定率は標準で上がる**: `ec-cube-standard` の未判定率は 5.54% → 28.43%。語分割
+   OR 検索で 0 件が減り、qrels に無い商品も返すようになったためで、失敗ではない。
+   `mcp+llm`・`chat+llm` は低下した（20.64% → 17.92%、26.81% → 19.44%）。
+5. **旧 S4 の `Internal error` 34 件は `/dev/shm` が原因と推定**: 旧 S4 の
+   `ec-cube-standard` 34 件（`mcp_error: Internal error`）と `chat+llm` の HTML の
+   HTTP 500 23 件は、PostgreSQL の `/dev/shm`（Docker 既定 64MB）不足による並列検索
+   の失敗と見られる（`bench/esci/README.md` §1、`31f9481`）。新 S4 は `shm_size: 1gb`
+   で実行し、`ec-cube-standard` の失敗は 0。
+6. **新 S4 の `chat+llm` HTTP 500 8 件は製品の応答生成エラー**: 製品のエラーメッセージ
+   を返したもので、HTML の 500 は 0。過渡障害との切り分けは記録からはできないため、
+   失敗（0 点）として分母に含めた。
+7. **§4.3 の 3・§6 の 5 は T6b で解消**: クエリ全体 LIKE による 0 件が主因だった標準
+   検索は、語分割 OR ＋ 候補内 BM25 に変わった（§4.3 の数値は旧実装の記録）。
 
 ---
 
@@ -453,7 +564,8 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat
    Lucene とは一致しない。
 5. **Track B のカタログと標準検索**: ESCI クエリに LIKE で当たらない商品名が多いため、
    標準検索はほぼ 0 件になる。クエリ全体 LIKE のため、語分割して検索する条件を
-   別途定義するかは要相談（製品コードは変更しない前提）。
+   別途定義するかは要相談（製品コードは変更しない前提。T6b で語分割 AND→OR ＋ 候補内
+   BM25 に変更済み。再計測は §4.4）。
 6. **温度**: 依頼は 0.0 だったが gpt-6-luna は 0.0 を拒否する（既定 1 のみ）。
    全サーフェスで温度は送っていない（chat 面の製品コードも温度を送らない）。
    manifest に `temperature_requested: 0.0` / `temperature_applied: null` を記録。
@@ -468,8 +580,9 @@ PYTHONPATH=bench uv run --project bench python -m esci.runner run --surface chat
 ## 7. 残作業
 
 - 結果を Issue #42 に進捗コメントとして投稿する（S3/S4 完了報告）。
-- 必要なら Track B の検索条件（語分割）を別途定義（要相談）。
+- T6b で Track B の検索条件（語分割 AND→OR ＋ 候補内 BM25、案 B）を実装済み
+  （§4.4）。案 A（正規化テーブル）は未着手。
 - MCP レート制限を超える並列測定が必要なら製品定数の扱いを相談（現状は未変更）。
-- T7 後・T4 の S3-lite 実測（`make bench-esci-smoke` 1 回）は未実施。手順は
-  `bench/esci/README.md` §10。S4 の数値は T7 前の旧条件のまま（§4.3 の 7 を参照）。
+- S3-lite の改善前後 A/B（T6d）と S4 再計測（T8、1 試行）は完了（§4.4）。
+  §4.1 の S4 の数値は T7 前の旧条件のまま（§4.3 の 7 を参照）。
 - S5（Task 2/3）は別計画。

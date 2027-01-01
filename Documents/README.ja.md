@@ -341,19 +341,21 @@ Browser AI / AI Agent
 - **Track B — 実際のカタログを検索。** EC-CUBE のカタログ（79,957 商品）から、EC-CUBE 標準検索、LLM + MCP ツール、Web チャット API の 3 方式で回答します。
 - **Track A — ESCI の候補を並べ替え。** ESCI が渡す候補リストを公式 Task 1 の形式で LLM に並べ替えさせ、同じ候補で自前計測したベースラインと比べます。
 
-**Track A と Track B は別のタスクです**（与えられた候補の順位付け vs. カタログ全体からの検索）。別々に読み、トラックをまたいで数字を比べないでください。
+**Track A と Track B は別のタスクです**（与えられた候補の順位付け vs. カタログ全体からの検索）。別々に読み、トラックをまたいで数字を比べないでください。数字は Track A（再ランキング）が 0.89 前後、Track B（カタログ検索）が 0.35〜0.44 です。
 
 ![Amazon ESCI の nDCG: Track B カタログ検索と Track A 候補の再ランキング](../Resource/images/bench-esci.svg)
 
-### Track B — EC-CUBE のカタログ検索
+### Track B — EC-CUBE のカタログ検索（1 試行、検索・チャットの改善後）
 
 | 面 | `esci_repo_ndcg` | `esci_challenge_ndcg` |
 | --- | ---: | ---: |
-| `ec-cube-standard` — EC-CUBE 標準検索（LLM なし） | 0.0963 | 0.0926 |
-| `chat+llm` — Web チャット API | 0.2066 | 0.2002 |
-| `mcp+llm` — LLM + MCP ツール | **0.3208** | **0.3098** |
+| `ec-cube-standard` — EC-CUBE 標準検索（LLM なし） | 0.3466 | 0.3363 |
+| `chat+llm` — Web チャット API | 0.3523 | 0.3398 |
+| `mcp+llm` — LLM + MCP ツール | **0.4362** | **0.4227** |
 
-### Track A — ESCI 候補の再ランキング（公式 Task 1 の形式）
+検索とチャットの改善前は同じ 3 方式で 0.0963 / 0.3208 / 0.2066 でした（旧 S4・3 試行、[ESCI_BENCH_RESULTS.md](ESCI_BENCH_RESULTS.md) §4.1）。
+
+### Track A — ESCI 候補の再ランキング（公式 Task 1 の形式、3 試行）
 
 | 順位付け | `esci_repo_ndcg` | `esci_challenge_ndcg` |
 | --- | ---: | ---: |
@@ -365,17 +367,18 @@ Browser AI / AI Agent
 
 ### この計測で分かること
 
-- **MCP ツールがあると LLM が店舗を検索できるようになる。** `mcp+llm` は 0.3208 で、EC-CUBE 標準検索（0.0963）の 3 倍超、Web チャット面（0.2066）も上回ります。標準検索はクエリ全体を `LIKE` で照合するため、自然文のクエリでは大半が 0 件になります。
+- **MCP ツールが 3 方式の中では最も高い。** `mcp+llm` は 0.4362 で、Web チャット API（0.3523）、EC-CUBE 標準検索（0.3466）を上回ります。標準検索は以前クエリ全体を `LIKE` で照合して大半が 0 件でしたが、いまは語分割（`OR`）と候補内 BM25 再ランクで検索します。
 - **LLM の再ランキングは公式タスクで古典的なベースラインを上回る。** タイトルのみの `llm-candidates` は 0.8949 で、タイトルの BM25 0.8441、ランダム 0.7468 を上回り、入力トークンはタイトル + 本文（0.8884）の約 4 分の 1 です。
 - **外部と比べられる。** ESCI はタスク・正解ラベル・ベースラインの考え方（random / BM25）が公開されています。同じ候補・同じ条件で random と BM25 を自前で実装・計測しているので、研究コミュニティと同じタスクの上で数字を読めます。
 
 ### 条件と注意
 
-- モデル `openai/gpt-6-luna`、test 3,123 クエリ / 88,789 判定、各面 3 試行（1 面 9,369 エピソード）。`llm-candidates` と `mcp+llm` は `seed=300`・`reasoning_effort=none`・`max_completion_tokens=1600`、`chat+llm` は製品経由で `Config::max_tokens`（既定 4096）を使い、`seed` も `temperature` も送りません。失敗（回答なし・API エラー）は 0 点として全クエリ分母に含めます。
+- モデル `openai/gpt-6-luna`、test 3,123 クエリ / 88,789 判定。**Track B は各面 1 試行（1 面 3,123 エピソード）で、検索・チャットの改善（T6b・T6c）とハーネス修正（T7）の後に計測しました。Track A は旧 S4 の 3 試行（1 面 9,369 エピソード）のままです。** `llm-candidates` と `mcp+llm` は `seed=300`・`reasoning_effort=none`・`max_completion_tokens=1600`、`chat+llm` は製品経由で `Config::max_tokens`（既定 4096）を使い、`seed` も `temperature` も送りません。失敗（回答なし・API エラー）は 0 点として全クエリ分母に含めます。
+- **Track B は再計測で、Track A とは別の実行です。** T7 でツール結果の切り詰めが無制限になり、`max_tool_calls` 到達後の最終回答ターンが入ったため、結果資料 §4.1 の旧 Track B とは同じ条件ではありません。改善前後の比較と、100 クエリの同じ条件での A/B は [ESCI_BENCH_RESULTS.md](ESCI_BENCH_RESULTS.md) §4.4 にあります。
 - 温度は 0.0 を要求しましたが gpt-6-luna が 0.0 を拒否するため送っていません（モデル既定）。
 - 上流の重みが一致していないため nDCG は 2 方式を並記します: `esci_repo_ndcg`（E=1, S=0.01, C=0.1, I=0）と `esci_challenge_ndcg`（E=1, S=0.1, C=0.01, I=0）。外部の数字と比べるときは必ずどちらかを明示してください。
 - 公開 README の nDCG 0.83 は別条件・別重みの全体ベースラインで、この数値とは直接比較できません。
-- 結果: [ESCI_BENCH_RESULTS.md](ESCI_BENCH_RESULTS.md)（S3 パイロット §3、S4 全体実行 §4、注意 §6）。手法・採点・制約: [`bench/esci/README.md`](../bench/esci/README.md)。Issue: #42。
+- 結果: [ESCI_BENCH_RESULTS.md](ESCI_BENCH_RESULTS.md)（S3 パイロット §3、S4 全体実行 §4.1、改善後の S4 再計測 §4.4、注意 §6）。手法・採点・制約: [`bench/esci/README.md`](../bench/esci/README.md)。Issue: #42。
 
 ## τ²-bench — 注文・会話・ポリシー遵守
 
