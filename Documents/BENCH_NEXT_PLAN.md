@@ -59,6 +59,7 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T6b 完了（検収）**。`Repository/ProductRepository::search()` を 2 段階検索に変更（案 B）。`ProductSearchNormalizer` / `ProductSearchRanker` を追加。Unit 27 件・Matrix 3 DB 4 件を追加、PHPUnit 945 passed / Matrix 66 passed / verify OK。PHPMD のクラス長（1,034 > 1,000）と複雑度（89 > 65）の指摘はフォローアップ（verify には含まれない）。Tests/Functional は EC-CUBE カーネルが無い worktree のため未実行。次: T6d（S3-lite A/B）。
 - 2026-12-31: **T6c フォローアップ完了**。`chat-widget.js` の `TOOLS` ミラーを `search_products` の新説明に同期し、min 化アセットを再生成、ミラー一致テストを追加（PHPUnit 918 passed / verify OK）。`McpHttpService::SERVER_INSTRUCTIONS` への再検索の指示は**入れない**（MCP 面は既に再試行できている・命令形は審査リスク・`keyword` 説明と重複）。T6d で MCP の 0 件率が改善しない場合に事実文 1 文を検討する。他 6 ツールのミラーの既存のずれは今回の範囲外（フォローアップ）。
 - 2026-12-31: **T6c 完了（検収）**。`ChatFlowService` に「商品検索の進め方」（search_products で検索、0 件でも語を変えて再検索、カテゴリ確認、関連順に URL 付きで回答、取得結果に基づく回答）を追加（+380 文字）。`ProductToolDefinition` の `search_products` 説明（複数語・大小全半角の非区別・limit 最大 100・関連性順、命令形は使わない既存ルール準拠）を更新。`openai-plugin/tool-catalog.json` 再生成、ADMIN_MANUAL 追記、テスト 8 件。親が PHPUnit 917 passed / verify OK を確認。`Resource/assets/js/chat-widget.js` のミラー追従（T6c フォローアップ）を依頼中。T6b は実装中。
 - 2026-12-31: **T6a 完了（検収）**。全 3,123 クエリの比較（`Documents/ESCI_TRACK_B_OFFLINE_EVAL.md`）。標準 0.0969 → 語分割 AND→OR＋BM25 で 0.3610（案 A 0.3547 / 案 B 0.3460、top10）。正規化だけでは +0.045、語分割 AND→OR が +0.20、BM25 順位が +0.06〜0.08。S4 検算は 0.096872 対実測 0.096339（シード順再現で 0.096722、リスト一致 99.3%）。**T6b は案 B（スキーマ変更なし）を採用**し、案 A（正規化テーブル）は S3-lite の結果を見ての後続判断とする。pytest 248 passed / 10 skipped（ローカルの symlink 由来の 1 件は fixtures を実体コピーして解消）。T6b と T6c を並列で依頼。
@@ -79,7 +80,7 @@
 | --- | --- | --- | --- | --- | ---: | --- |
 | **P0** | 実環境の準備と **S3-lite 実測 1 回**（T7 後・改善前のベースライン） | 親 | T4・T7（済） | `bench/.esci-data/runs/s3-lite` に 3 面（`ec-cube-standard` / `mcp+llm` / `chat+llm`）の `summary.md` と `records.jsonl`。カタログ 79,957 件・test 100 クエリ（seed=300）× 1 試行 | 実測 $0.157 | **完了（S3-lite ベースライン）** |
 | **T6a** | Track B 改善方式の**オフライン確定**（全 3,123 クエリ、検索のみ・LLM なし）: NFKC・語分割・BM25 順位・top_k の比較 | worker | — | 再現スクリプト（`bench/esci/scripts/offline_search_eval.py`）と全クエリの比較表、推奨方式・パラメータ、実装上の注意（DB 互換・速度） | $0 | **完了（`Documents/ESCI_TRACK_B_OFFLINE_EVAL.md`、全 3,123 クエリ）** |
-| **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。**案 B**（スキーマ変更なし・LOWER 式）を採用） | worker | T6a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | **依頼中（`feature/search-improve`）** |
+| **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。**案 B**（スキーマ変更なし・LOWER 式）を採用） | worker | T6a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | **完了（検収済み・`ab4b549`）。Unit 945 / Matrix 66 / verify OK** |
 | **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | **完了（検収済み・`edeb194` + ミラー追従）** |
 | **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 約 $0.16/回 | 後 |
 | **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | T6d の結果次第（効果が出たら実施） |
