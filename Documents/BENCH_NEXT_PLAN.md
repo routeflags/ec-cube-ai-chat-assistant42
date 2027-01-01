@@ -59,6 +59,7 @@
 - 2026-12-31: **T2**: `feature/esci-bench` を push し、PR #44 を作成（base `main`。`feature/taubench-harness` が未マージのため、差分には τ-bench ハーネスも含む）。レビューをサブに依頼（`reviewer` プロファイルは固定モデルが使えず起動できないため、読み取り専用の `scout` で実施）。
   - T1 → scout サブスレッド（完了）: README / CHANGELOG の更新と比較図
   - T3 → scout サブスレッド（完了）: Track B の原因分解と `Documents/ESCI_TRACK_B_ANALYSIS.md`
+- 2026-12-31: **T8 完了（S4 再計測 1 試行）**。標準 0.3466（0 失敗）/ MCP 0.4362（67 失敗）/ chat 0.3523（27 失敗）、費用 $5.1721。改善前の S4（0.0963 / 0.3208 / 0.2066）から大きく改善。**T9（資料・README・SVG 更新）を worker に依頼、並行して feature/bench-next 全体のレビューを scout に依頼**。
 - 2026-12-31: **T6d 完了・ゲート通過**。S3-lite A/B: 標準 0.1057 → 0.3234、MCP 0.3393 → 0.4242（+25.0%）、chat 0.1926 → 0.3372（+75.1%）、失敗 11→5 / 21→2。PostgreSQL の `/dev/shm` 不足を `shm_size: 1gb` で修正（`6b8b3ff`）。T8（S4 再計測 1 試行、全 3,123 クエリ）を開始（`s4-luna-v2-t1`）。
 - 2026-12-31: **T6b 完了（検収）**。`Repository/ProductRepository::search()` を 2 段階検索に変更（案 B）。`ProductSearchNormalizer` / `ProductSearchRanker` を追加。Unit 27 件・Matrix 3 DB 4 件を追加、PHPUnit 945 passed / Matrix 66 passed / verify OK。PHPMD のクラス長（1,034 > 1,000）と複雑度（89 > 65）の指摘はフォローアップ（verify には含まれない）。Tests/Functional は EC-CUBE カーネルが無い worktree のため未実行。次: T6d（S3-lite A/B）。
 - 2026-12-31: **T6c フォローアップ完了**。`chat-widget.js` の `TOOLS` ミラーを `search_products` の新説明に同期し、min 化アセットを再生成、ミラー一致テストを追加（PHPUnit 918 passed / verify OK）。`McpHttpService::SERVER_INSTRUCTIONS` への再検索の指示は**入れない**（MCP 面は既に再試行できている・命令形は審査リスク・`keyword` 説明と重複）。T6d で MCP の 0 件率が改善しない場合に事実文 1 文を検討する。他 6 ツールのミラーの既存のずれは今回の範囲外（フォローアップ）。
@@ -84,8 +85,8 @@
 | **T6b** | 製品検索の改善実装（`ProductRepository` の正規化・語分割・関連性順位。**案 B**（スキーマ変更なし・LOWER 式）を採用） | worker | T6a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑、既存検索の退行なし | $0 | **完了（検収済み・`ab4b549`）。Unit 945 / Matrix 66 / verify OK** |
 | **T6c** | chat の再検索プロンプトとツール説明の改善（製品の `ChatFlowService` / `ProductToolDefinition`） | worker | T6a | 同上。プロンプト長・ツール呼び出し回数への影響を記録 | $0 | **完了（検収済み・`edeb194` + ミラー追従）** |
 | **T6d** | **S3-lite A/B**（改善後 1〜2 回） | 親 | P0, T6b, T6c | 改善前後の nDCG・0 件率・失敗率・未判定率・所要を同じ表で比較 | 実測 $0.179 | **完了・ゲート通過** |
-| **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 約 $4.9 | **実行中（`s4-luna-v2-t1`）** |
-| **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker | T6d | 数字の一致・リンク切れなし | $0 | 後 |
+| **T8** | S4 再計測（3,123 クエリ × 1 試行） | 親 | T6d で効果確認 | `summary.md` と `Documents/ESCI_BENCH_RESULTS.md` の更新 | 実測 $5.1721 | **完了（`s4-luna-v2-t1`）** |
+| **T9** | 資料・Issue #42 の更新、README / SVG の差し替え | worker + 親 | T6d, T8 | 数字の一致・リンク切れなし | $0 | **依頼中（docs）+ 並行レビュー（scout）** |
 
 ### 進行の判定ゲート
 
@@ -99,6 +100,20 @@
 2. T6a の検収後: T6b と T6c を並列で依頼（製品コードの別ファイル。`ChatFlowService` / `ProductToolDefinition` と `ProductRepository` で分離）。P0 のベースラインが出ているので比較の準備が整う。
 3. T6b・T6c を検収して `main` にマージ → プラグインのコードは ESCI スタックに bind mount されているので再起動または `cache:clear` で反映 → T6d（S3-lite A/B）。
 4. ゲートを通過したら T8 → T9。
+
+### T8: S4 再計測（2026-12-31、改善後・T7 後・1 試行）
+
+条件: test 全 3,123 クエリ × 1 試行 × Track B 3 面、フルカタログ 79,957 件、`openai/gpt-6-luna`、concurrency 8、`shm_size: 1gb`、run-dir `bench/.esci-data/runs/s4-luna-v2-t1`。費用 **$5.1721**。
+
+| surface | n | 失敗 | repo nDCG（改善前 → 後） | challenge nDCG | nDCG@10 | P@10 | Exact@1 | 未判定率 | 費用 |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ec-cube-standard | 3,123 | 0 | 0.0963 → **0.3466**（3.6 倍） | 0.3363 | 0.4208 | 0.3051 | 0.5427 | 28.43% | $0 |
+| mcp+llm | 3,123 | 67（empty_ranking） | 0.3208 → **0.4362**（+36.0%） | 0.4227 | 0.5046 | 0.3565 | 0.6795 | 17.92% | $2.0288 |
+| chat+llm | 3,123 | 27（empty_ranking 19・HTTP 500 8） | 0.2066 → **0.3523**（+70.5%） | 0.3398 | 0.4185 | 0.2463 | 0.6635 | 19.44% | $3.1433 |
+
+- 改善前の S4 は 3 試行・T7 前・旧製品コード。比にあたっては「1 試行 vs 3 試行」「T7 前後」「未判定率の上昇（標準 5.5% → 28.4%）」の注意が要る（資料に明記する）。
+- 失敗率: MCP 12.9% → 2.1%、chat 20.8% → 0.9%。S3-lite の傾向と一致。
+- ゲートと費用: T6d の A/B でゲート通過、T8 は 1 試行 $5.17。**累計の追加費用（T4 実測〜T8）は約 $5.7**（$10 の報告ライン内）。
 
 ### T6d: S3-lite A/B（2026-12-31、T7 後）
 
