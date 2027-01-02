@@ -187,8 +187,9 @@ class ChatFlowService
     /**
      * システムプロンプトにナレッジを統合する。
      *
-     * response_mode が 'knowledge_only' の場合、ナレッジにない質問には
-     * 「該当情報がございません」と返し、管理者への連絡を促す。
+     * response_mode が 'knowledge_only' の場合、ナレッジベースと
+     * search_products で取得した商品情報の範囲で回答し、該当情報がない場合は
+     * 「該当情報がございません」と返して管理者への連絡を促す。
      * ヘルプ・ガイド・ニュースのコンテキストも常時付与する。
      *
      * @param string $pageContextBlock PageContextService::buildBlock() の戻り値（空文字なら追記しない）
@@ -213,6 +214,16 @@ class ChatFlowService
             . "- 商品を推薦する際は、商品名を [商品名]({$shopBaseLabel}/products/detail/{id}) の形式でリンク化し、3-5件を箇条書きで提示してください。\n"
             . "- リンクはクリック可能な markdown 形式で出力し、ユーザーがスムーズに商品ページへ遷移できるようにしてください。\n";
 
+        // 商品検索の進め方。ツール説明（ProductToolDefinition）だけでは
+        // 検索が 0 件のときにそのまま「見つかりません」と回答して終わっていたため、
+        // 語を変えた再試行と、取得した結果に基づく回答をここで指示する。
+        $basePrompt .= "\n\n## 商品検索の進め方\n"
+            . "- 商品について聞かれたら、推測で答えず search_products で検索してください。商品名・型番・ブランド名など、思いつく語で検索します。\n"
+            . "- 0 件の結果が返っても、すぐに「見つかりません」と答えず、語を分割する・短くする・別の言い方やブランド名・型番に変えて再検索してください。\n"
+            . "- それでも見つからないときは get_categories でカテゴリを確認し、カテゴリを指定した検索や get_category_products も試してください。\n"
+            . "- 見つかった商品は関連性の高い順に、商品名と URL（または商品コード）を示して答えてください。詳細が必要なときは get_product_detail で確認します。\n"
+            . "- 在庫・価格・販売状態は、取得した結果に基づいて答えてください。推測で書かないでください。\n";
+
         $knowledgeContext = $this->buildKnowledgeContext();
         $responseMode = $config->getResponseMode();
 
@@ -220,8 +231,9 @@ class ChatFlowService
         $combinedContext = $knowledgeContext;
 
         if ($combinedContext !== '' && $responseMode === 'knowledge_only') {
-            // 厳格モード: ナレッジにない場合は回答しない
-            $combinedContext .= "\n\n上記のナレッジベースのみを根拠に回答してください。"
+            // 厳格モード: ナレッジベースと search_products で取得した商品情報だけを根拠にする
+            // （商品検索の指示は knowledge_only でも残すため、根拠の範囲に商品情報を含める）
+            $combinedContext .= "\n\n上記のナレッジベースと、search_products で取得した商品情報のみを根拠に回答してください。"
                 . "該当する情報がない場合は「申し訳ございません。該当する情報がございません。"
                 . "メールにてお問い合わせください。」と回答してください。";
         }
@@ -231,9 +243,13 @@ class ChatFlowService
                 . "該当する情報がない場合は、一般的な知識で回答してください。";
         }
         if ($combinedContext === '' && $responseMode === 'knowledge_only') {
-            // コンテキストが空でも knowledge_only モードなら制限を維持
+            // コンテキストが空でも knowledge_only モードなら制限を維持する。
+            // 商品検索の結果（商品情報）は根拠にできるため、ナレッジが空でも
+            // 無条件に「該当情報なし」と断定せず、根拠が無いときだけその文言を使う。
             $combinedContext .= "\n\n現在ナレッジが登録されていません。"
-                . "申し訳ございません。該当する情報がございません。メールにてお問い合わせください。";
+                . "search_products で取得した商品情報のみを根拠に回答してください。"
+                . "該当する情報がない場合は「申し訳ございません。該当する情報がございません。"
+                . "メールにてお問い合わせください。」と回答してください。";
         }
 
         // 初回送信時のページコンテキスト（閲覧中ページ・商品情報）を追記

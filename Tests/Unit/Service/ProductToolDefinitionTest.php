@@ -150,6 +150,107 @@ class ProductToolDefinitionTest extends TestCase
     }
 
     /**
+     * 検索ツールの説明が「関連性順」と「0 件のときの言い換え」を伝える。
+     *
+     * ツール定義は毎リクエスト送られるので、増やす文は検索の振る舞いを
+     * 変えるものに限る。再試行の案内は、0 件で諦める呼ばれ方を減らすために入れている。
+     * 説明は事実を書く（「〜してください」の命令形はツール説明に置かない。
+     * McpHttpServiceTest::testToolDescriptionsCarryNoBehaviouralInstructions 参照）。
+     */
+    public function testSearchProductsDescriptionGuidesRetryOnEmpty(): void
+    {
+        $description = $this->tools()['search_products']['description'];
+
+        $this->assertStringContainsString('関連性の高い順', $description);
+        $this->assertStringContainsString('0 件のときは', $description);
+        $this->assertStringContainsString('ブランド名', $description);
+        $this->assertStringContainsString('型番', $description);
+        $this->assertStringNotContainsString('してください', $description, '命令形はツール説明に置かない');
+        // 既存の価格・URL の注記は残す
+        $this->assertStringContainsString('税抜価格', $description);
+        $this->assertStringContainsString('絶対 URL', $description);
+    }
+
+    /**
+     * `keyword` には語の区切り方と、語ごとに検索されることを書く。
+     *
+     * 実装（ProductRepository::search）は複数の語を語ごとに探し、
+     * すべてを含む商品を優先して返す。呼ぶ側も「複数の語は空白で区切って
+     * 渡せばよい」と分かる必要がある。
+     */
+    public function testSearchProductsKeywordDescriptionExplainsMultiTermSearch(): void
+    {
+        $keyword = $this->tools()['search_products']['input_schema']['properties']['keyword']['description'];
+
+        $this->assertStringContainsString('空白で区切って', $keyword);
+        $this->assertStringContainsString('すべての語を含む', $keyword);
+        $this->assertStringContainsString('一部の語でも検索', $keyword);
+        $this->assertStringContainsString('大文字小文字', $keyword);
+        $this->assertStringContainsString('全角半角', $keyword);
+        $this->assertStringContainsString('短い語や商品名の一部', $keyword);
+    }
+
+    /**
+     * 検索ツールの引数の型・必須・既定値を固定し、上限は説明で伝える。
+     *
+     * `limit` の上に `maximum` を置くと、宣言を超えた値を送ったクライアントが
+     * エラーになる（実行側は丸める）。件数の上限は説明文で伝える。
+     */
+    public function testSearchProductsSchemaTypesAndDefaultsAreUnchanged(): void
+    {
+        $schema = $this->tools()['search_products']['input_schema'];
+        $properties = $schema['properties'];
+
+        $this->assertSame(['keyword', 'category_id', 'limit', 'offset'], array_keys($properties));
+        $this->assertArrayNotHasKey('required', $schema, 'search_products は引数なしでも呼べる');
+
+        $this->assertSame('string', $properties['keyword']['type']);
+        $this->assertArrayNotHasKey('default', $properties['keyword']);
+        $this->assertSame('integer', $properties['category_id']['type']);
+        $this->assertSame('integer', $properties['limit']['type']);
+        $this->assertSame(20, $properties['limit']['default']);
+        $this->assertSame('integer', $properties['offset']['type']);
+        $this->assertSame(0, $properties['offset']['default']);
+
+        $this->assertStringContainsString('最大: 100', $properties['limit']['description']);
+        $this->assertStringContainsString('デフォルト: 20', $properties['limit']['description']);
+        $this->assertStringContainsString('関連性順', $properties['offset']['description']);
+        $this->assertStringContainsString('デフォルト: 0', $properties['offset']['description']);
+    }
+
+    /**
+     * 検索ツールの説明文が肥大化していないこと。
+     *
+     * ツール定義は会話のたびに送られる。再試行の案内を加えても 2 倍以内に留める
+     * （追加前 156 文字、追加後 298 文字）。
+     */
+    public function testSearchProductsDescriptionStaysCompact(): void
+    {
+        $tool = $this->tools()['search_products'];
+        $length = mb_strlen($tool['description']);
+        foreach ($tool['input_schema']['properties'] as $property) {
+            $length += mb_strlen($property['description']);
+        }
+
+        $this->assertLessThanOrEqual(310, $length, '検索ツールの説明文が長すぎる（目安: 追加前 156 文字の 2 倍以内）');
+    }
+
+    /**
+     * ツール名 → 定義の連想配列。
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private function tools(): array
+    {
+        $tools = [];
+        foreach (ProductToolDefinition::all() as $tool) {
+            $tools[$tool['name']] = $tool;
+        }
+
+        return $tools;
+    }
+
+    /**
      * 届け先は会員の既定の届け先だけを使う（設計書 §6）。
      *
      * `shipping` 引数を受け付けると、注文者住所と届け先が食い違い得る。

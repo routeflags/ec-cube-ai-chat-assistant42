@@ -22,6 +22,11 @@ services:
       POSTGRES_PASSWORD: eccube
     volumes:
       - esci_pgdata:/var/lib/postgresql/data
+    # /dev/shm の既定 64MB では、80k 商品の並列検索（T6b 後は複数 LIKE と
+    # 候補取得）で PostgreSQL の並列ワーカーがメモリ不足になり
+    # "SQLSTATE[53100]: Disk full: could not resize shared memory segment"
+    # で失敗する（S3-lite で 16 件。旧実装でも S4 に 34 件あった）。
+    shm_size: 1gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U eccube -d eccube"]
       interval: 2s

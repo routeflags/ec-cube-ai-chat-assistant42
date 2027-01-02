@@ -12,6 +12,7 @@ use Plugin\AiChatAssistant42\Entity\Config;
 use Plugin\AiChatAssistant42\Repository\ConfigRepository;
 use Plugin\AiChatAssistant42\Repository\ProductRepository;
 use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
+use Plugin\AiChatAssistant42\Service\ProductSearchNormalizer;
 
 /**
  * 商品検索の DB マトリクステスト。
@@ -319,6 +320,47 @@ class ProductSearchMatrixTest extends TestCase
         $names = array_column($repo->search('a_b'), 'name');
         $this->assertContains('a_bナッツ', $names, "[$label] literal _ must match");
         $this->assertNotContains('aXbナッツ', $names, "[$label] _ must not act as wildcard");
+    }
+
+    /** @dataProvider provideDatabases */
+    public function testSearchMultiWordAndAndOrFallback(string $label, array $params): void
+    {
+        $repo = $this->repositoryFor($label, $params);
+
+        // 両方の語を同じ商品が持つ場合は AND で 1 件に絞る。
+        $andNames = array_column($repo->search('チェリー デザート'), 'name');
+        $this->assertSame(['チェリーアイスサンド'], $andNames, "[$label] multi-token AND");
+
+        // AND が 0 件なら OR に切り替え、各語に当たる商品を返す。
+        $orNames = array_column($repo->search('アイス 果汁'), 'name');
+        $this->assertEqualsCanonicalizing(
+            ['チェリーアイスサンド', '100%ジュース'],
+            $orNames,
+            "[$label] OR fallback"
+        );
+    }
+
+    /** @dataProvider provideDatabases */
+    public function testSearchNormalizesFullwidthAndCase(string $label, array $params): void
+    {
+        $repo = $this->repositoryFor($label, $params);
+        $names = array_column($repo->search('ｉｃｅ'), 'name');
+        $this->assertContains('チェリーアイスサンド', $names, "[$label] fullwidth query is NFKC-normalized");
+    }
+
+    /** @dataProvider provideDatabases */
+    public function testSearchSevenTokensReturnEmptyWithoutOrFallback(string $label, array $params): void
+    {
+        $repo = $this->repositoryFor($label, $params);
+        // 明示的に 7 語以上のクエリ。OR フォールバックの上限（6）を超えるため OR しない。
+        // 原文キーワードでの従来検索フォールバックも、このフィクスチャには一致しない。
+        $keyword = 'チェリー 100 a_b 豆 お 茶 パン';
+        $this->assertCount(7, (new ProductSearchNormalizer())->tokenizeQuery($keyword));
+        $this->assertSame(
+            [],
+            $repo->search($keyword),
+            "[$label] 7 tokens must not fall back to OR"
+        );
     }
 
     /** @dataProvider provideDatabases */

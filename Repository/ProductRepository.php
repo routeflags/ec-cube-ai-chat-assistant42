@@ -17,10 +17,13 @@ namespace Plugin\AiChatAssistant42\Repository;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Eccube\Repository\AbstractRepository;
 use Plugin\AiChatAssistant42\Service\ProductExclusionPolicy;
+use Plugin\AiChatAssistant42\Service\ProductSearchNormalizer;
+use Plugin\AiChatAssistant42\Service\ProductSearchRanker;
 use Plugin\AiChatAssistant42\Service\ProductToolDefinition;
 use Plugin\AiChatAssistant42\Service\ProductToolExecutor;
 use Plugin\AiChatAssistant42\Service\ShopContextService;
@@ -43,12 +46,28 @@ use InvalidArgumentException;
  */
 class ProductRepository extends AbstractRepository
 {
+    /** search() の limit 上限（既存の API 仕様）。 */
+    private const MAX_LIMIT = 100;
+    /** 2 段階検索の候補下限（通常の limit=20 / offset=0 は 1,000 件）。 */
+    private const MIN_CANDIDATE_LIMIT = 1000;
+    /** 2 段階検索の候補上限。offset + limit がこれを超えたら従来の任意順へ戻す。 */
+    private const MAX_CANDIDATE_LIMIT = 2000;
+    /**
+     * AND が 0 件のときに OR へ切り替える最大トークン数。
+     *
+     * 7 語以上の長いクエリで無関係な 1 文字ヒットを返さないための一般的な上限
+     * （既存テストのためではない）。
+     */
+    private const OR_FALLBACK_MAX_TOKENS = 6;
+
     private EntityManagerInterface $entityManager;
     private Connection $connection;
     private TwigPlainTextExtractor $textExtractor;
     private ShopContextService $shopContextService;
     private LoggerInterface $logger;
     private ?ProductExclusionPolicy $exclusionPolicy;
+    private ProductSearchNormalizer $searchNormalizer;
+    private ProductSearchRanker $searchRanker;
 
     public function __construct(
         ManagerRegistry $registry,
@@ -66,6 +85,8 @@ class ProductRepository extends AbstractRepository
         $this->logger = $logger ?? new NullLogger();
         // ShopContextService は EC-CUBE の DI から注入されるが、単体テスト時のフォールバックとして nullable とする
         $this->shopContextService = $shopContextService ?? $this->createFallbackShopContextService();
+        $this->searchNormalizer = new ProductSearchNormalizer();
+        $this->searchRanker = new ProductSearchRanker($this->searchNormalizer);
     }
 
     private function createFallbackShopContextService(): ShopContextService
@@ -165,31 +186,79 @@ class ProductRepository extends AbstractRepository
     /**
      * 商品をキーワード・カテゴリで検索する。
      *
-     * @param string      $keyword  検索キーワード（name / search_word に LIKE 検索）
+     * キーワードは正規化してスクリプト境界でトークン分割し、SQL で全トークン
+     * AND の候補を取得する（0 件かつトークン 6 個以下なら OR で再検索）。
+     * 候補は PHP で候補内 BM25 により再ランクし、`offset` / `limit` を適用する。
+     *
+     * 次の場合は従来のクエリ全体 LIKE ＋更新日時順にフォールバックする:
+     * - キーワードが空・空白のみ（絞り込みなしの全件）
+     * - 正規化後にトークンが無い（記号のみ等。従来のクエリ全体 LIKE）
+     * - `offset + limit > 2000`（全件ページングを壊さないため任意順で返す）
+     * - 新検索の候補が 0 件（AND が 0 件で OR も 0 件、または 7 語以上で OR を行わず 0 件）。
+     *   クエリ側だけを NFKC するため全角で登録された商品名には届かないことがあり、
+     *   原文キーワードで従来検索を試す
+     *
+     * 新検索は商品 ID ごとに 1 行（複数規格は在庫あり優先・低価格優先で代表を選ぶ）を返す。
+     * フォールバックの従来検索は従来どおり規格ごとの行を返す。
+     *
+     * @param string      $keyword  検索キーワード（name / search_word / product_code を検索）
      * @param int|null    $categoryId カテゴリ ID（NULL なら全カテゴリ対象）
-     * @param int         $limit    取得件数上限
-     * @param int         $offset   オフセット
+     * @param int         $limit    取得件数上限（最大 100）
+     * @param int         $offset   オフセット（関連性順の何件目から）
      *
      * @return array<int, array{id: int, name: string, price: string|null, stock: string|null,
      *               stock_unlimited: bool, description_list: string|null, images: array<int, string>}>
      */
     public function search(string $keyword = '', ?int $categoryId = null, int $limit = 20, int $offset = 0): array
     {
-        // DBAL QueryBuilder に統一。LIMIT/OFFSET は setMaxResults/setFirstResult に任せ、
-        // LIKE はプレースホルダに % を含めて渡すことで DB 差異を吸収する。
-        $qb = $this->connection->createQueryBuilder()
-            ->select('p.id', 'p.name', 'pc.price02 AS price', 'ps.stock', 'pc.stock_unlimited', 'p.description_list', 'p.update_date')
-            ->from('dtb_product', 'p')
-            ->innerJoin('p', 'dtb_product_class', 'pc', 'pc.product_id = p.id')
-            ->leftJoin('p', 'dtb_product_stock', 'ps', 'ps.product_class_id = pc.id')
-            ->leftJoin('p', 'dtb_product_category', 'pct', 'pct.product_id = p.id')
-            ->where('p.product_status_id = 1')
-            ->andWhere('pc.visible = :visible')->setParameter('visible', true, ParameterType::BOOLEAN)
-            ->groupBy('p.id', 'pc.price02', 'ps.stock', 'pc.stock_unlimited', 'p.description_list', 'p.update_date')
-            ->orderBy('p.update_date', 'DESC')
-            ->addOrderBy('p.id', 'DESC')
-            ->setMaxResults(min(max(0, $limit), 100))
-            ->setFirstResult(max(0, $offset));
+        $limit = min(max(0, $limit), self::MAX_LIMIT);
+        $offset = max(0, $offset);
+        if ($limit <= 0) {
+            return [];
+        }
+
+        $normalizedKeyword = $this->searchNormalizer->normalize($keyword);
+        $tokens = $this->searchNormalizer->tokenizeQuery($keyword);
+        if ($tokens === [] || $offset + $limit > self::MAX_CANDIDATE_LIMIT) {
+            // 空白のみのキーワードは従来の「フィルタなし全件」と同じ扱いにする。
+            $legacyKeyword = $normalizedKeyword === '' ? '' : $keyword;
+
+            return $this->searchLegacy($legacyKeyword, $categoryId, $limit, $offset);
+        }
+
+        $candidateLimit = min(
+            max(self::MIN_CANDIDATE_LIMIT, $offset + $limit),
+            self::MAX_CANDIDATE_LIMIT
+        );
+        $candidates = $this->fetchSearchCandidates($normalizedKeyword, $tokens, $categoryId, $candidateLimit);
+        if ($candidates === []) {
+            // 全角で登録された商品名（`ＡＢＣジュース` に `ＡＢＣ` 等）はクエリ側の
+            // NFKC だけでは届かないため、原文キーワードの従来検索で救済する。
+            return $this->searchLegacy($keyword, $categoryId, $limit, $offset);
+        }
+
+        $rankedIds = $this->searchRanker->rank($tokens, $candidates);
+        $pageIds = array_slice($rankedIds, $offset, $limit);
+        if ($pageIds === []) {
+            return [];
+        }
+
+        $products = $this->fetchProductRowsByIds($pageIds);
+        $products = $this->orderProductRowsByRank($products, $pageIds, $limit);
+
+        return $this->hydrateProducts($products);
+    }
+
+    /**
+     * 従来の検索（クエリ全体 LIKE ＋更新日時順）。
+     */
+    private function searchLegacy(string $keyword, ?int $categoryId, int $limit, int $offset): array
+    {
+        // LIMIT/OFFSET は setMaxResults/setFirstResult に任せ、LIKE は
+        // プレースホルダに % を含めて渡すことで DB 差異を吸収する。
+        $qb = $this->createProductQuery()
+            ->setMaxResults($limit)
+            ->setFirstResult($offset);
 
         if ($keyword !== '') {
             $escaped = $this->escapeLikeKeyword($keyword);
@@ -210,12 +279,232 @@ class ProductRepository extends AbstractRepository
             $this->exclusionPolicy->applyCatalogExclusion($qb, $this->connection, 'p');
         }
 
-        $products = $qb->executeQuery()->fetchAllAssociative();
+        return $this->hydrateProducts($qb->executeQuery()->fetchAllAssociative());
+    }
 
-        // 画像情報を一括取得して付与
+    /**
+     * 商品検索の基本クエリ（表示条件・結合・グループ化・従来の並び順）。
+     */
+    private function createProductQuery(): QueryBuilder
+    {
+        return $this->connection->createQueryBuilder()
+            ->select('p.id', 'p.name', 'pc.price02 AS price', 'ps.stock', 'pc.stock_unlimited', 'p.description_list', 'p.update_date')
+            ->from('dtb_product', 'p')
+            ->innerJoin('p', 'dtb_product_class', 'pc', 'pc.product_id = p.id')
+            ->leftJoin('p', 'dtb_product_stock', 'ps', 'ps.product_class_id = pc.id')
+            ->leftJoin('p', 'dtb_product_category', 'pct', 'pct.product_id = p.id')
+            ->where('p.product_status_id = 1')
+            ->andWhere('pc.visible = :visible')->setParameter('visible', true, ParameterType::BOOLEAN)
+            ->groupBy('p.id', 'pc.price02', 'ps.stock', 'pc.stock_unlimited', 'p.description_list', 'p.update_date')
+            ->orderBy('p.update_date', 'DESC')
+            ->addOrderBy('p.id', 'DESC');
+    }
+
+    /**
+     * 1 段階目: 候補を取得する（全トークン AND、0 件ならトークン 6 個以下で OR）。
+     * OR は 7 語以上の長いクエリで無関係な 1 文字ヒットを避けるため 6 語以下に限る。
+     *
+     * @param list<string> $tokens
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function fetchSearchCandidates(
+        string $queryNorm,
+        array $tokens,
+        ?int $categoryId,
+        int $limit
+    ): array {
+        $rows = $this->buildCandidateQuery($queryNorm, $tokens, $categoryId, $limit, false)
+            ->executeQuery()
+            ->fetchAllAssociative();
+        if ($rows !== [] || count($tokens) > self::OR_FALLBACK_MAX_TOKENS) {
+            return $rows;
+        }
+
+        return $this->buildCandidateQuery($queryNorm, $tokens, $categoryId, $limit, true)
+            ->executeQuery()
+            ->fetchAllAssociative();
+    }
+
+    /**
+     * @param list<string> $tokens
+     */
+    private function buildCandidateQuery(
+        string $queryNorm,
+        array $tokens,
+        ?int $categoryId,
+        int $limit,
+        bool $useOr
+    ): QueryBuilder {
+        $qb = $this->connection->createQueryBuilder()
+            ->select('p.id', 'p.name', 'p.search_word', 'MIN(pc.product_code) AS product_code', 'p.update_date')
+            ->from('dtb_product', 'p')
+            ->innerJoin('p', 'dtb_product_class', 'pc', 'pc.product_id = p.id')
+            ->where('p.product_status_id = 1')
+            ->andWhere('pc.visible = :visible')->setParameter('visible', true, ParameterType::BOOLEAN)
+            ->groupBy('p.id', 'p.name', 'p.search_word', 'p.update_date');
+
+        if ($categoryId !== null) {
+            $qb->innerJoin('p', 'dtb_product_category', 'pct', 'pct.product_id = p.id')
+                ->andWhere('pct.category_id = :category_id')
+                ->setParameter('category_id', $categoryId);
+        }
+
+        $sqlTokens = array_values(array_unique($tokens));
+        $conditions = [];
+        foreach ($sqlTokens as $index => $token) {
+            $conditions[] = $this->tokenLikeCondition($qb, 'where' . $index, $token);
+        }
+        $qb->andWhere(implode($useOr ? ' OR ' : ' AND ', $conditions));
+
+        // 完全一致優先 →（OR のときは）一致トークン数 DESC → 更新日時・ID。
+        $qb->addOrderBy('CASE WHEN LOWER(p.name) = :query_norm THEN 0 ELSE 1 END', 'ASC');
+        if ($useOr) {
+            $hits = [];
+            foreach ($sqlTokens as $index => $token) {
+                $hits[] = 'CASE WHEN ' . $this->tokenLikeCondition($qb, 'hit' . $index, $token)
+                    . ' THEN 1 ELSE 0 END';
+            }
+            $qb->addOrderBy('SUM(' . implode(' + ', $hits) . ')', 'DESC');
+        }
+        $qb->addOrderBy('p.update_date', 'DESC')
+            ->addOrderBy('p.id', 'DESC')
+            ->setMaxResults($limit)
+            ->setParameter('query_norm', $queryNorm);
+
+        if ($this->exclusionPolicy !== null) {
+            $this->exclusionPolicy->applyCatalogExclusion($qb, $this->connection, 'p');
+        }
+
+        return $qb;
+    }
+
+    /**
+     * 1 トークン分の LIKE 条件（3 列の OR）。DB 差異を避けるため出現ごとに別パラメータを使う。
+     */
+    private function tokenLikeCondition(QueryBuilder $qb, string $prefix, string $token): string
+    {
+        $escape = $this->likeEscapeClause();
+        $like = '%' . $this->escapeLikeKeyword($token) . '%';
+        $nameParam = $prefix . 'Name';
+        $wordParam = $prefix . 'Word';
+        $codeParam = $prefix . 'Code';
+        $qb->setParameter($nameParam, $like)
+            ->setParameter($wordParam, $like)
+            ->setParameter($codeParam, $like);
+
+        return sprintf(
+            '(LOWER(p.name) LIKE :%1$s %4$s OR LOWER(p.search_word) LIKE :%2$s %4$s'
+            . ' OR LOWER(pc.product_code) LIKE :%3$s %4$s)',
+            $nameParam,
+            $wordParam,
+            $codeParam,
+            $escape
+        );
+    }
+
+    /**
+     * 2 段階目: 再ランク後の商品 ID 群で詳細行（価格・在庫・説明）を取得する。
+     *
+     * @param list<int> $productIds
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function fetchProductRowsByIds(array $productIds): array
+    {
+        if ($productIds === []) {
+            return [];
+        }
+        $qb = $this->createProductQuery()
+            ->andWhere('p.id IN (:product_ids)')
+            ->setParameter('product_ids', array_map('intval', $productIds), Connection::PARAM_INT_ARRAY);
+
+        return $qb->executeQuery()->fetchAllAssociative();
+    }
+
+    /**
+     * 詳細行を再ランクの ID 順に並べ直し、limit 件に収める。
+     *
+     * @param array<int, array<string, mixed>> $products
+     * @param list<int>                        $pageIds
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function orderProductRowsByRank(array $products, array $pageIds, int $limit): array
+    {
+        $positions = array_flip(array_map('intval', $pageIds));
+        $grouped = [];
+        foreach ($products as $row) {
+            $position = $positions[(int) $row['id']] ?? PHP_INT_MAX;
+            $grouped[$position][] = $row;
+        }
+        ksort($grouped);
+
+        $ordered = [];
+        foreach ($grouped as $rows) {
+            // 複数規格の商品は価格・在庫の違いで詳細行が複数返るため、
+            // 商品 ID ごとに代表の 1 行だけ返して重複 ID を出さない。
+            $ordered[] = $this->pickRepresentativeRow($rows);
+        }
+
+        return count($ordered) > $limit ? array_slice($ordered, 0, $limit) : $ordered;
+    }
+
+    /**
+     * 複数規格の詳細行から代表の 1 行を選ぶ。
+     *
+     * 在庫あり（無制限を含む）を優先し、次に価格が低い行を選ぶ。完全に同値なら
+     * 先頭行。DB の行順（PostgreSQL / MySQL / SQLite で異なる）に依存しない。
+     *
+     * @param array<int, array<string, mixed>> $rows
+     *
+     * @return array<string, mixed>
+     */
+    private function pickRepresentativeRow(array $rows): array
+    {
+        $best = $rows[0];
+        foreach ($rows as $row) {
+            $bestAvailable = $this->isRowAvailable($best) ? 0 : 1;
+            $rowAvailable = $this->isRowAvailable($row) ? 0 : 1;
+            if ($rowAvailable !== $bestAvailable) {
+                if ($rowAvailable < $bestAvailable) {
+                    $best = $row;
+                }
+                continue;
+            }
+            if ((int) ($row['price'] ?? PHP_INT_MAX) < (int) ($best['price'] ?? PHP_INT_MAX)) {
+                $best = $row;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * 販売可能在庫があるか（在庫なし・在庫数 0 でなく、無制限を含む）。
+     *
+     * @param array<string, mixed> $row
+     */
+    private function isRowAvailable(array $row): bool
+    {
+        if (!empty($row['stock_unlimited'])) {
+            return true;
+        }
+
+        return (int) ($row['stock'] ?? 0) > 0;
+    }
+
+    /**
+     * 画像を付与し、既存の返却形（update_date 除去）に整える。
+     *
+     * @param array<int, array<string, mixed>> $products
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function hydrateProducts(array $products): array
+    {
         $productIds = array_column($products, 'id');
         $imagesMap = $this->fetchImagesByProductIds($productIds);
-
         $this->castProductRows($products, $imagesMap, ['update_date']);
 
         return $products;
