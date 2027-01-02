@@ -146,6 +146,16 @@ uv run --project bench pytest bench/tests
   `bench/tests/test_esci_scoring.py` で固定（gain を 10000 倍の整数にして比較）。
 - 補助指標: `nDCG@10`（両方式）、`precision@10` / `recall@10`（関連は既定で **Exact のみ**）、
   `exact@1`、`complete_ranking`、`unjudged_rate`、`fabricated_id_rate`、`duplicate_id_rate`。
+- **judged-only nDCG**（`judged_only.esci_repo_ndcg` / `judged_only.esci_challenge_ndcg`）:
+  qrels にある商品だけを順位に残して（qrels に無い未判定 ID・架空 ID を順位から取り除いて）
+  同じ gain 方式で再採点した nDCG。Track B は未判定率が高く、既存の全カタログ採点
+  （`esci_repo_ndcg` 等）では未判定 ID が順位の枠を消費して下がることがあるため、
+  「判定済み商品の中での並び順の質」を併記して読みづらさを補う。
+  - **既存の `esci_repo_ndcg` / `esci_challenge_ndcg`（全カタログ採点）は変えない**。
+    judged-only と分母・順位スロットの扱いが違うので、どちらか一方だけを見て比較しない
+    （Track A は未判定率がほぼ 0 なので両者はほぼ同じ）。IDCG は qrels 全体のままで、
+    未返却の判定済み商品は減点対象のまま。
+  - 失敗は既存と同じく 0 点として `all.*` の全クエリ分母に含める。
 - 固定ルール:
   - 重複 ID は最初の 1 件だけ採用（後続は `duplicate_id_count`）
   - 架空 ID は順位の枠を消費（gain 0）して `fabricated_id_rate` に計上
@@ -186,9 +196,34 @@ uv run --project bench pytest bench/tests
   項目: `ground_truth`, `ranked_product_ids`, `ranked_product_codes`, `metrics`,
   `complete_ranking`, `unjudged_rate`, `fabricated_id_rate`, `duplicate_id_rate`,
   `tool_calls`, `tool_call_names`, `tool_result_truncations`, `tokens`, `cost_usd`,
-  `duration_ms`, `failure_reason`, `parse_strategy`
+  `duration_ms`, `failure_reason`, `parse_strategy`,
+  `first_search_product_ids`, `first_search_ndcg`（下記）
 - `summary.csv` / `summary.md` / `summary.json`: `track, surface, model, condition` ごとの
-  平均（`all.*` は失敗を 0 として全クエリ分母、`completed.*` は完了分のみ）
+  平均（`all.*` は失敗を 0 として全クエリ分母、`completed.*` は完了分のみ）。
+  `summary.md` は既存の表のあとに「追加指標」の別表を出す（既存の列は変えない）。
+  `summary.json` / `summary.csv` は既存キーの隣に次を追加する:
+
+| キー | 定義・分母 |
+| --- | --- |
+| `all.judged_only.esci_repo_ndcg` / `all.judged_only.esci_challenge_ndcg` | qrels にある商品だけを順位に残して再採点した nDCG。`all.*` と同じく失敗は 0 で全レコード分母 |
+| `duration_ms_mean` / `duration_ms_p50` / `duration_ms_p95` | 1 レコードの所要時間（ms）。線形補間のパーセンタイル。**失敗を含む全レコードが分母**で、失敗時の打ち切り時間（タイムアウト等）を含む |
+| `cost_usd_total` / `cost_per_query` | `records.jsonl` の `cost_usd` の合計と `n_records` あたり。LLM を呼ばずに失敗したレコードは 0 |
+| `ranked_count_mean` / `ranked_count_median` / `ranked_count_zero_rate` | 回答から抽出できた順位件数（`ranked_product_ids` の件数 = `n_ranked`）の平均・中央値・0 件率。失敗・空回答は 0 件として全レコード分母に含む。`records.jsonl` の `n_ranked` から再集計できる（raw 応答と `parse_strategy` でも確認可） |
+| `first_search_n` / `first_search_ndcg` | `mcp+llm` の**最初に成功した `search_products`** の結果（`record.first_search_product_ids`）をその順位のまま採点した `esci_repo_ndcg` の平均と分母件数。null は分母から除外 |
+
+- `first_search_product_ids` / `first_search_ndcg` の扱い:
+  - `mcp+llm` のツール実行ループで、エラー応答（`{"error": ...}`）でない最初の
+    `search_products` の商品行を `id`（EC-CUBE 商品 ID → `ec_id_map`）/
+    `product_id` / `product_code`（`ESCI-JP-` 接頭辞を除去）の順で product_id に戻す。
+  - **初回の成功した検索が 0 件**なら `first_search_product_ids: []`、`first_search_ndcg: null`
+    （2 回目以降の結果では上書きしない）。
+  - ツール未使用・検索が成功しないまま終了した場合・`mcp+llm` 以外の面
+    （`ec-cube-standard` / Track A など）は `first_search_product_ids: null`。
+    `chat+llm` は製品 API がツール結果を返さないため常に null（**未計測**）。
+  - 最終回答が失敗（`empty_ranking` 等）しても、初回検索が成功していれば
+    `first_search_product_ids` / `first_search_ndcg` は記録する。
+  - `all.*` の採点・分母は従来どおり（`first_search_ndcg` は別枠で、分母は
+    `first_search_n`）。
 - `raw/<query_id>.<trial>.json`: プロンプトと応答（ローカルのみ）
 - `esci_fixture.json`: Track B で投入した fixture JSON
 
@@ -276,6 +311,16 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 - 上流の `sources.csv` は取得・ハッシュ記録のみで、採点には使わない。
 - `esci_repo_ndcg` と `esci_challenge_ndcg` は C と S の重みが入替わっている。
   どちらを報告するかは常に明示する。
+- **judged-only nDCG は既存の nDCG と分母が違う**: qrels に無い ID（未判定・架空）を
+  順位から除いて再採点するため、未判定率が高い Track B では既存より高く出やすい。
+  既存の `esci_repo_ndcg` 等（全カタログ採点）の数値・比較はそのまま有効で、
+  judged-only は読み方の補助（並び順の質）として併記する。旧 S4 / S3-lite の結果資料の
+  数値は judged-only を測っていない（null）。
+- `duration_ms` の p50/p95 と `cost_usd` は**失敗を含む全レコード**の値。失敗時の所要は
+  打ち切りまでの時間、LLM を呼ばずに失敗したレコードの費用は 0。既存の結果資料の
+  「平均所要」は記録時点の集計であり、p50/p95 とは定義が違う。
+- `first_search_ndcg` は `mcp+llm` の初回検索結果だけを測る別枠指標。`chat+llm` は
+  製品 API が検索結果を返さないため未計測（null）。
 
 ### 大規模実行（S4: test 3,123 クエリ × 3 試行）の実際の設定
 
@@ -326,6 +371,9 @@ LLM 実行には環境変数（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_
 - test の 100 クエリ（`seed=300`）× 1 試行 × Track B 3 面で、S4 の方向と揃う変化を
   数分・約 $0.16 で確認する。
 - `summary.md` に 3 面の指標と失敗内訳、カタログ条件を出力し、前後比較の証跡を残す。
+  T10b 以降は「追加指標」の別表に judged-only nDCG、所要 p50/p95・平均、費用合計・
+  1 件あたり、抽出件数の平均・中央値・0 件率、`mcp+llm` の初回検索 nDCG も出す
+  （既存の表・列は変えない）。
 
 ### 前提（カタログ条件が重要）
 

@@ -210,6 +210,42 @@ class TestScoreQuery:
         assert result["metrics"]["precision@10"] == pytest.approx(0.2)
 
 
+class TestJudgedOnly:
+    def test_unjudged_ids_are_removed_from_positions(self):
+        qrels = {"d1": "E", "d2": "S"}
+        ranked = ["zzz", "d1", "d2"]
+        result = scoring.score_query(ranked, qrels, candidate_ids={"d1", "d2", "zzz"})
+        # 既存の全カタログ採点は未判定 ID が順位の枠を消費する
+        assert result["metrics"]["esci_repo_ndcg"] == pytest.approx(
+            scoring.ndcg(ranked, qrels, scoring.ESCI_REPO_NDCG)
+        )
+        assert result["metrics"]["esci_repo_ndcg"] < 1.0
+        # judged-only は qrels 外を除いた順位で採点するので完全順になる
+        assert result["metrics"]["judged_only.esci_repo_ndcg"] == pytest.approx(1.0)
+        assert result["metrics"]["judged_only.esci_challenge_ndcg"] == pytest.approx(1.0)
+
+    def test_catalog_unjudged_ids_are_also_removed(self):
+        qrels = {"d1": "E"}
+        ranked = ["d99", "d1"]
+        result = scoring.score_query(ranked, qrels, candidate_ids={"d1", "d99"})
+        assert result["unjudged_count"] == 1
+        assert result["metrics"]["esci_repo_ndcg"] == pytest.approx(1.0 / math.log2(3))
+        assert result["metrics"]["judged_only.esci_repo_ndcg"] == pytest.approx(1.0)
+
+    def test_judged_only_preserves_order_among_judged_ids(self):
+        qrels = {"d1": "E", "d2": "S"}
+        ranked = ["zzz", "d2", "d1"]
+        result = scoring.score_query(ranked, qrels, candidate_ids={"d1", "d2", "zzz"})
+        expected = scoring.ndcg(["d2", "d1"], qrels, scoring.ESCI_REPO_NDCG)
+        assert result["metrics"]["judged_only.esci_repo_ndcg"] == pytest.approx(expected)
+        assert expected < 1.0
+
+    def test_failure_scores_zero(self):
+        result = scoring.score_query(None, QRELS, candidate_ids=set(QRELS), failure_reason="timeout")
+        assert result["metrics"]["judged_only.esci_repo_ndcg"] == 0.0
+        assert result["metrics"]["judged_only.esci_challenge_ndcg"] == 0.0
+
+
 class TestSummarize:
     def test_failures_are_in_all_denominator_but_not_completed(self):
         good = scoring.score_query(["d1", "d3", "d2", "d4"], QRELS, candidate_ids=set(QRELS))
@@ -225,6 +261,8 @@ class TestSummarize:
         assert summary["failures"] == {"timeout": 1}
         assert summary["all"]["esci_repo_ndcg"] == pytest.approx(0.5)
         assert summary["completed"]["esci_repo_ndcg"] == pytest.approx(1.0)
+        assert summary["all"]["judged_only.esci_repo_ndcg"] == pytest.approx(0.5)
+        assert summary["completed"]["judged_only.esci_repo_ndcg"] == pytest.approx(1.0)
 
     def test_empty_records_return_none(self):
         summary = scoring.summarize([])

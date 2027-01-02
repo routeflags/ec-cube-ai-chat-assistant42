@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -613,6 +614,9 @@ class SurfaceOutcome:
     output_tokens: int = 0
     cost_usd: float = 0.0
     raw_logs: list[dict[str, Any]] = field(default_factory=list)
+    # mcp+llm の最初に成功した search_products の結果（product_id 列）。
+    # None は未計測（ツール未使用・成功なし・他面）、[] は初回成功が 0 件。
+    first_search_product_ids: list[str] | None = None
 
 
 def default_run_dir(config: RunConfig) -> Path:
@@ -647,6 +651,14 @@ def make_record(
         failure_reason=outcome.failure_reason,
     )
     meta = SURFACE_META.get(config.surface, {"track": "?", "kind": "?"})
+    first_search_ids = (
+        list(outcome.first_search_product_ids)
+        if outcome.first_search_product_ids is not None
+        else None
+    )
+    first_search_ndcg: float | None = None
+    if first_search_ids:
+        first_search_ndcg = scoring.ndcg(first_search_ids, qrels, scoring.ESCI_REPO_NDCG)
     return {
         "query_id": query_record.query_id,
         "trial": trial,
@@ -657,6 +669,8 @@ def make_record(
         "ground_truth": qrels,
         "ranked_product_ids": list(outcome.ranked),
         "ranked_product_codes": [_safe_product_code(pid, config.locale) for pid in outcome.ranked],
+        "first_search_product_ids": first_search_ids,
+        "first_search_ndcg": first_search_ndcg,
         "failure_reason": outcome.failure_reason,
         "parse_strategy": outcome.strategy,
         "tool_calls": outcome.tool_calls,
@@ -885,6 +899,87 @@ def _rows_to_product_ids(
     return ids, unknown_ec
 
 
+def _tool_rows(result: Any) -> list[Any] | None:
+    """MCP ツール結果から商品行の配列を取り出す。エラー応答は None。
+
+    既知の形は `[{...}, ...]` または `{"products": [...]}` / `{"items": [...]}`。
+    マッピングにリストがない場合は空（0 件）とする。
+    """
+    if isinstance(result, Mapping):
+        if result.get("error"):
+            return None
+        for key in ("products", "items"):
+            value = result.get(key)
+            if isinstance(value, list):
+                return value
+        for value in result.values():
+            if isinstance(value, list):
+                return value
+        return []
+    if isinstance(result, list):
+        return result
+    return []
+
+
+def _tool_row_product_id(
+    row: Mapping[str, Any],
+    ec_id_map: Mapping[int, str] | None,
+    locale: str,
+    known_ids: frozenset[str] | set[str],
+) -> str | None:
+    """ツール結果の 1 行（`id` / `product_id` / `product_code`）を product_id にする。
+
+    - `id`: EC-CUBE の商品 ID（数値）→ `ec_id_map` で ESCI product_id に戻す
+    - `product_id`: ESCI product_id そのもの（数値なら EC ID としても試す）
+    - `product_code`: `ESCI-JP-<product_id>` 接尾辞を product_id にする
+    """
+    for key in ("id", "product_id", "product_code"):
+        raw = row.get(key)
+        if raw is None or raw == "":
+            continue
+        text = str(raw).strip()
+        if not text:
+            continue
+        if text in known_ids:
+            return text
+        try:
+            return dataset.product_id_from_code(text, locale)
+        except ValueError:
+            pass
+        try:
+            ec_int: int | None = int(text)
+        except ValueError:
+            ec_int = None
+        if ec_int is not None and ec_id_map:
+            mapped = ec_id_map.get(ec_int)
+            if mapped is not None:
+                return mapped
+        if key == "product_id":
+            # product_id は ESCI の ID そのもの（クエリ候補外の未判定商品も含む）
+            return text
+    return None
+
+
+def _first_search_ids(
+    result: Any,
+    ec_id_map: Mapping[int, str] | None,
+    locale: str,
+    known_ids: frozenset[str] | set[str],
+) -> list[str] | None:
+    """search_products の結果から product_id 列を取り出す（エラー応答は None）。"""
+    rows = _tool_rows(result)
+    if rows is None:
+        return None
+    ids: list[str] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        product_id = _tool_row_product_id(row, ec_id_map, locale, known_ids)
+        if product_id is not None:
+            ids.append(product_id)
+    return ids
+
+
 def _ec_cube_standard_surface(
     config: RunConfig,
     query_record: dataset.QueryRecord,
@@ -1005,6 +1100,17 @@ def _mcp_llm_surface(
                     )
                     break
                 result = mcp_client.call_tool(name, arguments)
+                if name == "search_products" and outcome.first_search_product_ids is None:
+                    # 最初に成功した検索結果（エラー応答は除く）を初回検索として残す。
+                    # 初回が 0 件なら [] のまま（2 回目の結果では上書きしない）。
+                    first_ids = _first_search_ids(
+                        result,
+                        context.ec_id_map,
+                        config.locale,
+                        _known_product_ids(context, query_record),
+                    )
+                    if first_ids is not None:
+                        outcome.first_search_product_ids = first_ids
                 content, truncated = serialize_tool_result(
                     result, config.max_tool_result_chars
                 )
@@ -1414,6 +1520,12 @@ def run(
             for name, scheme in scoring.SCHEMES.items()
         },
         "failure_policy": "failure => score 0, included in all-query denominator",
+        "judged_only": {
+            "definition": (
+                "drop IDs not present in qrels from the ranking, then rescore with the same scheme"
+            ),
+            "metrics": [f"judged_only.{name}" for name in scoring.SCHEMES],
+        },
     }
     if write_manifest:
         payload = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -1656,6 +1768,75 @@ def _group_key(record: Mapping[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
+def _percentile(values: Sequence[float], p: float) -> float | None:
+    """線形補間のパーセンタイル（numpy の既定と同じ方式）。空列は None。"""
+    data = sorted(float(value) for value in values)
+    if not data:
+        return None
+    if len(data) == 1:
+        return data[0]
+    rank = (len(data) - 1) * (p / 100.0)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return data[int(rank)]
+    weight = rank - low
+    return data[low] * (1.0 - weight) + data[high] * weight
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _record_ranked_count(record: Mapping[str, Any]) -> int:
+    n_ranked = record.get("n_ranked")
+    if _is_number(n_ranked):
+        return int(n_ranked)
+    ranked = record.get("ranked_product_ids")
+    return len(ranked) if isinstance(ranked, list) else 0
+
+
+def _quality_stats(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """遅延・費用・抽出件数・初回検索の集計（全レコードを分母にする）。
+
+    - `duration_ms_*`: `duration_ms`（失敗時の打ち切り時間を含む）
+    - `cost_usd_*`: `cost_usd` の合計と 1 レコードあたり（失敗で LLM を呼んでいなければ 0）
+    - `ranked_count_*`: `ranked_product_ids` の件数（LLM が列挙した件数、失敗は 0 件）
+    - `first_search_*`: `first_search_ndcg` が非 null のレコードだけを分母にする
+      （`first_search_n` がその件数）
+    """
+    count = len(records)
+    durations = [
+        float(record["duration_ms"])
+        for record in records
+        if _is_number(record.get("duration_ms"))
+    ]
+    costs = [float(record.get("cost_usd") or 0.0) for record in records]
+    ranked_counts = [_record_ranked_count(record) for record in records]
+    first_search = [
+        float(record["first_search_ndcg"])
+        for record in records
+        if _is_number(record.get("first_search_ndcg"))
+    ]
+    total_cost = sum(costs)
+    return {
+        "duration_ms_mean": (sum(durations) / len(durations)) if durations else None,
+        "duration_ms_p50": _percentile(durations, 50),
+        "duration_ms_p95": _percentile(durations, 95),
+        "cost_usd_total": total_cost,
+        "cost_per_query": (total_cost / count) if count else None,
+        "ranked_count_mean": (sum(ranked_counts) / count) if count else None,
+        "ranked_count_median": _percentile(ranked_counts, 50),
+        "ranked_count_zero_rate": (
+            sum(1 for value in ranked_counts if value == 0) / count if count else None
+        ),
+        "first_search_n": len(first_search),
+        "first_search_ndcg": (
+            sum(first_search) / len(first_search) if first_search else None
+        ),
+    }
+
+
 def summarize_records(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str, str], list[Mapping[str, Any]]] = {}
     for record in records:
@@ -1678,6 +1859,7 @@ def summarize_records(records: Sequence[Mapping[str, Any]]) -> list[dict[str, An
             row[f"all.{name}"] = value
         for name, value in summary["completed"].items():
             row[f"completed.{name}"] = value
+        row.update(_quality_stats(groups[key]))
         rows.append(row)
     return rows
 
@@ -1723,6 +1905,19 @@ def write_summary(
         "all.duplicate_id_rate",
         "completed.esci_repo_ndcg",
         "completed.esci_challenge_ndcg",
+        # 以下は追加区分（既存列は変えない）
+        "all.judged_only.esci_repo_ndcg",
+        "all.judged_only.esci_challenge_ndcg",
+        "duration_ms_mean",
+        "duration_ms_p50",
+        "duration_ms_p95",
+        "cost_usd_total",
+        "cost_per_query",
+        "ranked_count_mean",
+        "ranked_count_median",
+        "ranked_count_zero_rate",
+        "first_search_n",
+        "first_search_ndcg",
     ]
     csv_lines = [",".join(columns)]
     for row in rows:
@@ -1730,7 +1925,8 @@ def write_summary(
         for column in columns:
             value = row.get(column)
             if isinstance(value, float):
-                values.append(f"{value:.4f}")
+                digits = 6 if column in ("cost_usd_total", "cost_per_query") else 4
+                values.append(f"{value:.{digits}f}")
             elif value is None:
                 values.append("")
             else:
@@ -1794,6 +1990,64 @@ def render_summary_markdown(
     )
     lines.append("- `esci_repo_ndcg` は固定 commit のコード準拠（E=1,C=0.1,S=0.01,I=0）、`esci_challenge_ndcg` は KDD Cup 方式（E=1,S=0.1,C=0.01,I=0）。")
     lines.append("- `completed.*` は失敗を除いた平均（`summary.json` にあり）。")
+    lines.append("")
+    lines.append("### 追加指標（判定済みのみ nDCG・遅延・費用・抽出件数・初回検索）")
+    lines.append("")
+    lines.append(
+        "| track | surface | model | condition | judged-only repo nDCG | judged-only challenge nDCG "
+        "| 所要 平均 ms | 所要 p50 ms | 所要 p95 ms | 費用合計 $ | 費用/件 $ "
+        "| 抽出件数 平均 | 抽出件数 中央 | 抽出 0件率 | 初回検索 nDCG | 初回検索 n |"
+    )
+    lines.append(
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
+        "| ---: | ---: | ---: | ---: | ---: |"
+    )
+    for row in rows:
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _fmt(row.get("track")),
+                    _fmt(row.get("surface")),
+                    _fmt(row.get("model")),
+                    _fmt(row.get("condition")),
+                    _fmt(row.get("all.judged_only.esci_repo_ndcg")),
+                    _fmt(row.get("all.judged_only.esci_challenge_ndcg")),
+                    _fmt(row.get("duration_ms_mean"), digits=1),
+                    _fmt(row.get("duration_ms_p50"), digits=1),
+                    _fmt(row.get("duration_ms_p95"), digits=1),
+                    _fmt(row.get("cost_usd_total"), digits=6),
+                    _fmt(row.get("cost_per_query"), digits=6),
+                    _fmt(row.get("ranked_count_mean"), digits=2),
+                    _fmt(row.get("ranked_count_median"), digits=2),
+                    _fmt(row.get("ranked_count_zero_rate")),
+                    _fmt(row.get("first_search_ndcg")),
+                    _fmt(row.get("first_search_n")),
+                ]
+            )
+            + " |"
+        )
+    if not rows:
+        lines.append("| - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |")
+    lines.append("")
+    lines.append(
+        "- `all.judged_only.*` は qrels にある商品だけを順位に残して再採点した nDCG"
+        "（未判定・架空 ID を順位から除く）。`all.esci_*_ndcg`（全カタログ採点）とは"
+        "分母と順位スロットの扱いが違うので、両方を並べて読む。"
+    )
+    lines.append(
+        "- `duration_ms_*` / `cost_usd_*` は全レコード（失敗を含む）を分母にする。"
+        "所要時間は失敗時の打ち切り時間を含み、費用は LLM を呼ばなかった失敗で 0。"
+    )
+    lines.append(
+        "- `ranked_count_*` は各レコードの `ranked_product_ids` の件数（LLM が列挙した件数）。"
+        "失敗・空回答は 0 件として含む。`records.jsonl` の `n_ranked` から再集計できる。"
+    )
+    lines.append(
+        "- `first_search_*` は `mcp+llm` の最初に成功した `search_products` の結果順位での"
+        " repo nDCG。初回 0 件・ツール未使用・他面は null で分母から除き、"
+        "`first_search_n`（計測できたレコード数）を分母にする（`all.*` の分母とは別）。"
+    )
     catalog = manifest.get("catalog") if isinstance(manifest, Mapping) else None
     if isinstance(catalog, Mapping) and catalog.get("count") is not None:
         lines.append(

@@ -158,7 +158,7 @@ SQL 最適化は主に速度・スケーラビリティの改善であり、nDCG
 | ID | タスク | 担当 | 依存 | 完了条件 | 費用 | 状態 |
 | --- | --- | --- | --- | --- | ---: | --- |
 | **T10a** | 検索の関連性チューニングをオフラインで確定（全 3,123 クエリ、検索のみ）: フィールド重み（name / search_word / product_code）、完全・前方一致ボーナス、BM25 の k1/b、候補数、`top_k` 20/50、OR の孤立語（高 df）打ち切り、トークン上限 | worker | — | 比較表、推奨方式、T10c がそのまま実装できる仕様 | $0 | **依頼中（`feature/search-tuning-eval`）** |
-| **T10b** | 計測の質の改善: `summary` に p50/p95 遅延と費用、面ごとの回答からの抽出件数（chat の列挙数）、初回検索の品質（MCP raw ログ）、judged-only の nDCG 併記 | worker | — | 実装・テスト・README/RESULTS への説明追加、既存数値の互換（既存列は変えない） | $0 | **依頼中（`feature/bench-metrics`）** |
+| **T10b** | 計測の質の改善: `summary` に p50/p95 遅延と費用、面ごとの回答からの抽出件数、初回検索の品質（MCP）、judged-only の nDCG 併記 | worker | — | 実装・テスト・README への説明追加、既存列は変えない | $0 | **完了（検収済み）** |
 | **T10c** | T10a の推奨を製品へ実装（検索の順位・`top_k`・必要なら chat の回答形式） | worker | T10a | PHP 変更 + テスト、`verify-plugin.sh` / PHPUnit 緑 | $0 | T10a の検収後 |
 | **T10d** | S3-lite で A/B（改善前後の比較） | 親 | T10c, T10b | 前後比較、ゲート判定（MCP +0.02 以上かつ失敗率悪化なし） | 約 $0.3 | 後 |
 | **T10e** | 案 A（正規化列）＋ 3 DB 別の索引（pg_trgm GIN / MySQL ngram FULLTEXT / SQLite FTS5）で全角残差と最悪ケース（約 6.2 秒）を解消 | worker | T10a | マイグレーション・バックフィル・同期・EXPLAIN と p95 の実測 | $0 | T10d の後 |
@@ -167,5 +167,6 @@ SQL 最適化は主に速度・スケーラビリティの改善であり、nDCG
 ### 判定と停止条件
 
 - T10d のゲート: `mcp+llm` の repo nDCG が改善前より **+0.02 以上**、かつ失敗率・p95 が悪化しない。未達なら T10a へ戻る。
+- 2026-12-31: **T10b 完了（検収）**。`summary` に p50/p95 所要・費用合計/件・抽出件数・初回検索 nDCG（mcp+llm）・judged-only nDCG の別表を追加（既存列・キーは不変）。pytest 261 passed / 10 skipped。既存 run の `report` で旧 records は judged-only / first_search が null になることを確認（新規 run で算出）。T10a は作業中。
 - T10f は **1 試行**（約 $5）で実施する（3 試行 ≈ $15 は見送り。ばらつきは S3-lite の反復と S4 1 試行の比較で補う）。実行は T10d 通過後。
 - Track A・旧 S4 の数値は書き換えない（新しい条件は新しい節に追加）。

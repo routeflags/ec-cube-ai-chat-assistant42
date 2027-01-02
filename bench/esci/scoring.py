@@ -20,6 +20,9 @@ IDCG は qrels の gain 降順、関連ゼロなら 0）。
 - 失敗（タイムアウト・API 障害・パース失敗）: スコア 0 として**全クエリ分母に含める**。
   `failure_reason` を残し、完了分だけの平均は `*_completed` として別途返す
 - Precision@10 / Recall@10 の関連定義は既定で Exact のみ（`relevant_labels={"E"}`）
+- judged-only nDCG（`judged_only.<scheme>`）: qrels にある商品だけを順位に残して
+  （qrels に無い未判定・架空 ID を順位から除いて）同じ方式で再採点する。既存の
+  `esci_repo_ndcg` / `esci_challenge_ndcg`（全カタログ採点）は変えない
 """
 
 from __future__ import annotations
@@ -115,6 +118,20 @@ def ndcg(
     return dcg(gains, k) / ideal_dcg
 
 
+def judged_only_ranking(
+    ranked_product_ids: Sequence[str],
+    qrels: Mapping[str, str],
+) -> list[str]:
+    """qrels にある商品だけを順位から残す（未判定・架空 ID の枠を詰める）。
+
+    既存の `ndcg` は qrels に無い ID も順位の枠を消費する（trec_eval 互換）。
+    judged-only は「qrels にある商品だけの候補集合で採点したら」を見るため、
+    qrels に無い ID を順位から取り除いてから採点する。
+    """
+    ranked, _ = _dedupe(ranked_product_ids)
+    return [pid for pid in ranked if pid in qrels]
+
+
 def score_query(
     ranked_product_ids: Sequence[str] | None,
     qrels: Mapping[str, str],
@@ -161,6 +178,8 @@ def score_query(
     fabricated_set = set(fabricated)
     unjudged = [pid for pid in unknown if pid not in fabricated_set]
 
+    judged_ranked = judged_only_ranking(ranked, qrels) if not failed else []
+
     if n_ranked:
         fabricated_rate = len(fabricated) / n_ranked
         unjudged_rate = len(unjudged) / n_ranked
@@ -197,9 +216,11 @@ def score_query(
         if failed:
             metrics[f"{name}"] = 0.0
             metrics[f"{name}@10"] = 0.0
+            metrics[f"judged_only.{name}"] = 0.0
         else:
             metrics[f"{name}"] = ndcg(ranked, qrels, scheme)
             metrics[f"{name}@10"] = ndcg(ranked, qrels, scheme, k=k)
+            metrics[f"judged_only.{name}"] = ndcg(judged_ranked, qrels, scheme)
 
     zero_relevant = not any(
         scheme.gain(label) > 0 for scheme in schemes.values() for label in qrels.values()
@@ -238,6 +259,8 @@ def _metric_keys(schemes: Mapping[str, GainScheme] = SCHEMES) -> list[str]:
     for name in schemes:
         keys.append(name)
         keys.append(f"{name}@10")
+    for name in schemes:
+        keys.append(f"judged_only.{name}")
     keys.extend(AGGREGATE_METRICS)
     return keys
 

@@ -522,6 +522,240 @@ class TestReporting:
         assert (tmp_path / "summary.md").is_file()
 
 
+class TestQualityMetrics:
+    _TOOLS = [
+        {
+            "name": "search_products",
+            "description": "search",
+            "inputSchema": {"type": "object", "properties": {"keyword": {"type": "string"}}},
+        }
+    ]
+
+    @staticmethod
+    def _ec_context(**kwargs):
+        ec_map = {101: "p1", 102: "p2", 103: "p3", 104: "p4", 105: "p5", 106: "p6"}
+        return runner.RunContext(ec_id_map=ec_map, **kwargs)
+
+    @staticmethod
+    def _tool_call(call_id: str = "c1") -> runner.LlmResponse:
+        return runner.LlmResponse(
+            text="",
+            tool_calls=[
+                {"id": call_id, "name": "search_products", "arguments": {"keyword": "x"}}
+            ],
+        )
+
+    def test_summarize_records_latency_cost_and_ranked_counts(self):
+        base = {
+            "track": "B",
+            "surface": "mcp+llm",
+            "model": "openai/gpt-6-luna",
+            "condition": "title-only",
+            "failure_reason": None,
+        }
+        records = [
+            {**base, "duration_ms": 100, "cost_usd": 0.01, "n_ranked": 4},
+            {**base, "duration_ms": 200, "cost_usd": 0.02, "n_ranked": 0},
+            {**base, "duration_ms": 300, "cost_usd": 0.0, "n_ranked": 2},
+            {**base, "duration_ms": 400, "cost_usd": 0.01, "n_ranked": 0},
+        ]
+        rows = runner.summarize_records(records)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["n_records"] == 4
+        assert row["duration_ms_mean"] == pytest.approx(250.0)
+        assert row["duration_ms_p50"] == pytest.approx(250.0)
+        assert row["duration_ms_p95"] == pytest.approx(385.0)
+        assert row["cost_usd_total"] == pytest.approx(0.04)
+        assert row["cost_per_query"] == pytest.approx(0.01)
+        assert row["ranked_count_mean"] == pytest.approx(1.5)
+        assert row["ranked_count_median"] == pytest.approx(1.0)
+        assert row["ranked_count_zero_rate"] == pytest.approx(0.5)
+        assert row["first_search_n"] == 0
+        assert row["first_search_ndcg"] is None
+
+    def test_failures_are_included_in_latency_and_cost_denominator(self):
+        base = {"track": "B", "surface": "chat+llm", "model": "m", "condition": "c"}
+        records = [
+            {**base, "duration_ms": 1000, "cost_usd": 0.03, "n_ranked": 3, "failure_reason": None},
+            {**base, "duration_ms": 9000, "cost_usd": 0.0, "n_ranked": 0, "failure_reason": "timeout"},
+        ]
+        row = runner.summarize_records(records)[0]
+        assert row["n_failed"] == 1
+        assert row["duration_ms_mean"] == pytest.approx(5000.0)
+        assert row["cost_usd_total"] == pytest.approx(0.03)
+        assert row["cost_per_query"] == pytest.approx(0.015)
+        assert row["ranked_count_zero_rate"] == pytest.approx(0.5)
+
+    def test_mcp_llm_first_search_ndcg(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [
+                self._tool_call(),
+                runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2"),
+                self._tool_call(),
+                runner.LlmResponse(text="ESCI-JP-p5"),
+            ]
+        )
+        # q1 は `id`（EC-CUBE 商品 ID）、q2 は `product_code` から解決する
+        mcp = FakeMcp([[{"id": 102}, {"id": 101}, {"id": 103}], [{"product_code": "ESCI-JP-p5"}]])
+        context = self._ec_context(llm=fake, mcp_client=mcp, mcp_tools=self._TOOLS)
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        q2 = next(r for r in result["records"] if r["query_id"] == "q2")
+        qrels_q1 = {"p1": "E", "p2": "S", "p3": "C", "p4": "I"}
+        expected = scoring.ndcg(["p2", "p1", "p3"], qrels_q1, scoring.ESCI_REPO_NDCG)
+        assert q1["first_search_product_ids"] == ["p2", "p1", "p3"]
+        assert q1["first_search_ndcg"] == pytest.approx(expected)
+        assert q2["first_search_product_ids"] == ["p5"]
+        assert q2["first_search_ndcg"] == pytest.approx(1.0)
+        row = result["summary"][0]
+        assert row["first_search_n"] == 2
+        assert row["first_search_ndcg"] == pytest.approx((expected + 1.0) / 2)
+        # 既存の採点（最終回答の順位）は変わらない
+        assert q1["metrics"]["esci_repo_ndcg"] == pytest.approx(
+            scoring.ndcg(["p1", "p2"], qrels_q1, scoring.ESCI_REPO_NDCG)
+        )
+
+    def test_mcp_llm_first_search_zero_then_three_is_null(self, data_dir: Path, tmp_path: Path):
+        # 初回の成功した検索が 0 件なら null（2 回目に 3 件返っても採用しない）
+        fake = FakeLlm(
+            [
+                self._tool_call("c1"),
+                self._tool_call("c2"),
+                runner.LlmResponse(text="ESCI-JP-p1 ESCI-JP-p2"),
+                self._tool_call("c1"),
+                self._tool_call("c2"),
+                runner.LlmResponse(text="ESCI-JP-p5"),
+            ]
+        )
+        mcp = FakeMcp(
+            [
+                [],
+                [{"id": 101}, {"id": 102}, {"id": 103}],
+                [],
+                [{"id": 105}],
+            ]
+        )
+        context = self._ec_context(llm=fake, mcp_client=mcp, mcp_tools=self._TOOLS)
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        for record in result["records"]:
+            assert record["failure_reason"] is None
+            assert record["tool_calls"] == 2
+            assert record["first_search_product_ids"] == []
+            assert record["first_search_ndcg"] is None
+        row = result["summary"][0]
+        assert row["first_search_n"] == 0
+        assert row["first_search_ndcg"] is None
+
+    def test_mcp_llm_first_search_skips_error_response(self, data_dir: Path, tmp_path: Path):
+        fake = FakeLlm(
+            [
+                self._tool_call("c1"),
+                self._tool_call("c2"),
+                runner.LlmResponse(text="ESCI-JP-p1"),
+                self._tool_call("c1"),
+                self._tool_call("c2"),
+                runner.LlmResponse(text="ESCI-JP-p5"),
+            ]
+        )
+        mcp = FakeMcp(
+            [
+                {"error": "temporary"},
+                [{"product_id": "p1"}],
+                {"error": "temporary"},
+                [{"id": 105}],
+            ]
+        )
+        context = self._ec_context(llm=fake, mcp_client=mcp, mcp_tools=self._TOOLS)
+        config = make_config(tmp_path, surface="mcp+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=context)
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        q2 = next(r for r in result["records"] if r["query_id"] == "q2")
+        qrels_q1 = {"p1": "E", "p2": "S", "p3": "C", "p4": "I"}
+        assert q1["first_search_product_ids"] == ["p1"]
+        assert q1["first_search_ndcg"] == pytest.approx(
+            scoring.ndcg(["p1"], qrels_q1, scoring.ESCI_REPO_NDCG)
+        )
+        assert q2["first_search_product_ids"] == ["p5"]
+        assert q2["first_search_ndcg"] == pytest.approx(1.0)
+        assert result["summary"][0]["first_search_n"] == 2
+
+    def test_track_b_judged_only_and_summary_sections(self, data_dir: Path, tmp_path: Path):
+        # q1 は未判定 p5 を 1 位に置いてから p1(E) を返す。
+        mcp = FakeMcp([[{"id": 105}, {"id": 101}], [{"id": 105}]])
+        config = make_config(tmp_path, surface="ec-cube-standard", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._ec_context(mcp_client=mcp))
+        q1 = next(r for r in result["records"] if r["query_id"] == "q1")
+        assert q1["ranked_product_ids"] == ["p5", "p1"]
+        qrels_q1 = {"p1": "E", "p2": "S", "p3": "C", "p4": "I"}
+        regular_q1 = scoring.ndcg(["p5", "p1"], qrels_q1, scoring.ESCI_REPO_NDCG)
+        judged_q1 = scoring.ndcg(["p1"], qrels_q1, scoring.ESCI_REPO_NDCG)
+        assert regular_q1 < judged_q1 < 1.0
+        assert q1["metrics"]["esci_repo_ndcg"] == pytest.approx(regular_q1)
+        assert q1["metrics"]["judged_only.esci_repo_ndcg"] == pytest.approx(judged_q1)
+        assert q1["metrics"]["judged_only.esci_challenge_ndcg"] == pytest.approx(
+            scoring.ndcg(["p1"], qrels_q1, scoring.ESCI_CHALLENGE_NDCG)
+        )
+        # first_search は mcp+llm のみ。ec-cube-standard は未計測（null）
+        assert q1["first_search_product_ids"] is None
+        assert q1["first_search_ndcg"] is None
+        run_dir = Path(result["run_dir"])
+        summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+        row = summary[0]
+        assert row["all.esci_repo_ndcg"] == pytest.approx((regular_q1 + 1.0) / 2)
+        assert row["all.judged_only.esci_repo_ndcg"] == pytest.approx((judged_q1 + 1.0) / 2)
+        qrels_q2 = {"p5": "E", "p6": "I"}
+        challenge_mean = (
+            scoring.ndcg(["p1"], qrels_q1, scoring.ESCI_CHALLENGE_NDCG)
+            + scoring.ndcg(["p5"], qrels_q2, scoring.ESCI_CHALLENGE_NDCG)
+        ) / 2
+        assert row["all.judged_only.esci_challenge_ndcg"] == pytest.approx(challenge_mean)
+        md = (run_dir / "summary.md").read_text(encoding="utf-8")
+        assert "| track | surface | model | condition | n | 失敗 | ESCI repo nDCG |" in md
+        assert "judged-only repo nDCG" in md
+        assert "初回検索 nDCG" in md
+        csv_header = (run_dir / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
+        assert csv_header.startswith(
+            "track,surface,model,condition,n_records,n_completed,n_failed,all.esci_repo_ndcg"
+        )
+        assert "all.judged_only.esci_repo_ndcg" in csv_header
+        assert "duration_ms_p95" in csv_header
+        assert "first_search_ndcg" in csv_header
+
+    def test_random_run_writes_quality_metrics_to_summary_files(
+        self, data_dir: Path, tmp_path: Path
+    ):
+        result = runner.run(make_config(tmp_path, surface="random"))
+        run_dir = Path(result["run_dir"])
+        row = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))[0]
+        assert row["cost_usd_total"] == 0.0
+        assert row["cost_per_query"] == 0.0
+        assert row["duration_ms_p50"] is not None
+        assert row["duration_ms_p95"] >= row["duration_ms_p50"]
+        # q1=4 件、q2=2 件（乱数順は全候補を返す）
+        assert row["ranked_count_mean"] == pytest.approx(3.0)
+        assert row["ranked_count_median"] == pytest.approx(3.0)
+        assert row["ranked_count_zero_rate"] == 0.0
+        assert row["first_search_n"] == 0
+        assert row["all.judged_only.esci_repo_ndcg"] is not None
+        md = (run_dir / "summary.md").read_text(encoding="utf-8")
+        assert "所要 p50 ms" in md
+        assert "費用合計 $" in md
+
+    def test_chat_surface_first_search_is_null(self, data_dir: Path, tmp_path: Path):
+        chat = FakeChat(["ESCI-JP-p1\nESCI-JP-p2", "ESCI-JP-p5"])
+        config = make_config(tmp_path, surface="chat+llm", queries=2, seed_fixtures=False)
+        result = runner.run(config, context=self._ec_context(chat_client=chat))
+        for record in result["records"]:
+            assert record["first_search_product_ids"] is None
+            assert record["first_search_ndcg"] is None
+        row = result["summary"][0]
+        assert row["first_search_n"] == 0
+        assert row["first_search_ndcg"] is None
+
+
 class TestAppend:
     def test_append_merges_surfaces_and_overwrites_same_key(self, data_dir: Path, tmp_path: Path):
         first = runner.run(make_config(tmp_path, surface="random"))
