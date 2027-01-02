@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -369,3 +371,220 @@ class TestS4CalibrationHelpers:
     def test_calibrate_missing_records_reports_error(self, evaluator, tmp_path):
         result = offline.calibrate_s4(evaluator, evaluator.queries, tmp_path, tmp_path / "missing.jsonl")
         assert "error" in result
+
+
+def _load_tuning_script():
+    path = Path(__file__).resolve().parents[1] / "esci" / "scripts" / "offline_search_tuning.py"
+    spec = importlib.util.spec_from_file_location("esci_offline_search_tuning", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+tuning = _load_tuning_script()
+
+
+def _make_tuning_evaluator(products, query, *, search_words=None):
+    candidates = {
+        pid: dataset.Candidate(product_id=pid, esci_label=label, title=title)
+        for pid, label, title in products
+    }
+    queries = {"q1": dataset.QueryRecord(query_id="q1", query=query, candidates=dict(candidates))}
+    return tuning.TuningSearchEvaluator(queries, search_words=search_words)
+
+
+class TestTuningTokenization:
+    def test_query_tokenization_dedupes_before_cap(self):
+        assert tuning.tokenize_query("折りたたみ傘 折りたたみ傘") == ["折", "りたたみ", "傘"]
+        assert tuning.tokenize_query("a b a c", max_tokens=3) == ["a", "b", "c"]
+        assert tuning.tokenize_query("a b a c", max_tokens=3, dedupe=False) == ["a", "b", "a"]
+
+    def test_normalize_query_text_collapses_spaces(self):
+        assert tuning.normalize_query_text("  ＡＢＣ　　ＤＥＦ  ") == "abc def"
+
+    def test_all_variants_are_callable(self):
+        products = [("p1", "E", "ワイヤレスイヤホン"), ("p2", "I", "コーヒー メーカー")]
+        ev = _make_tuning_evaluator(products, "イヤホン")
+        assert set(tuning.VARIANT_SETS["reference"]) <= set(tuning.TUNING_VARIANTS)
+        for members in tuning.VARIANT_SETS.values():
+            assert set(members) <= set(tuning.TUNING_VARIANTS)
+        for name in tuning.TUNING_VARIANTS:
+            ranked = ev.variant(name)("イヤホン", 5)
+            assert isinstance(ranked, list)
+            assert len(ranked) <= 5
+
+
+class TestTuningFieldWeights:
+    def test_code_match_can_be_downweighted_in_bm25(self):
+        # A1 は名前一致、ZZZQ は商品コード（ESCI-JP-ZZZQ）一致のみ。
+        products = [("A1", "E", "zzzq 本体"), ("ZZZQ", "I", "別商品")]
+        ev = _make_tuning_evaluator(products, "zzzq")
+        name_weighted = ev.rank("zzzq", 10, tuning.TuningConfig(doc_weights=(1.0, 0.0, 0.0)))
+        code_weighted = ev.rank("zzzq", 10, tuning.TuningConfig(doc_weights=(0.0, 0.0, 1.0)))
+        assert name_weighted == ["A1", "ZZZQ"]
+        assert code_weighted == ["ZZZQ", "A1"]
+        cands = np.asarray([ev.index_of["A1"], ev.index_of["ZZZQ"]], dtype=np.int32)
+        terms = {"zzzq": 1}
+        no_code = ev._local_scores(cands, terms, tuning.TuningConfig(doc_weights=(1.0, 0.0, 0.0)))
+        only_code = ev._local_scores(cands, terms, tuning.TuningConfig(doc_weights=(0.0, 0.0, 1.0)))
+        assert no_code[0] > 0.0 and no_code[1] == 0.0
+        assert only_code[0] == 0.0 and only_code[1] > 0.0
+
+    def test_search_word_field_matching_and_weight(self):
+        products = [("p1", "E", "secretword 本体"), ("p2", "I", "通常商品")]
+        words = ["", "secretword"]  # p1, p2 の順（product_id 昇順）
+        ev = _make_tuning_evaluator(products, "secretword", search_words=words)
+        by_name = ev.rank("secretword", 10, tuning.TuningConfig(doc_weights=(1.0, 0.0, 0.0)))
+        by_word = ev.rank("secretword", 10, tuning.TuningConfig(doc_weights=(0.0, 1.0, 0.0)))
+        assert by_name[0] == "p1"
+        assert by_word[0] == "p2"
+
+    def test_local_bm25_matches_baselines_for_single_field(self):
+        texts = {
+            "p1": "ワイヤレスイヤホン Bluetooth ノイズキャンセリング",
+            "p2": "有線イヤホン カナル型",
+            "p3": "ロードシューズ ランニング",
+            "p4": "キッチン タオル",
+        }
+        products = [(pid, "I", title) for pid, title in sorted(texts.items())]
+        ev = _make_tuning_evaluator(products, "ワイヤレス イヤホン")
+        cfg = tuning.TuningConfig(doc_weights=(1.0, 0.0, 0.0), k1=1.3, b=0.6)
+        cands = np.arange(len(products), dtype=np.int32)
+        terms = dict(Counter(baselines.tokenize("ワイヤレス イヤホン")))
+        scores = ev._local_scores(cands, terms, cfg)
+        reference = baselines.Bm25Index.build(texts, k1=1.3, b=0.6)
+        expected = [reference.score("ワイヤレス イヤホン", pid) for pid, _ in sorted(texts.items())]
+        assert np.allclose(scores, expected, rtol=1e-6, atol=1e-9)
+
+
+class TestTuningBonuses:
+    def test_exact_and_prefix_bonuses_change_ranking(self):
+        products = [
+            ("p01", "E", "コーヒー メーカー"),
+            ("p02", "I", "メーカー コーヒー メーカー コーヒー"),
+            ("p03", "I", "コーヒー メーカー ステンレス"),
+        ]
+        ev = _make_tuning_evaluator(products, "コーヒー メーカー")
+        base = ev.rank("コーヒー メーカー", 10, tuning.TuningConfig())
+        assert base[0] == "p02"  # tf 2 の長い文書が BM25 で上に来る
+        exact = ev.rank("コーヒー メーカー", 10, tuning.TuningConfig(bonus_exact=50.0))
+        assert exact[0] == "p01"
+        prefix = ev.rank("コーヒー メーカー", 10, tuning.TuningConfig(bonus_prefix=50.0))
+        assert set(prefix[:2]) == {"p01", "p03"}
+        assert prefix[-1] == "p02"
+
+    def test_phrase_bonus(self):
+        products = [
+            ("p01", "E", "業務用 コーヒー メーカー"),
+            ("p02", "I", "メーカー コーヒー"),
+        ]
+        ev = _make_tuning_evaluator(products, "コーヒー メーカー")
+        base = ev.rank("コーヒー メーカー", 10, tuning.TuningConfig())
+        assert base == ["p02", "p01"]  # 同トークン数なら短い方が上
+        ranked = ev.rank("コーヒー メーカー", 10, tuning.TuningConfig(bonus_phrase=50.0))
+        assert ranked == ["p01", "p02"]
+
+    def test_all_tokens_and_matched_token_bonuses(self):
+        products = [
+            ("p01", "E", "コーヒー メーカー zqx1"),
+            ("ZQX1", "I", "コーヒー メーカー"),
+        ]
+        # ZQX1 は zqx1 を code にだけ持つ。
+        ev = _make_tuning_evaluator(products, "コーヒー メーカー zqx1")
+        base = ev.rank("コーヒー メーカー zqx1", 10, tuning.TuningConfig())
+        assert base[0] == "ZQX1"
+        all_tokens = ev.rank(
+            "コーヒー メーカー zqx1", 10, tuning.TuningConfig(bonus_all_tokens=50.0)
+        )
+        assert all_tokens[0] == "p01"
+
+        partial = [
+            ("p01", "I", "コーヒー メーカー"),
+            ("p02", "I", "ステンレス"),
+            ("p03", "E", "コーヒー ステンレス"),
+        ]
+        ev2 = _make_tuning_evaluator(partial, "コーヒー ステンレス イヤホン")
+        base2 = ev2.rank("コーヒー ステンレス イヤホン", 10, tuning.TuningConfig())
+        assert base2[0] == "p03"
+        assert "p01" in base2 and "p02" in base2
+
+
+class TestTuningOrRestrictionsAndCandidates:
+    def test_or_min_len_and_df_filter_drop_common_tokens(self):
+        products = [("p00", "E", "特別品")]
+        products += [(f"p{i:02d}", "I", "商品の説明") for i in range(1, 6)]
+        ev = _make_tuning_evaluator(products, "の 特別品")
+        # 候補上限 1 では、OR の一致トークン数が同じため product_id 降順で p05 が残る。
+        unfiltered = ev.rank(
+            "の 特別品", 1, tuning.TuningConfig(candidate_limit=1)
+        )
+        assert unfiltered == ["p05"]
+        # 1 文字トークン「の」を OR から外すと、希少語「特別品」の p00 が残る。
+        len_filtered = ev.rank(
+            "の 特別品", 1, tuning.TuningConfig(candidate_limit=1, or_min_len=2)
+        )
+        assert len_filtered == ["p00"]
+        # df 上限（総数 6 の 50% = 3 件以下）でも「の」（df 5）が外れる。
+        df_filtered = ev.rank(
+            "の 特別品", 1, tuning.TuningConfig(candidate_limit=1, or_max_df=0.5)
+        )
+        assert df_filtered == ["p00"]
+        # 最希少トークン 1 個に限定しても同じ。
+        rarest = ev.rank(
+            "の 特別品", 1, tuning.TuningConfig(candidate_limit=1, or_rarest=1)
+        )
+        assert rarest == ["p00"]
+
+    def test_or_filter_falls_back_when_all_tokens_are_filtered(self):
+        products = [("p01", "E", "あ 商品"), ("p02", "I", "あ 別商品")]
+        ev = _make_tuning_evaluator(products, "あ 未知語")
+        # あ は df 2、未知語 は df 0。上限 1 件以下に絞ると候補が空になる。
+        cfg = tuning.TuningConfig(or_max_df=1)
+        assert ev.rank("あ 未知語", 10, cfg) == []
+        filtered = tuning.TuningConfig(or_max_df=1, or_fallback_unfiltered=True)
+        assert set(ev.rank("あ 未知語", 10, filtered)) == {"p01", "p02"}
+        # df 0 のトークンは最も希少でも選ばない（候補が消えない）。
+        rarest = tuning.TuningConfig(or_rarest=1)
+        assert set(ev.rank("あ 未知語", 10, rarest)) == {"p01", "p02"}
+
+    def test_candidate_stage1_prefers_exact_name(self):
+        products = [
+            ("p01", "E", "コーヒー メーカー"),
+            ("p99", "I", "コーヒー メーカー ステンレス"),
+        ]
+        ev = _make_tuning_evaluator(products, "コーヒー メーカー")
+        ranked = ev.rank("コーヒー メーカー", 1, tuning.TuningConfig(candidate_limit=1))
+        assert ranked == ["p01"]
+
+    def test_query_mode_joined_vs_raw(self):
+        products = [
+            ("p01", "E", "あ 漢"),
+            ("p02", "I", "あ漢"),
+        ]
+        ev = _make_tuning_evaluator(products, "あ漢")
+        joined = ev.rank("あ漢", 10, tuning.TuningConfig(query_mode="joined"))
+        raw = ev.rank("あ漢", 10, tuning.TuningConfig(query_mode="raw_query"))
+        assert joined[0] == "p01"  # 分割後のトークン列（あ / 漢）で展開、短い文書が上
+        assert raw[0] == "p02"  # 元クエリの bigram「あ漢」が一致する
+
+
+class TestTuningEvaluateAndCli:
+    def test_evaluate_tuning_metrics_and_cli(self):
+        products = [("p01", "E", "イヤホン"), ("p02", "I", "コーヒー")]
+        ev = _make_tuning_evaluator(products, "イヤホン")
+        results = tuning.evaluate_tuning(
+            ev, ["q1"], ["baseline_product", "or_len2"], [10, 20]
+        )
+        for name in ("baseline_product", "or_len2"):
+            for k in (10, 20):
+                row = results[name][k]
+                assert row["n"] == 1
+                assert 0.0 <= row["ndcg"] <= 1.0
+                assert row["e_rate"] == pytest.approx(1.0)
+        args = tuning.parse_args(["--queries", "100", "--variant-set", "or", "--top-k", "10", "20"])
+        assert args.variant_set == "or"
+        assert args.queries == 100
+        assert args.top_k == [10, 20]
+        assert tuning.parse_args(["--variants", "baseline_product"]).variants == ["baseline_product"]
