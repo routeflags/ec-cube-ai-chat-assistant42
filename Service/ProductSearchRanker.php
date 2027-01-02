@@ -20,30 +20,43 @@ namespace Plugin\AiChatAssistant42\Service;
  *
  * `bench/esci/baselines.py` の `Bm25Index` 相当の式を PHP に移植したもの。
  * df / avgdl は候補集合の中だけで数える（カタログ全体の統計は持たない）。
- * 文書は `name + ' ' + search_word + ' ' + product_code` を
- * `ProductSearchNormalizer::tokenizeBm25()` で分割したもの。
+ * 文書は `name` / `search_word` / `product_code` をそれぞれ
+ * `ProductSearchNormalizer::normalize()` で正規化して連結し、`splitBm25()` で分割したもの
+ * （`tokenizeBm25()` と同じ分割規則）。
  * クエリは SQL の候補取得が使ったトークン（正規化・分割・重複除去・上限 8 後）を
  * 受け取り、それを `tokenizeBm25()` で BM25 の項に展開する。
  * スコアが同点なら `update_date DESC, id DESC` で並べる。
+ *
+ * BM25 スコアには次のボーナスを加算してから並べ替える（T10a の関連性チューニング）:
+ * - name に部分一致するクエリトークン 1 個につき `MATCHED_TOKEN_BONUS`（5.0）
+ * - name（正規化後）が正規化済みクエリ全体で始まるとき `PREFIX_BONUS`（5.0）
+ *
+ * 一致トークンの照合は SQL の LIKE と同じく name を小文字化しただけの文字列に対して行い、
+ * 前方一致は `ProductSearchNormalizer::normalize()` を通した name で判定する。
  */
 final class ProductSearchRanker
 {
     private const K1 = 1.2;
-    private const B = 0.75;
+    private const B = 1.0;
+    /** name に部分一致したクエリトークン 1 個あたりの加算点。 */
+    private const MATCHED_TOKEN_BONUS = 5.0;
+    /** name（正規化後）が正規化済みクエリ全体で始まるときの加算点。 */
+    private const PREFIX_BONUS = 5.0;
 
     public function __construct(private ProductSearchNormalizer $normalizer)
     {
     }
 
     /**
-     * 候補行を BM25 で並べ替え、商品 ID の順序を返す。
+     * 候補行を BM25（＋一致トークン／前方一致ボーナス）で並べ替え、商品 ID の順序を返す。
      *
-     * @param list<string>                     $queryTokens SQL の候補取得が使ったトークン
-     * @param array<int, array<string, mixed>> $rows        候補行（id / name / search_word / product_code / update_date）
+     * @param list<string>                     $queryTokens       SQL の候補取得が使ったトークン
+     * @param array<int, array<string, mixed>> $rows              候補行（id / name / search_word / product_code / update_date）
+     * @param string                           $normalizedKeyword 正規化済みのクエリ全体（前方一致ボーナス用）
      *
      * @return list<int>
      */
-    public function rank(array $queryTokens, array $rows): array
+    public function rank(array $queryTokens, array $rows, string $normalizedKeyword): array
     {
         if ($rows === []) {
             return [];
@@ -55,12 +68,14 @@ final class ProductSearchRanker
             return $this->orderByTieBreak($rows);
         }
 
+        $uniqueTokens = array_values(array_unique($queryTokens));
         $documentCount = count($rows);
         $documentFreqs = [];
         $totalLength = 0;
         $documents = [];
         foreach ($rows as $index => $row) {
-            $tokens = $this->normalizer->tokenizeBm25($this->documentText($row));
+            $fields = $this->normalizedFields($row);
+            $tokens = $this->normalizer->splitBm25($this->documentText($fields));
             $length = count($tokens);
             $totalLength += $length;
             $termFreqs = [];
@@ -72,7 +87,12 @@ final class ProductSearchRanker
             foreach (array_keys($termFreqs) as $term) {
                 $documentFreqs[$term] = ($documentFreqs[$term] ?? 0) + 1;
             }
-            $documents[$index] = ['length' => $length, 'tf' => $termFreqs];
+            $documents[$index] = [
+                'length' => $length,
+                'tf' => $termFreqs,
+                'name_normalized' => $fields['name'],
+                'name_lower' => mb_strtolower((string) ($row['name'] ?? ''), 'UTF-8'),
+            ];
         }
 
         $avgdl = $totalLength / $documentCount;
@@ -83,9 +103,17 @@ final class ProductSearchRanker
 
         $scored = [];
         foreach ($rows as $index => $row) {
+            $document = $documents[$index];
+            $score = $this->scoreDocument($document, $queryTerms, $idfs, $avgdl)
+                + $this->bonusScore(
+                    $document['name_lower'],
+                    $document['name_normalized'],
+                    $uniqueTokens,
+                    $normalizedKeyword
+                );
             $scored[] = [
                 'id' => (int) $row['id'],
-                'score' => $this->scoreDocument($documents[$index], $queryTerms, $idfs, $avgdl),
+                'score' => $score,
                 'update_date' => (string) ($row['update_date'] ?? ''),
             ];
         }
@@ -94,25 +122,66 @@ final class ProductSearchRanker
     }
 
     /**
+     * 文書フィールド（name / search_word / product_code）を正規化して返す。
+     *
+     * 1 候補につき各フィールド 1 回だけ NFKC＋小文字化し、name の正規化結果は
+     * 前方一致ボーナスと BM25 の文書トークン化で共有する。
+     *
      * @param array<string, mixed> $row
+     *
+     * @return array{name: string, search_word: string, product_code: string}
      */
-    private function documentText(array $row): string
+    private function normalizedFields(array $row): array
     {
-        $parts = [];
+        $fields = [];
         foreach (['name', 'search_word', 'product_code'] as $key) {
             $value = $row[$key] ?? null;
-            if ($value !== null && $value !== '') {
-                $parts[] = (string) $value;
-            }
+            $fields[$key] = $this->normalizer->normalize($value === null ? '' : (string) $value);
         }
 
-        return implode(' ', $parts);
+        return $fields;
     }
 
     /**
-     * @param array{length: int, tf: array<string, int>} $document
-     * @param array<string, int>                         $queryTerms
-     * @param array<string, float>                       $idfs
+     * 正規化済みの文書フィールドを BM25 用の文書テキストに連結する。
+     *
+     * @param array<string, string> $fields
+     */
+    private function documentText(array $fields): string
+    {
+        return implode(' ', array_filter($fields, static fn (string $value): bool => $value !== ''));
+    }
+
+    /**
+     * 一致トークン数ボーナスと前方一致ボーナス。
+     *
+     * @param string       $nameLower       name を小文字化しただけの文字列（SQL の LOWER と同じ照合）
+     * @param string       $nameNormalized name を `normalize()` した文字列（NFKC＋小文字化＋空白畳み込み）
+     * @param list<string> $uniqueTokens   SQL の候補取得が使ったユニークなトークン
+     */
+    private function bonusScore(
+        string $nameLower,
+        string $nameNormalized,
+        array $uniqueTokens,
+        string $normalizedKeyword
+    ): float {
+        $score = 0.0;
+        foreach ($uniqueTokens as $token) {
+            if ($token !== '' && mb_strpos($nameLower, $token) !== false) {
+                $score += self::MATCHED_TOKEN_BONUS;
+            }
+        }
+        if ($normalizedKeyword !== '' && str_starts_with($nameNormalized, $normalizedKeyword)) {
+            $score += self::PREFIX_BONUS;
+        }
+
+        return $score;
+    }
+
+    /**
+     * @param array{length: int, tf: array<string, int>, name_normalized: string, name_lower: string} $document
+     * @param array<string, int>                                                                       $queryTerms
+     * @param array<string, float>                                                                     $idfs
      */
     private function scoreDocument(array $document, array $queryTerms, array $idfs, float $avgdl): float
     {

@@ -29,10 +29,11 @@ use Plugin\AiChatAssistant42\Service\ProductSearchNormalizer;
 /**
  * 商品検索（案 B）の挙動を SQLite の最小スキーマで固定する。
  *
- * - クエリ正規化・スクリプト分割（重複除去 → 上限 8）・AND→OR（トークン 6 個以下）
+ * - クエリ正規化・スクリプト分割（重複除去 → 上限 8）・AND→OR（トークン 8 個以下）
  * - 新検索の候補 0 件での原文キーワードフォールバック（全角商品名の救済）
- * - `%` / `_` のリテラル扱い、7 語以上で OR しないこと
- * - 候補内 BM25 の関連性順と update_date / id のタイブレーク、複数規格でも重複 ID なし
+ * - `%` / `_` のリテラル扱い、7〜8 語でも OR し、9 語目以降は切り捨てること
+ * - 候補内 BM25（b=1.0）＋一致トークン・前方一致ボーナスの関連性順と
+ *   update_date / id のタイブレーク、複数規格でも重複 ID なし
  * - `keyword=''`・`limit` / `offset`（2,000 超で従来順）・カテゴリ・公開状態・除外ポリシー
  */
 class ProductRepositorySearchTest extends TestCase
@@ -204,7 +205,7 @@ class ProductRepositorySearchTest extends TestCase
     }
 
     /**
-     * 重複トークンは除去してから上限 8・OR 上限 6 を判定する。
+     * 重複トークンは除去してから上限 8・OR 上限 8 を判定する。
      * 6 回のりんご + ジュースは実質 2 語なので OR に切り替わる。
      */
     public function testDuplicateTokensAreDedupedBeforeOrFallbackThreshold(): void
@@ -219,18 +220,47 @@ class ProductRepositorySearchTest extends TestCase
         $this->assertSame(['りんご', 'ジュース'], $names);
     }
 
-    public function testSevenTokensReturnEmptyWithoutOrFallback(): void
+    /**
+     * 7 語・8 語のクエリでも、AND が 0 件なら OR で見つかる（OR 上限 8）。
+     */
+    public function testSevenAndEightTokensFallBackToOr(): void
     {
-        // 明示的に 7 語（重複なし）のクエリ。OR は上限 6 を超えるため走らない。
-        $tokens = ['あ', 'い', 'う', 'え', 'お', 'か', 'き'];
+        $tokens = ['あ', 'い', 'う', 'え', 'お', 'か', 'き', 'く'];
         foreach ($tokens as $index => $token) {
             $this->seedProduct($index + 1, $token);
         }
-        $this->assertCount(7, (new ProductSearchNormalizer())->tokenizeQuery(implode(' ', $tokens)));
+        $normalizer = new ProductSearchNormalizer();
         $repo = $this->createRepository();
 
-        // 原文キーワードの従来検索フォールバックも、空白込みの全体一致に当たらない。
-        $this->assertSame([], $repo->search(implode(' ', $tokens)));
+        $seven = $tokens[0] . ' ' . $tokens[1] . ' ' . $tokens[2] . ' ' . $tokens[3]
+            . ' ' . $tokens[4] . ' ' . $tokens[5] . ' ' . $tokens[6];
+        $this->assertCount(7, $normalizer->tokenizeQuery($seven));
+        $sevenNames = $this->searchNames($repo, $seven);
+        sort($sevenNames);
+        $this->assertSame(array_slice($tokens, 0, 7), $sevenNames);
+
+        $eight = $seven . ' ' . $tokens[7];
+        $this->assertCount(8, $normalizer->tokenizeQuery($eight));
+        $eightNames = $this->searchNames($repo, $eight);
+        sort($eightNames);
+        $this->assertSame($tokens, $eightNames);
+    }
+
+    /**
+     * 9 語目以降のトークンは SQL にも OR にも使わない（上限 8）。
+     */
+    public function testNinthTokenIsDroppedFromOrFallback(): void
+    {
+        $tokens = ['あ', 'い', 'う', 'え', 'お', 'か', 'き', 'く', 'け'];
+        foreach ($tokens as $index => $token) {
+            $this->seedProduct($index + 1, $token);
+        }
+        $repo = $this->createRepository();
+
+        $names = $this->searchNames($repo, implode(' ', $tokens));
+        sort($names);
+        $this->assertSame(array_slice($tokens, 0, 8), $names);
+        $this->assertNotContains('け', $names);
     }
 
     public function testLiteralPercentAndUnderscore(): void
@@ -261,6 +291,38 @@ class ProductRepositorySearchTest extends TestCase
             ['コーヒー', 'コーヒー豆 お徳用 大容量 送料無料 ドリップバッグ'],
             $this->searchNames($repo, 'コーヒー')
         );
+    }
+
+    /**
+     * 前方一致ボーナス: name が正規化済みクエリで始まる候補が、
+     * BM25 が同点なら更新日時が古くても上位になる。
+     *
+     * `x ab_cd` と `ab_cd x` は BM25 の文書項（x / ab / cd / sku-k）が同じで、
+     * 一致トークン数も 1 で並ぶ。前方一致の有無だけが順位を変える。
+     */
+    public function testPrefixMatchBonusRanksCandidateHigher(): void
+    {
+        $this->seedProduct(1, 'x ab_cd', ['code' => 'SKU-K', 'update_date' => '2026-12-03 00:00:00']);
+        $this->seedProduct(2, 'ab_cd x', ['code' => 'SKU-K', 'update_date' => '2026-12-01 00:00:00']);
+        $repo = $this->createRepository();
+
+        $this->assertSame([2, 1], $this->searchIds($repo, 'ab_cd'));
+    }
+
+    /**
+     * 一致トークン数ボーナス: name に含まれるクエリトークンが多い候補が上位になる。
+     *
+     * 3 語目 `zz` は AND を 0 件にして OR 経路に載せるためのもので、どの商品にも当たらない。
+     * `ab_cd` と `ab cd` は BM25 の文書項が同じなので、一致トークン数（2 対 1）の差だけで
+     * 更新日時が新しい id=2 を抜く。
+     */
+    public function testMatchedTokenBonusRanksCandidateHigher(): void
+    {
+        $this->seedProduct(1, 'ab_cd', ['code' => 'SKU-K', 'update_date' => '2026-12-01 00:00:00']);
+        $this->seedProduct(2, 'ab cd', ['code' => 'SKU-K', 'update_date' => '2026-12-03 00:00:00']);
+        $repo = $this->createRepository();
+
+        $this->assertSame([1, 2], $this->searchIds($repo, 'ab_cd cd zz'));
     }
 
     /**

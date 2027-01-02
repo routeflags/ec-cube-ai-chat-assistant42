@@ -117,4 +117,19 @@ class ProductSearchNormalizerTest extends TestCase
         $this->assertSame(['100'], $this->normalizer->tokenizeBm25('100%'));
         $this->assertSame([], $this->normalizer->tokenizeBm25(''));
     }
+
+    /**
+     * 正規化済みテキストの分割は、生テキストの `tokenizeBm25()` と同じ結果になる
+     * （候補の name を前方一致判定と文書トークン化で共有するため）。
+     */
+    public function testSplitBm25MatchesTokenizeBm25OnNormalizedText(): void
+    {
+        foreach (['コーヒー', 'ＡＢＣ コーヒー', '100%', 'a_b ナッツ', ''] as $text) {
+            $this->assertSame(
+                $this->normalizer->tokenizeBm25($text),
+                $this->normalizer->splitBm25($this->normalizer->normalize($text)),
+                $text
+            );
+        }
+    }
 }

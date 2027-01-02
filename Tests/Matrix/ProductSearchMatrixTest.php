@@ -349,17 +349,24 @@ class ProductSearchMatrixTest extends TestCase
     }
 
     /** @dataProvider provideDatabases */
-    public function testSearchSevenTokensReturnEmptyWithoutOrFallback(string $label, array $params): void
+    public function testSearchSevenTokensFallBackToOr(string $label, array $params): void
     {
         $repo = $this->repositoryFor($label, $params);
-        // 明示的に 7 語以上のクエリ。OR フォールバックの上限（6）を超えるため OR しない。
-        // 原文キーワードでの従来検索フォールバックも、このフィクスチャには一致しない。
+        // 明示的に 7 語（重複なし）のクエリ。AND は 0 件だが、OR の上限は 8 なので OR で見つかる。
+        // 「お」「茶」は search_word のお茶にも当たり、非表示・下書きの商品は除外される。
         $keyword = 'チェリー 100 a_b 豆 お 茶 パン';
         $this->assertCount(7, (new ProductSearchNormalizer())->tokenizeQuery($keyword));
-        $this->assertSame(
-            [],
-            $repo->search($keyword),
-            "[$label] 7 tokens must not fall back to OR"
+        $this->assertEqualsCanonicalizing(
+            [
+                'チェリーアイスサンド',
+                '100%ジュース',
+                '100Xジュース',
+                'a_bナッツ',
+                '数え切れない豆',
+                '別カテゴリの茶',
+            ],
+            array_column($repo->search($keyword), 'name'),
+            "[$label] 7 tokens must fall back to OR"
         );
     }
 

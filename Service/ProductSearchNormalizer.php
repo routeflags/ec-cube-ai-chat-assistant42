@@ -52,7 +52,7 @@ final class ProductSearchNormalizer
         if ($text === '') {
             return '';
         }
-        $lowered = mb_strtolower($this->toFormKc($text), 'UTF-8');
+        $lowered = $this->lowercase($text);
         $collapsed = preg_replace('/[\s\x{3000}]+/u', ' ', $lowered);
 
         return trim($collapsed ?? $lowered);
@@ -102,11 +102,24 @@ final class ProductSearchNormalizer
      */
     public function tokenizeBm25(string $text): array
     {
-        if ($text === '') {
+        return $this->splitBm25($this->lowercase($text));
+    }
+
+    /**
+     * 正規化済み（`normalize()` または NFKC＋小文字化）のテキストを BM25 の項に分割する。
+     *
+     * 候補の name を前方一致判定と BM25 の文書トークン化で共有するため、
+     * 呼び出し側はフィールドごとに `normalize()` したテキストを連結して渡せる
+     * （`normalize()` の空白畳み込み・トリムは BM25 の区切りに影響しない）。
+     *
+     * @return list<string>
+     */
+    public function splitBm25(string $normalizedText): array
+    {
+        if ($normalizedText === '') {
             return [];
         }
-        $normalized = mb_strtolower($this->toFormKc($text), 'UTF-8');
-        if (preg_match_all(self::BM25_SEGMENT_PATTERN, $normalized, $matches) === false) {
+        if (preg_match_all(self::BM25_SEGMENT_PATTERN, $normalizedText, $matches) === false) {
             return [];
         }
 
@@ -133,6 +146,14 @@ final class ProductSearchNormalizer
         }
 
         return $tokens;
+    }
+
+    /**
+     * NFKC 正規化と小文字化（`normalize()` と BM25 分割で共有する）。
+     */
+    private function lowercase(string $text): string
+    {
+        return mb_strtolower($this->toFormKc($text), 'UTF-8');
     }
 
     /**

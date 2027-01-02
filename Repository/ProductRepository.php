@@ -55,10 +55,10 @@ class ProductRepository extends AbstractRepository
     /**
      * AND が 0 件のときに OR へ切り替える最大トークン数。
      *
-     * 7 語以上の長いクエリで無関係な 1 文字ヒットを返さないための一般的な上限
-     * （既存テストのためではない）。
+     * クエリのトークン上限（`ProductSearchNormalizer::MAX_QUERY_TOKENS` = 8）と同じ値。
+     * そのため実質“AND が 0 件なら常に OR”になる（7〜8 語のクエリでも 0 件を救う）。
      */
-    private const OR_FALLBACK_MAX_TOKENS = 6;
+    private const OR_FALLBACK_MAX_TOKENS = 8;
 
     private EntityManagerInterface $entityManager;
     private Connection $connection;
@@ -187,14 +187,14 @@ class ProductRepository extends AbstractRepository
      * 商品をキーワード・カテゴリで検索する。
      *
      * キーワードは正規化してスクリプト境界でトークン分割し、SQL で全トークン
-     * AND の候補を取得する（0 件かつトークン 6 個以下なら OR で再検索）。
+     * AND の候補を取得する（0 件なら 8 語以下で OR に切り替えて再検索）。
      * 候補は PHP で候補内 BM25 により再ランクし、`offset` / `limit` を適用する。
      *
      * 次の場合は従来のクエリ全体 LIKE ＋更新日時順にフォールバックする:
      * - キーワードが空・空白のみ（絞り込みなしの全件）
      * - 正規化後にトークンが無い（記号のみ等。従来のクエリ全体 LIKE）
      * - `offset + limit > 2000`（全件ページングを壊さないため任意順で返す）
-     * - 新検索の候補が 0 件（AND が 0 件で OR も 0 件、または 7 語以上で OR を行わず 0 件）。
+     * - 新検索の候補が 0 件（AND も OR も 0 件）。
      *   クエリ側だけを NFKC するため全角で登録された商品名には届かないことがあり、
      *   原文キーワードで従来検索を試す
      *
@@ -237,7 +237,7 @@ class ProductRepository extends AbstractRepository
             return $this->searchLegacy($keyword, $categoryId, $limit, $offset);
         }
 
-        $rankedIds = $this->searchRanker->rank($tokens, $candidates);
+        $rankedIds = $this->searchRanker->rank($tokens, $candidates, $normalizedKeyword);
         $pageIds = array_slice($rankedIds, $offset, $limit);
         if ($pageIds === []) {
             return [];
@@ -301,8 +301,10 @@ class ProductRepository extends AbstractRepository
     }
 
     /**
-     * 1 段階目: 候補を取得する（全トークン AND、0 件ならトークン 6 個以下で OR）。
-     * OR は 7 語以上の長いクエリで無関係な 1 文字ヒットを避けるため 6 語以下に限る。
+     * 1 段階目: 候補を取得する（全トークン AND、0 件なら OR で再検索）。
+     *
+     * OR を試すのはトークンが `OR_FALLBACK_MAX_TOKENS`（= クエリの上限 8 語）以下のとき。
+     * トークンは上限 8 語なので、実質「AND が 0 件なら常に OR」になる。
      *
      * @param list<string> $tokens
      *
